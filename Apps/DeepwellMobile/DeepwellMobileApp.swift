@@ -17,12 +17,9 @@ struct DeepwellMobileApp: App {
         // launched the app is still routed (docs/menu.md, Nudges).
         _ = UserNotificationNudgeScheduler.shared
         // Podcast and article audio play with the ring/silent switch on silent. No mix and no duck, so a Watch or
-        // Fitness notification interrupts the article instead of talking over it (NarrationControls.articleAudioSession).
-        let article = NarrationControls.articleAudioSession
-        var options: AVAudioSession.CategoryOptions = []
-        if article.mixesWithOthers { options.insert(.mixWithOthers) }
-        if article.ducksOthers { options.insert(.duckOthers) }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: options)
+        // Fitness notification interrupts the article instead of talking over it.
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback, mode: .spokenAudio, options: NarrationControls.articleCategoryOptions)
     }
 
     var body: some Scene {

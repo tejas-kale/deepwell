@@ -119,8 +119,9 @@ public final class NarrationPlayer {
             let word = currentWord ?? session.position
             let after = NarrationControls.afterListenerPlay(
                 .init(playback: playback, elapsed: anchor, word: word, rate: rate, interruptedAt: anchor), times: times)
-            let wordStart = NarrationControls.elapsed(atWord: after.word, times: times)
-            beginSeek(toWord: after.word, resuming: true, extraOffset: max(0, after.elapsed - wordStart),
+            let spoken = highlightWord(after.word)
+            let wordStart = NarrationControls.elapsed(atWord: spoken, times: times)
+            beginSeek(toWord: spoken, resuming: true, extraOffset: max(0, after.elapsed - wordStart),
                       displayElapsed: after.elapsed, adoptNewerPosition: true)
             return
         }
@@ -227,6 +228,9 @@ public final class NarrationPlayer {
     private func beginSeek(toWord word: Int, resuming: Bool, extraOffset: TimeInterval = 0,
                            displayElapsed: TimeInterval? = nil, adoptNewerPosition: Bool = false) {
         guard !session.script.words.isEmpty else { return }
+        // A tap, a sentence step, a retry or a skip is the place to continue from. Only the interruption
+        // resume (which clears the anchor before calling this) still owes the five-second rewind.
+        interruptedAt = nil
         playTask?.cancel()
         player?.stop()
         player = nil   // the old playhead must not be the elapsed time we publish
@@ -380,11 +384,8 @@ public final class NarrationPlayer {
         let s = AVAudioSession.sharedInstance()
         // No `.mixWithOthers` and no `.duckOthers` (see `NarrationControls.articleAudioSession`). A Watch or Fitness
         // notification then arrives as an interruption. Mixing would duck the article and leave it playing.
-        let article = NarrationControls.articleAudioSession
-        var options: AVAudioSession.CategoryOptions = []
-        if article.mixesWithOthers { options.insert(.mixWithOthers) }
-        if article.ducksOthers { options.insert(.duckOthers) }
-        try? s.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio, options: options)
+        try? s.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio,
+                           options: NarrationControls.articleCategoryOptions)
         try? s.setActive(true)
         #endif
     }
@@ -438,6 +439,14 @@ public final class NarrationPlayer {
             pause()
         }
         interruptedAt = after.interruptedAt
+    }
+
+    /// A silent token (a dropped URL) shares the next word's time. Highlight the spoken word, as `wordAt` does.
+    private func highlightWord(_ word: Int) -> Int {
+        guard session.script.words.indices.contains(word) else { return word }
+        var spoken = word
+        while spoken > 0, session.script.words[spoken].spoken.isEmpty { spoken -= 1 }
+        return spoken
     }
 
     /// Seconds into the article at the audio playhead, or at the current word when nothing is loaded yet.

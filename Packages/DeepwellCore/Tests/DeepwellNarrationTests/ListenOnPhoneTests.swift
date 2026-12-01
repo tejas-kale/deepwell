@@ -424,6 +424,19 @@ final class ListenOnPhoneTests: XCTestCase {
         XCTAssertEqual(player.currentWord, skipped, "play continues from the skip, not from five seconds before the call")
     }
 
+    func testChoosingAWordAfterAnInterruptionPlaysThatWord() async throws {
+        let (player, _, _, word) = try await playerPastTheOpening()
+        defer { player.stop() }
+        player.handleAudioInterruption(began: true, shouldResume: false)
+        let tapped = word > 0 ? word - 1 : word
+        player.play(fromWord: tapped)
+        XCTAssertEqual(player.currentWord, tapped)
+        XCTAssertNil(player.interruptionElapsed, "a chosen word replaces the interruption")
+        player.pause()
+        player.resume()
+        XCTAssertEqual(player.currentWord, tapped, "the later play does not jump back to the call")
+    }
+
     func testThePlayerDoesNotRewindAPauseTheListenerChose() async throws {
         let (player, _, _, word) = try await playerPastTheOpening()
         defer { player.stop() }

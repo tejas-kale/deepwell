@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import AVFoundation
+#endif
 
 /// The pure parts of playback control, shared by the Mac and the phone (ticket 17) and tested in the package:
 /// sentence skips, the lock screen's ±15 s buttons (including a skip while paused), rates, and what an audio
@@ -131,6 +134,16 @@ public enum NarrationControls {
     }
 
     public static let articleAudioSession = ArticleAudioSession(mixesWithOthers: false, ducksOthers: false)
+
+    #if os(iOS)
+    /// Category options for `articleAudioSession`. Empty, so a notification sound interrupts instead of ducking.
+    public static var articleCategoryOptions: AVAudioSession.CategoryOptions {
+        var options: AVAudioSession.CategoryOptions = []
+        if articleAudioSession.mixesWithOthers { options.insert(.mixWithOthers) }
+        if articleAudioSession.ducksOthers { options.insert(.duckOthers) }
+        return options
+    }
+    #endif
 
     /// Where the article is, and whether an interruption still owes it a five-second rewind.
     /// `interruptedAt` is the elapsed time when playback was paused by an interruption. It stays nil for a pause
