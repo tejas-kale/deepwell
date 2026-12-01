@@ -3,7 +3,8 @@ import DeepwellModel
 import DeepwellMenu
 import DeepwellTranscription
 import DeepwellTagging
-import DeepwellUI
+import MediaPlayer
+@testable import DeepwellUI
 @testable import DeepwellNarration
 
 /// Ticket 17: the phone and the Mac share `<item>.narration/` through iCloud. Two sessions on one folder stand in for
@@ -255,6 +256,186 @@ final class ListenOnPhoneTests: XCTestCase {
         XCTAssertTrue(NarrationControls.resumeAfterInterruption(wasPlaying: true, shouldResume: true))
         XCTAssertFalse(NarrationControls.resumeAfterInterruption(wasPlaying: false, shouldResume: true))
         XCTAssertFalse(NarrationControls.resumeAfterInterruption(wasPlaying: true, shouldResume: false))
+    }
+
+    // MARK: Interruptions
+
+    /// One second per word, so five seconds is five words.
+    private var interruptionTimes: [TimeInterval] { (0..<40).map(Double.init) }
+
+    func testAnInterruptionPausesWhereItIsAndShowsRateZero() {
+        let playing = NarrationControls.ListeningTransport(playback: .playing, elapsed: 20, word: 20, rate: 1.25)
+        let paused = NarrationControls.afterInterruption(.began, playing, times: interruptionTimes)
+        XCTAssertEqual(paused, .init(playback: .paused, elapsed: 20, word: 20, rate: 1.25, interruptedAt: 20))
+        XCTAssertEqual(paused.playbackRate, 0, "lock screen and Now Playing stay paused")
+        // Already paused by the listener: a call must not arm a rewind.
+        let chosen = NarrationControls.ListeningTransport(playback: .paused, elapsed: 20, word: 20, rate: 1)
+        XCTAssertEqual(NarrationControls.afterInterruption(.began, chosen, times: interruptionTimes), chosen)
+    }
+
+    func testResumingAfterAnInterruptionRewindsFiveSecondsAndFollowsTheWord() {
+        let paused = NarrationControls.ListeningTransport(playback: .paused, elapsed: 20, word: 20, rate: 1.25, interruptedAt: 20)
+        let resumed = NarrationControls.afterInterruption(.ended(shouldResume: true), paused, times: interruptionTimes)
+        XCTAssertEqual(resumed, .init(playback: .playing, elapsed: 15, word: 15, rate: 1.25))
+        XCTAssertEqual(resumed.playbackRate, 1.25)
+        // Mid-word: 20.5 s rewinds to 15.5 s, and the highlight is the word that has already started.
+        let mid = NarrationControls.ListeningTransport(playback: .paused, elapsed: 20.5, word: 20, rate: 1, interruptedAt: 20.5)
+        let fromMid = NarrationControls.afterInterruption(.ended(shouldResume: true), mid, times: interruptionTimes)
+        XCTAssertEqual(fromMid.elapsed, 15.5, accuracy: 0.001)
+        XCTAssertEqual(fromMid.word, 15)
+        XCTAssertEqual(fromMid.playback, .playing)
+    }
+
+    func testPlayAfterAnInterruptionRewindsWhenTheSystemWillNotResume() {
+        var paused = NarrationControls.ListeningTransport(playback: .playing, elapsed: 20, word: 20, rate: 1.5)
+        paused = NarrationControls.afterInterruption(.began, paused, times: interruptionTimes)
+        paused = NarrationControls.afterInterruption(.ended(shouldResume: false), paused, times: interruptionTimes)
+        XCTAssertEqual(paused.playback, .paused)
+        XCTAssertEqual(paused.playbackRate, 0)
+        XCTAssertEqual(paused.elapsed, 20, "the playhead stays put until the listener presses play")
+        XCTAssertEqual(paused.interruptedAt, 20)
+        let played = NarrationControls.afterListenerPlay(paused, times: interruptionTimes)
+        XCTAssertEqual(played, .init(playback: .playing, elapsed: 15, word: 15, rate: 1.5))
+        XCTAssertEqual(played.playbackRate, 1.5)
+    }
+
+    func testRewindOnResumeClampsToTheStartOfTheArticle() {
+        let early = NarrationControls.ListeningTransport(playback: .paused, elapsed: 3, word: 3, rate: 1, interruptedAt: 3)
+        let resumed = NarrationControls.afterInterruption(.ended(shouldResume: true), early, times: interruptionTimes)
+        XCTAssertEqual(resumed, .init(playback: .playing, elapsed: 0, word: 0, rate: 1))
+        let atStart = NarrationControls.ListeningTransport(playback: .paused, elapsed: 0, word: 0, rate: 1, interruptedAt: 0)
+        XCTAssertEqual(NarrationControls.afterListenerPlay(atStart, times: interruptionTimes).elapsed, 0)
+        XCTAssertEqual(NarrationControls.afterListenerPlay(atStart, times: interruptionTimes).word, 0)
+    }
+
+    func testAPauseTheListenerChoseDoesNotRewind() {
+        let paused = NarrationControls.ListeningTransport(playback: .paused, elapsed: 20, word: 20, rate: 1.15)
+        let played = NarrationControls.afterListenerPlay(paused, times: interruptionTimes)
+        XCTAssertEqual(played, .init(playback: .playing, elapsed: 20, word: 20, rate: 1.15))
+        XCTAssertEqual(played.playbackRate, 1.15)
+    }
+
+    func testAnInterruptionWhileLoadingPausesWithoutArmingARewind() {
+        let loading = NarrationControls.ListeningTransport(playback: .loading, elapsed: 20, word: 20, rate: 1)
+        let paused = NarrationControls.afterInterruption(.began, loading, times: interruptionTimes)
+        XCTAssertEqual(paused.playback, .paused)
+        XCTAssertEqual(paused.playbackRate, 0)
+        XCTAssertNil(paused.interruptedAt)
+        let ended = NarrationControls.afterInterruption(.ended(shouldResume: true), paused, times: interruptionTimes)
+        XCTAssertEqual(ended.playback, .paused, "buffering had not started audio, so the system does not resume it")
+        XCTAssertEqual(NarrationControls.afterListenerPlay(ended, times: interruptionTimes).elapsed, 20)
+    }
+
+    func testMixingOrDuckingLetsANotificationSoundKeepPlaying() {
+        XCTAssertTrue(NarrationControls.articleAudioSession.pausesForNotificationSounds)
+        XCTAssertFalse(NarrationControls.articleAudioSession.mixesWithOthers)
+        XCTAssertFalse(NarrationControls.articleAudioSession.ducksOthers)
+        XCTAssertFalse(NarrationControls.ArticleAudioSession(mixesWithOthers: true, ducksOthers: false).pausesForNotificationSounds)
+        XCTAssertFalse(NarrationControls.ArticleAudioSession(mixesWithOthers: false, ducksOthers: true).pausesForNotificationSounds)
+    }
+
+    /// The word a five-second rewind from `anchor` highlights. A straight scan, so it is not the player's search.
+    private func wordFiveSecondsBefore(_ anchor: TimeInterval, times: [TimeInterval]) -> Int {
+        let target = anchor - 5
+        guard target > 0 else { return 0 }
+        var word = 0
+        for (i, time) in times.enumerated() where time <= target { word = i }
+        return word
+    }
+
+    /// Playing at a word whose estimated time is at least eight seconds in, so a five-second rewind has somewhere to go.
+    /// No chunk file: `beginPlayingForTests` is the transport, which is all the interruption handler reads.
+    private func playerPastTheOpening() async throws -> (NarrationPlayer, NarrationSession, [TimeInterval], Int) {
+        let session = device()
+        await session.open()
+        let times = session.wordTimes()
+        let word = try XCTUnwrap(times.lastIndex { $0 >= 8 })
+        let player = NarrationPlayer(session: session, title: item.title)
+        player.beginPlayingForTests(at: word)
+        return (player, session, times, word)
+    }
+
+    func testThePlayerPausesOnACallAndRewindsTheHighlightWhenItResumes() async throws {
+        let (player, _, times, word) = try await playerPastTheOpening()
+        defer { player.stop() }
+        XCTAssertEqual(player.state, .playing)
+
+        player.handleAudioInterruption(began: true, shouldResume: false)
+        XCTAssertEqual(player.state, .paused)
+        XCTAssertEqual(player.currentWord, word, "pausing does not move the highlight")
+        let anchor = try XCTUnwrap(player.interruptionElapsed)
+        XCTAssertEqual(anchor, times[word], accuracy: 0.001)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .paused)
+
+        player.handleAudioInterruption(began: false, shouldResume: true)
+        XCTAssertEqual(player.currentWord, wordFiveSecondsBefore(anchor, times: times), "the highlight follows the rewind")
+        XCTAssertEqual(player.state, .loading, "resume goes on to open the chunk at the new position")
+        XCTAssertNil(player.interruptionElapsed)
+    }
+
+    func testPressingPlayAfterAnInterruptionRewindsWhenTheSystemWillNotResume() async throws {
+        let (player, _, times, word) = try await playerPastTheOpening()
+        defer { player.stop() }
+
+        player.handleAudioInterruption(began: true, shouldResume: false)
+        player.handleAudioInterruption(began: false, shouldResume: false)
+        XCTAssertEqual(player.state, .paused)
+        XCTAssertEqual(player.currentWord, word)
+        let anchor = try XCTUnwrap(player.interruptionElapsed)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .paused)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+
+        player.resume()
+        XCTAssertEqual(player.currentWord, wordFiveSecondsBefore(anchor, times: times))
+        XCTAssertNotEqual(player.currentWord, word)
+        XCTAssertEqual(player.state, .loading)
+        XCTAssertNil(player.interruptionElapsed)
+    }
+
+    func testALockScreenSkipWhilePausedAfterAnInterruptionStaysPaused() async throws {
+        // One long sentence after a one-word title, so a ±15 s skip snaps to the title while five seconds stays in the sentence.
+        let article = Item(type: .article, title: "A")
+        let text = "one two three four five six seven eight nine ten."
+        let settings = NarrationSettings()
+        let session = NarrationSession(item: article, body: text, folder: folder, settings: settings, pronunciations: [:],
+                                       keys: keys, transport: SpeechStub(), transcriber: nil, durationOf: { _ in 30 },
+                                       retryDelays: [0, 0, 0])
+        await session.open()
+        _ = try await session.prepare(chunk: 0)   // durationOf is 30 s, so the words are spread out, not the short estimate
+        let times = session.wordTimes()
+        let word = session.script.words.count - 1
+        let player = NarrationPlayer(session: session, title: article.title)
+        defer { player.stop() }
+        player.beginPlayingForTests(at: word)
+        player.handleAudioInterruption(began: true, shouldResume: false)
+        let anchor = try XCTUnwrap(player.interruptionElapsed)
+        let rewound = wordFiveSecondsBefore(anchor, times: times)
+
+        player.skip(by: -NarrationControls.skipInterval)
+        XCTAssertEqual(player.state, .paused)
+        let skipped = try XCTUnwrap(player.currentWord)
+        XCTAssertNotEqual(skipped, rewound, "the skip and the five-second rewind land in different places")
+        XCTAssertNil(player.interruptionElapsed, "the skip is the position Play will use")
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .paused)
+
+        player.resume()
+        XCTAssertEqual(player.currentWord, skipped, "play continues from the skip, not from five seconds before the call")
+    }
+
+    func testThePlayerDoesNotRewindAPauseTheListenerChose() async throws {
+        let (player, _, _, word) = try await playerPastTheOpening()
+        defer { player.stop() }
+        player.pause()
+        XCTAssertEqual(player.state, .paused)
+        XCTAssertNil(player.interruptionElapsed)
+        XCTAssertEqual(player.currentWord, word)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .paused)
+
+        player.resume()
+        XCTAssertEqual(player.currentWord, word, "a listener pause does not jump back five seconds")
     }
 
     // MARK: Offline pinning

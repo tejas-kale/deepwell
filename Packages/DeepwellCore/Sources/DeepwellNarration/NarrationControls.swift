@@ -2,7 +2,7 @@ import Foundation
 
 /// The pure parts of playback control, shared by the Mac and the phone (ticket 17) and tested in the package:
 /// sentence skips, the lock screen's ±15 s buttons (including a skip while paused), rates, and what an audio
-/// interruption does.
+/// interruption does: pause, then resume five seconds earlier.
 public enum NarrationControls {
     /// The speeds the player offers (and the lock screen's rate menu lists).
     public static let speeds: [Float] = [0.8, 1, 1.15, 1.25, 1.5, 1.75, 2]
@@ -104,9 +104,107 @@ public enum NarrationControls {
         speeds.min { abs($0 - rate) < abs($1 - rate) } ?? 1
     }
 
-    /// After an interruption (a call, Siri) ends: resume only if it was playing when it began and the system says
-    /// resuming is appropriate.
+    /// After an interruption (a call, Siri, an Apple Watch or Fitness notification) ends: resume only if it was
+    /// playing when it began and the system says resuming is appropriate.
     public static func resumeAfterInterruption(wasPlaying: Bool, shouldResume: Bool) -> Bool {
         wasPlaying && shouldResume
+    }
+
+    /// How far before the interruption playback starts again. Clamped to the beginning of the article.
+    public static let interruptionRewind: TimeInterval = 5
+
+    /// The session an article is played on. A phone call, Watch notification or Fitness notification should pause
+    /// the article. `.mixWithOthers` lets that sound duck the article while `AVAudioPlayer` keeps its rate, so Now
+    /// Playing never shows paused. `.duckOthers` is the wrong way round for an article and leaves the playhead
+    /// running under the same short sound. With neither option, the sound is an interruption (`began` / `ended`).
+    public struct ArticleAudioSession: Equatable, Sendable {
+        public var mixesWithOthers: Bool
+        public var ducksOthers: Bool
+
+        public init(mixesWithOthers: Bool, ducksOthers: Bool) {
+            self.mixesWithOthers = mixesWithOthers
+            self.ducksOthers = ducksOthers
+        }
+
+        /// False when a notification sound ducks the article instead of pausing it.
+        public var pausesForNotificationSounds: Bool { !mixesWithOthers && !ducksOthers }
+    }
+
+    public static let articleAudioSession = ArticleAudioSession(mixesWithOthers: false, ducksOthers: false)
+
+    /// Where the article is, and whether an interruption still owes it a five-second rewind.
+    /// `interruptedAt` is the elapsed time when playback was paused by an interruption. It stays nil for a pause
+    /// the listener chose, and a skip while paused clears it so the skip is where Play continues.
+    public struct ListeningTransport: Equatable, Sendable {
+        public var playback: Playback
+        public var elapsed: TimeInterval
+        public var word: Int
+        public var rate: Float
+        public var interruptedAt: TimeInterval?
+
+        public init(playback: Playback, elapsed: TimeInterval, word: Int, rate: Float, interruptedAt: TimeInterval? = nil) {
+            self.playback = playback
+            self.elapsed = elapsed
+            self.word = word
+            self.rate = rate
+            self.interruptedAt = interruptedAt
+        }
+
+        /// Now Playing's rate. 0 while paused, including for the whole interruption.
+        public var playbackRate: Double { NarrationControls.playbackRate(playing: playback == .playing, rate: rate) }
+    }
+
+    public enum InterruptionEvent: Equatable, Sendable {
+        case began
+        case ended(shouldResume: Bool)
+    }
+
+    /// What an interruption does. Began while playing, loading or waiting pauses where it is (rate 0). Only audio
+    /// that was actually playing (`playback == .playing`) arms the rewind. Ended with `shouldResume` then plays
+    /// from five seconds before that point. Without `shouldResume` it stays paused until the listener presses play.
+    public static func afterInterruption(_ event: InterruptionEvent, _ state: ListeningTransport,
+                                         times: [TimeInterval]) -> ListeningTransport {
+        switch event {
+        case .began:
+            guard state.playback == .playing || state.playback == .loading || state.playback == .waiting else { return state }
+            var paused = state
+            paused.playback = .paused
+            paused.interruptedAt = state.playback == .playing ? state.elapsed : nil
+            return paused
+        case .ended(let shouldResume):
+            guard state.interruptedAt != nil,
+                  resumeAfterInterruption(wasPlaying: true, shouldResume: shouldResume) else { return state }
+            return rewound(from: state, times: times)
+        }
+    }
+
+    /// Play pressed while paused. After an interruption, the playhead moves back five seconds first. A pause the
+    /// listener chose, or a skip that cleared the interruption, continues from the current place.
+    public static func afterListenerPlay(_ state: ListeningTransport, times: [TimeInterval]) -> ListeningTransport {
+        guard state.interruptedAt != nil else {
+            var playing = state
+            playing.playback = .playing
+            return playing
+        }
+        return rewound(from: state, times: times)
+    }
+
+    /// Five seconds before `interruptedAt`, never before the start. `word` is the one the highlight shows there.
+    private static func rewound(from state: ListeningTransport, times: [TimeInterval]) -> ListeningTransport {
+        let elapsed = max(0, (state.interruptedAt ?? state.elapsed) - interruptionRewind)
+        return ListeningTransport(playback: .playing, elapsed: elapsed, word: word(atElapsed: elapsed, times: times),
+                                  rate: state.rate, interruptedAt: nil)
+    }
+
+    /// The last word that has started by `elapsed` (the highlight at that playhead).
+    static func word(atElapsed elapsed: TimeInterval, times: [TimeInterval]) -> Int {
+        guard let first = times.first else { return 0 }
+        if elapsed <= first { return 0 }
+        var lo = 0, hi = times.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if times[mid] <= elapsed { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
     }
 }
