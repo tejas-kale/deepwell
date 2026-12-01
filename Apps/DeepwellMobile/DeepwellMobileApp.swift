@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import DeepwellNarration
 
 /// The iPhone/iPad companion (ticket 15): this week's Current Focus from the Mac's pick, and the shared reader.
 /// It reads `.deepwell/menu.json` and never writes it; item status and progress go through `ItemFileUpdater`.
@@ -15,8 +16,10 @@ struct DeepwellMobileApp: App {
         // The notification delegate must be in place before launch finishes, so a tap on a reading nudge that
         // launched the app is still routed (docs/menu.md, Nudges).
         _ = UserNotificationNudgeScheduler.shared
-        // Podcast audio plays with the ring/silent switch on silent, like any audio app.
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        // Podcast and article audio play with the ring/silent switch on silent. No mix and no duck, so a Watch or
+        // Fitness notification interrupts the article instead of talking over it.
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback, mode: .spokenAudio, options: NarrationControls.articleCategoryOptions)
     }
 
     var body: some Scene {

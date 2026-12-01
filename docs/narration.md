@@ -87,10 +87,17 @@ the audio with its own voice. Keep Settings > Listen the same on both devices.
   DeepwellUI), highlight and tap-to-seek. The iOS `NativeScroller` drives the `UIScrollView` under the SwiftUI
   `ScrollView` (eased `contentOffset`, never while the reader is dragging), and the pan gesture beginning stops
   following. Leaving the article stops listening. Locking the screen doesn't.
-- Audio session: `.playback`, mode `.spokenAudio`, policy `.longFormAudio`, activated when a chunk starts and
-  deactivated (`notifyOthersOnDeactivation`) on stop. `UIBackgroundModes` has `audio`. An interruption (a call, Siri)
-  pauses and saves the position. When it ends with `.shouldResume` and the player was playing, it resumes. Headphones
-  or AirPods going away (`oldDeviceUnavailable`) pause.
+- Audio session: `.playback`, mode `.spokenAudio`, policy `.longFormAudio`, with neither `.mixWithOthers` nor
+  `.duckOthers`, activated when a chunk starts and deactivated (`notifyOthersOnDeactivation`) on stop.
+  `UIBackgroundModes` has `audio`. Mixing would let an Apple Watch or Fitness notification duck the article while
+  playback kept going, so the lock screen would not show paused; ducking other audio leaves the playhead running under
+  the same short sound. With neither option, a call, Siri, or one of those notifications is an
+  `AVAudioSession.interruptionNotification`. Began pauses, saves the position, and sets Now Playing's rate to 0.
+  Ended with `.shouldResume`, when the article was playing, resumes five seconds earlier (never before the start) and
+  the read-along highlight follows. Without `.shouldResume` it stays paused until the listener presses play, which
+  rewinds the same five seconds. A pause the listener chose does not rewind. A lock-screen skip while paused still
+  does not resume, and it cancels that rewind so play continues from the skip. Headphones or AirPods going away
+  (`oldDeviceUnavailable`) pause without rewinding.
 - Remote commands: play, pause and toggle; next/previous track = sentence (AirPods presses); the ±15 s skip buttons
   (`preferredIntervals = [15]`) jump about 15 s and land on a sentence start; `changePlaybackRateCommand` offers the
   player's speeds. Now Playing has title, elapsed and duration (from `wordTimes()` / `totalDuration`: saved chunk lengths
