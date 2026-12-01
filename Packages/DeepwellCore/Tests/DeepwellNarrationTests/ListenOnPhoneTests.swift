@@ -150,6 +150,57 @@ final class ListenOnPhoneTests: XCTestCase {
         XCTAssertEqual(NarrationControls.skip(from: 9, by: -0.5, times: times, sentences: sentences, sentenceOf: sentenceOf), 4)
     }
 
+    /// One word per sentence and 15 s apart, so two skips back land exactly 30 s earlier.
+    private var spacedSentences: [Range<Int>] { (0..<6).map { $0..<($0 + 1) } }
+    private var spacedTimes: [TimeInterval] { (0..<6).map { Double($0) * 15 } }
+    private func spacedSentence(_ w: Int) -> Int { w }
+
+    /// Issue #24: the lock screen's skip back, pressed twice while paused, moved the playhead and then resumed.
+    func testSkipWhilePausedMovesThePlayheadAndStaysPaused() {
+        XCTAssertFalse(NarrationControls.resumesAfterSkip(.paused))
+        let once = NarrationControls.skipResult(from: 4, by: -15, times: spacedTimes, sentences: spacedSentences,
+                                                sentenceOf: spacedSentence, playing: NarrationControls.resumesAfterSkip(.paused), rate: 1.25)
+        XCTAssertEqual(once.word, 3)
+        XCTAssertEqual(once.elapsed, 45, accuracy: 0.001)
+        XCTAssertFalse(once.playing)
+        XCTAssertEqual(once.playbackRate, 0)
+
+        let twice = NarrationControls.skipResult(from: once.word, by: -15, times: spacedTimes, sentences: spacedSentences,
+                                                 sentenceOf: spacedSentence, playing: once.playing, rate: 1.25)
+        XCTAssertEqual(twice.word, 2)
+        XCTAssertEqual(twice.elapsed, 30, accuracy: 0.001)
+        XCTAssertFalse(twice.playing, "a second skip back stays paused")
+        XCTAssertEqual(twice.playbackRate, 0, "Now Playing keeps rate 0")
+
+        let forward = NarrationControls.skipResult(from: twice.word, by: 15, times: spacedTimes, sentences: spacedSentences,
+                                                   sentenceOf: spacedSentence, playing: twice.playing, rate: 1.25)
+        XCTAssertEqual(forward.word, 3)
+        XCTAssertEqual(forward.elapsed, 45, accuracy: 0.001)
+        XCTAssertFalse(forward.playing, "skip forward while paused stays paused")
+        XCTAssertEqual(forward.playbackRate, 0)
+    }
+
+    func testSkipWhilePlayingKeepsPlaying() {
+        XCTAssertTrue(NarrationControls.resumesAfterSkip(.playing))
+        // A seek while playing passes through loading; a second skip there must still keep playing. Waiting on the
+        // next chunk is the same.
+        XCTAssertTrue(NarrationControls.resumesAfterSkip(.loading))
+        XCTAssertTrue(NarrationControls.resumesAfterSkip(.waiting))
+        let back = NarrationControls.skipResult(from: 4, by: -15, times: spacedTimes, sentences: spacedSentences,
+                                                sentenceOf: spacedSentence, playing: NarrationControls.resumesAfterSkip(.playing), rate: 1.5)
+        XCTAssertEqual(back.word, 3)
+        XCTAssertEqual(back.elapsed, 45, accuracy: 0.001)
+        XCTAssertTrue(back.playing)
+        XCTAssertEqual(back.playbackRate, 1.5)
+
+        let forward = NarrationControls.skipResult(from: 2, by: 15, times: spacedTimes, sentences: spacedSentences,
+                                                   sentenceOf: spacedSentence, playing: NarrationControls.resumesAfterSkip(.playing), rate: 1)
+        XCTAssertEqual(forward.word, 3)
+        XCTAssertEqual(forward.elapsed, 45, accuracy: 0.001)
+        XCTAssertTrue(forward.playing)
+        XCTAssertEqual(forward.playbackRate, 1)
+    }
+
     func testSentenceStepsAndRates() {
         XCTAssertEqual(NarrationControls.previousSentence(word: 9, sentences: sentences, sentenceOf: sentenceOf, sinceSentenceStart: 3), 8)
         XCTAssertEqual(NarrationControls.previousSentence(word: 9, sentences: sentences, sentenceOf: sentenceOf, sinceSentenceStart: 0.5), 4)
