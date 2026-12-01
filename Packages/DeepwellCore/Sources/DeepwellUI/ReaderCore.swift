@@ -69,8 +69,8 @@ public struct ScrollProgressView<Content: View>: View {
                     wordY = y
                     keepWordInView(force: false)
                 }
-                .onChange(of: following) {
-                    if following {
+                .onChange(of: following) { _, now in
+                    if now {
                         keepWordInView(force: true)
                     } else {
                         lastFollowTarget = nil
@@ -179,6 +179,8 @@ private struct ScrollViewFinder: NSViewRepresentable {
 final class NativeScroller: NSObject {
     weak var scrollView: UIScrollView?
     var onUserScroll: () -> Void = {}
+    /// Set while a jump is cancelling the pan, so that cancellation is not reported as a new drag.
+    private var cancellingGesture = false
 
     func attach(_ sv: UIScrollView?) {
         guard let sv, sv !== scrollView else { return }
@@ -188,30 +190,48 @@ final class NativeScroller: NSObject {
     }
 
     @objc private func panned(_ g: UIPanGestureRecognizer) {
+        if cancellingGesture { return }
         if g.state == .began { onUserScroll() }
     }
 
     /// Scrolls so the top of the viewport sits `contentOffsetY` points down the article (top-down), clamped, eased.
-    /// Returns whether a scroll was started. Follow-along never fights a live drag or coast; Jump to current (`force`)
-    /// stops deceleration first so the jump is not dropped (issue #5).
+    /// Returns whether a scroll was started. Follow-along never fights a live drag or coast. Jump to current
+    /// (`force`) cancels that gesture first: `isDragging` stays true through a flick, and bailing out on it is
+    /// why the #5 fix never scrolled on a phone (issue #21).
     @discardableResult
     func scroll(to contentOffsetY: CGFloat, force: Bool = false) -> Bool {
         guard let sv = scrollView, contentOffsetY.isFinite else { return false }
-        if sv.isDragging { return false }
-        if sv.isDecelerating {
-            guard force else { return false }
-            // Kill momentum so setContentOffset is not ignored until the coast ends.
-            sv.setContentOffset(sv.contentOffset, animated: false)
-        }
         let inset = sv.adjustedContentInset
         let minY = -inset.top
         let maxY = max(minY, sv.contentSize.height + inset.bottom - sv.bounds.height)
         let y = min(max(contentOffsetY, minY), maxY)
-        guard abs(y - sv.contentOffset.y) > 4 else { return false }
-        UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
-            sv.contentOffset.y = y
+        switch ReadAlongScroll.motion(target: y, currentOffset: sv.contentOffset.y,
+                                       dragging: sv.isDragging, decelerating: sv.isDecelerating, force: force) {
+        case .stay:
+            return false
+        case .scroll(let target, let interrupt):
+            if interrupt { cancelGesture(on: sv) }
+            // Assigning `contentOffset` inside `UIView.animate` does not replace a drag or a coast. The animated
+            // setter does. Follow-along, with nothing to cancel, keeps the eased animation.
+            if interrupt {
+                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: target), animated: true)
+            } else {
+                UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
+                    sv.contentOffset.y = target
+                }
+            }
+            return true
         }
-        return true
+    }
+
+    /// Ends a drag (`isDragging` stays true through a flick) and a coast so the following `setContentOffset` is not ignored.
+    private func cancelGesture(on sv: UIScrollView) {
+        cancellingGesture = true
+        defer { cancellingGesture = false }
+        let pan = sv.panGestureRecognizer
+        pan.isEnabled = false
+        pan.isEnabled = true
+        sv.setContentOffset(sv.contentOffset, animated: false)
     }
 }
 
