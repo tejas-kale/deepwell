@@ -204,7 +204,7 @@ final class ListenOnPhoneTests: XCTestCase {
 
     /// The decision above has to be what `NarrationPlayer.skip` does. State is set before the chunk file opens, so
     /// this does not need a decodable MP3: the old path set `.loading` (it had called `play`) even while paused.
-    func testThePlayerSkipsWhilePausedWithoutResuming() async {
+    func testThePlayerSkipsWhilePausedWithoutResuming() async throws {
         let session = device()
         await session.open()
         let player = NarrationPlayer(session: session, title: item.title)
@@ -230,7 +230,7 @@ final class ListenOnPhoneTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(player.currentWord), twice)
     }
 
-    func testThePlayerKeepsGoingWhenSkippingDuringPlayback() async {
+    func testThePlayerKeepsGoingWhenSkippingDuringPlayback() async throws {
         let session = device()
         await session.open()
         let player = NarrationPlayer(session: session, title: item.title)
