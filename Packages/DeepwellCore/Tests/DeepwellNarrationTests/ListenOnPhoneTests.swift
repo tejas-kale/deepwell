@@ -312,7 +312,8 @@ final class ListenOnPhoneTests: XCTestCase {
         let paused = NarrationControls.ListeningTransport(playback: .paused, elapsed: 20, word: 20, rate: 1.15)
         let played = NarrationControls.afterListenerPlay(paused, times: interruptionTimes)
         XCTAssertEqual(played, .init(playback: .playing, elapsed: 20, word: 20, rate: 1.15))
-        XCTAssertEqual(played.playbackRate, 1.15)
+        // 1.15 is not exact as a Float, so the Double Now Playing publishes is compared with a tolerance.
+        XCTAssertEqual(played.playbackRate, 1.15, accuracy: 0.001)
     }
 
     func testAnInterruptionWhileLoadingPausesWithoutArmingARewind() {
