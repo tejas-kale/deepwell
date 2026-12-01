@@ -3,6 +3,7 @@ import DeepwellModel
 import DeepwellMenu
 import DeepwellTranscription
 import DeepwellTagging
+import DeepwellUI
 @testable import DeepwellNarration
 
 /// Ticket 17: the phone and the Mac share `<item>.narration/` through iCloud. Two sessions on one folder stand in for
@@ -199,6 +200,47 @@ final class ListenOnPhoneTests: XCTestCase {
         XCTAssertEqual(forward.elapsed, 45, accuracy: 0.001)
         XCTAssertTrue(forward.playing)
         XCTAssertEqual(forward.playbackRate, 1)
+    }
+
+    /// The decision above has to be what `NarrationPlayer.skip` does. State is set before the chunk file opens, so
+    /// this does not need a decodable MP3: the old path set `.loading` (it had called `play`) even while paused.
+    func testThePlayerSkipsWhilePausedWithoutResuming() async {
+        let session = device()
+        await session.open()
+        let player = NarrationPlayer(session: session, title: item.title)
+        defer { player.stop() }
+        let start = session.script.words.count / 2
+        player.play(fromWord: start)
+        player.pause()
+        XCTAssertEqual(player.state, .paused)
+        XCTAssertEqual(player.currentWord, start)
+
+        player.skip(by: -NarrationControls.skipInterval)
+        XCTAssertEqual(player.state, .paused)
+        let once = try XCTUnwrap(player.currentWord)
+        XCTAssertLessThan(once, start)
+
+        player.skip(by: -NarrationControls.skipInterval)
+        XCTAssertEqual(player.state, .paused)
+        let twice = try XCTUnwrap(player.currentWord)
+        XCTAssertLessThan(twice, once)
+
+        player.skip(by: NarrationControls.skipInterval)
+        XCTAssertEqual(player.state, .paused, "skip forward while paused stays paused")
+        XCTAssertGreaterThan(try XCTUnwrap(player.currentWord), twice)
+    }
+
+    func testThePlayerKeepsGoingWhenSkippingDuringPlayback() async {
+        let session = device()
+        await session.open()
+        let player = NarrationPlayer(session: session, title: item.title)
+        defer { player.stop() }
+        let start = session.script.words.count / 2
+        player.play(fromWord: start)
+        XCTAssertEqual(player.state, .loading)
+        player.skip(by: NarrationControls.skipInterval)
+        XCTAssertEqual(player.state, .loading, "a skip while playback is starting keeps going")
+        XCTAssertGreaterThan(try XCTUnwrap(player.currentWord), start)
     }
 
     func testSentenceStepsAndRates() {

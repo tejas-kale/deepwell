@@ -65,22 +65,14 @@ public enum NarrationControls {
         case idle, loading, playing, paused, waiting, finished
     }
 
-    /// A skip keeps audio going only when it is already playing or on its way there (loading a chunk, or waiting
-    /// for the next one). Paused, idle and finished stay paused: the lock-screen buttons seek, they do not press play.
-    /// Loading counts as going so a second skip, while the first seek is still opening its chunk, does not stop a
-    /// playing article.
+    /// A paused article stays paused. Playing, loading a chunk, or waiting for the next one keeps going, so a
+    /// second skip during that seek does not stop a playing article. Idle and finished are unchanged from a skip
+    /// that starts playback: the lock screen is not showing them.
     public static func resumesAfterSkip(_ playback: Playback) -> Bool {
-        switch playback {
-        case .playing, .loading, .waiting: true
-        case .idle, .paused, .finished: false
-        }
+        playback != .paused
     }
 
     /// Where a ±15 s skip lands, and what Now Playing should show afterwards.
-    ///
-    /// `playing` comes from `resumesAfterSkip`. A skip while paused stays paused: the playhead moves, `playbackRate`
-    /// is 0, and `elapsed` is the new position. A skip while playing keeps playing at `rate`. Calling `play()` on
-    /// every skip is what resumed a paused article.
     public struct SkipResult: Equatable, Sendable {
         public var word: Int
         public var playing: Bool
@@ -88,6 +80,8 @@ public enum NarrationControls {
         public var playbackRate: Double
     }
 
+    /// `playing` comes from `resumesAfterSkip`. A skip while paused stays paused: the playhead moves, `playbackRate`
+    /// is 0, and `elapsed` is the new position. A skip while playing keeps playing at `rate`.
     public static func skipResult(from word: Int, by seconds: TimeInterval, times: [TimeInterval], sentences: [Range<Int>],
                                   sentenceOf: (Int) -> Int, playing: Bool, rate: Float) -> SkipResult {
         let landing = skip(from: word, by: seconds, times: times, sentences: sentences, sentenceOf: sentenceOf)

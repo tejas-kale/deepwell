@@ -399,11 +399,11 @@ public final class NarrationPlayer {
     private func registerRemote() {
         guard remoteTargets.isEmpty else { return }
         let c = MPRemoteCommandCenter.shared()
-        func on(_ cmd: MPRemoteCommand, beforeReturn: Bool = false, _ f: @escaping @MainActor (NarrationPlayer, MPRemoteCommandEvent) -> Void) {
+        func on(_ cmd: MPRemoteCommand, publishBeforeReturning: Bool = false, _ f: @escaping @MainActor (NarrationPlayer, MPRemoteCommandEvent) -> Void) {
             let t = cmd.addTarget { [weak self] event in
                 guard let self else { return .commandFailed }
                 let apply = { MainActor.assumeIsolated { f(self, event) } }
-                if beforeReturn {
+                if publishBeforeReturning {
                     // Skip while paused: publish the new elapsed time at rate 0 before returning. If the handler
                     // returns first, the system's own elapsed time is unchanged and a second press starts playback.
                     if Thread.isMainThread {
@@ -427,8 +427,8 @@ public final class NarrationPlayer {
         #if os(iOS)
         c.skipForwardCommand.preferredIntervals = [NSNumber(value: NarrationControls.skipInterval)]
         c.skipBackwardCommand.preferredIntervals = [NSNumber(value: NarrationControls.skipInterval)]
-        on(c.skipForwardCommand, beforeReturn: true) { p, e in p.skip(by: (e as? MPSkipIntervalCommandEvent)?.interval ?? NarrationControls.skipInterval) }
-        on(c.skipBackwardCommand, beforeReturn: true) { p, e in p.skip(by: -((e as? MPSkipIntervalCommandEvent)?.interval ?? NarrationControls.skipInterval)) }
+        on(c.skipForwardCommand, publishBeforeReturning: true) { p, e in p.skip(by: (e as? MPSkipIntervalCommandEvent)?.interval ?? NarrationControls.skipInterval) }
+        on(c.skipBackwardCommand, publishBeforeReturning: true) { p, e in p.skip(by: -((e as? MPSkipIntervalCommandEvent)?.interval ?? NarrationControls.skipInterval)) }
         c.changePlaybackRateCommand.supportedPlaybackRates = Self.speeds.map { NSNumber(value: $0) }
         on(c.changePlaybackRateCommand) { p, e in
             if let r = (e as? MPChangePlaybackRateCommandEvent)?.playbackRate { p.rate = NarrationControls.nearestSpeed(r) }
