@@ -96,14 +96,29 @@ public enum ArticleBlocks {
 
 /// Reader-time tidy-up of extracted article Markdown (the file on disk is left untouched):
 /// - the text right after an image becomes its caption; trailing "Credit...Name" bylines are shortened to "Name";
-/// - stand-alone "Credit...", "Listen", "· 19:52 min", "Published … Updated …" boilerplate, empty "Image" labels and
+/// - stand-alone page furniture (the phrase list below, "· 19:52 min", "Published … Updated …") and
 ///   newsletter button links ("[Share](…)", "[Subscribe now](…)") are dropped.
 public enum ArticleCleaner {
+    /// Stand-alone blocks that are page furniture, not the article. The reader and speech both take
+    /// `ArticleBlocks.blocks(for:)`, so a phrase added here never reaches the screen or the spoken audio.
+    /// The whole block must match, ignoring case, a trailing full stop and simple emphasis.
+    /// A block that is only a link matches on its label.
+    private static let boilerplatePhrases = [
+        "Listen",
+        "Listen to this story",
+        "Image",
+        "Advertisement",
+        "Supported by",
+        "Share",
+        "Save",
+    ]
+
     public static func clean(_ blocks: [ArticleBlock]) -> [ArticleBlock] {
         var out: [ArticleBlock] = []
         var afterImage = false
         for block in blocks {
             guard case .paragraph(let raw) = block else {
+                if let inline = block.inlineMarkdown, isBoilerplate(inline) { afterImage = false; continue }
                 afterImage = { if case .image = block { return true } else { return false } }()
                 out.append(block); continue
             }
@@ -130,10 +145,41 @@ public enum ArticleCleaner {
 
     static func isBoilerplate(_ s: String) -> Bool {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        if ["Listen", "Image", "Advertisement", "Supported by", "Share", "Save"].contains(t) { return true }
+        if isBoilerplatePhrase(paragraphText(t)) { return true }
         if t.firstMatch(of: #/^·?\s*\d{1,3}(:\d{2})+\s*(min|minutes)?$/#) != nil { return true }   // "· 19:52 min"
         if t.firstMatch(of: #/^Published\b.*\bUpdated\b.*$/#) != nil, t.count < 80 { return true }
         return isButtonLink(t)
+    }
+
+    /// The words to compare with `boilerplatePhrases`. Peels a sole link, one layer of emphasis
+    /// and a trailing full stop, repeatedly, so "Listen to this story." and "*Listen to this story*."
+    /// both compare as "Listen to this story".
+    private static func paragraphText(_ t: String) -> String {
+        var s = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        for _ in 0..<4 {
+            let next = peelFurniture(s)
+            if next == s { break }
+            s = next
+        }
+        return s
+    }
+
+    private static func peelFurniture(_ s: String) -> String {
+        if let m = s.wholeMatch(of: #/\[([^\]]*)\]\([^)]*\)$/#) {
+            return String(m.1).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let m = s.wholeMatch(of: #/\*\*([^*]+)\*\*$/#) ?? s.wholeMatch(of: #/\*([^*]+)\*$/#)
+            ?? s.wholeMatch(of: #/__([^_]+)__$/#) ?? s.wholeMatch(of: #/_([^_]+)_$/#) {
+            return String(m.1).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let last = s.last, ".!?".contains(last) {
+            return String(s.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return s
+    }
+
+    private static func isBoilerplatePhrase(_ t: String) -> Bool {
+        boilerplatePhrases.contains { $0.caseInsensitiveCompare(t) == .orderedSame }
     }
 
     /// A paragraph that is only a newsletter button link: "[Share](...)", "[Subscribe now](...)", etc.
