@@ -44,7 +44,7 @@ let package = Package(
                 resources: [.copy("Resources/pronunciations.yml")]),
         .testTarget(name: "DeepwellNarrationTests",
                     dependencies: ["DeepwellNarration", "DeepwellTagging", "DeepwellTranscription", "DeepwellModel",
-                                   "DeepwellMenu", "DeepwellLibrary"]),
+                                   "DeepwellMenu", "DeepwellLibrary", "DeepwellUI"]),
         .target(name: "DeepwellLibrary", dependencies: ["DeepwellModel"]),
         .target(name: "DeepwellCapture", dependencies: ["DeepwellModel", "DeepwellLibrary"]),
         .target(name: "DeepwellTagging", dependencies: ["DeepwellModel", "DeepwellLibrary"]),

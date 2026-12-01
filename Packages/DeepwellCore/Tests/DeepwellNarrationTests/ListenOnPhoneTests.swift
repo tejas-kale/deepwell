@@ -3,6 +3,7 @@ import DeepwellModel
 import DeepwellMenu
 import DeepwellTranscription
 import DeepwellTagging
+import DeepwellUI
 @testable import DeepwellNarration
 
 /// Ticket 17: the phone and the Mac share `<item>.narration/` through iCloud. Two sessions on one folder stand in for
@@ -148,6 +149,98 @@ final class ListenOnPhoneTests: XCTestCase {
         XCTAssertEqual(NarrationControls.skip(from: 3, by: -15, times: times, sentences: sentences, sentenceOf: sentenceOf), 0)
         // A tiny skip still goes back a sentence.
         XCTAssertEqual(NarrationControls.skip(from: 9, by: -0.5, times: times, sentences: sentences, sentenceOf: sentenceOf), 4)
+    }
+
+    /// One word per sentence and 15 s apart, so two skips back land exactly 30 s earlier.
+    private var spacedSentences: [Range<Int>] { (0..<6).map { $0..<($0 + 1) } }
+    private var spacedTimes: [TimeInterval] { (0..<6).map { Double($0) * 15 } }
+    private func spacedSentence(_ w: Int) -> Int { w }
+
+    /// Issue #24: the lock screen's skip back, pressed twice while paused, moved the playhead and then resumed.
+    func testSkipWhilePausedMovesThePlayheadAndStaysPaused() {
+        XCTAssertFalse(NarrationControls.resumesAfterSkip(.paused))
+        let once = NarrationControls.skipResult(from: 4, by: -15, times: spacedTimes, sentences: spacedSentences,
+                                                sentenceOf: spacedSentence, playing: NarrationControls.resumesAfterSkip(.paused), rate: 1.25)
+        XCTAssertEqual(once.word, 3)
+        XCTAssertEqual(once.elapsed, 45, accuracy: 0.001)
+        XCTAssertFalse(once.playing)
+        XCTAssertEqual(once.playbackRate, 0)
+
+        let twice = NarrationControls.skipResult(from: once.word, by: -15, times: spacedTimes, sentences: spacedSentences,
+                                                 sentenceOf: spacedSentence, playing: once.playing, rate: 1.25)
+        XCTAssertEqual(twice.word, 2)
+        XCTAssertEqual(twice.elapsed, 30, accuracy: 0.001)
+        XCTAssertFalse(twice.playing, "a second skip back stays paused")
+        XCTAssertEqual(twice.playbackRate, 0, "Now Playing keeps rate 0")
+
+        let forward = NarrationControls.skipResult(from: twice.word, by: 15, times: spacedTimes, sentences: spacedSentences,
+                                                   sentenceOf: spacedSentence, playing: twice.playing, rate: 1.25)
+        XCTAssertEqual(forward.word, 3)
+        XCTAssertEqual(forward.elapsed, 45, accuracy: 0.001)
+        XCTAssertFalse(forward.playing, "skip forward while paused stays paused")
+        XCTAssertEqual(forward.playbackRate, 0)
+    }
+
+    func testSkipWhilePlayingKeepsPlaying() {
+        XCTAssertTrue(NarrationControls.resumesAfterSkip(.playing))
+        // A seek while playing passes through loading; a second skip there must still keep playing. Waiting on the
+        // next chunk is the same.
+        XCTAssertTrue(NarrationControls.resumesAfterSkip(.loading))
+        XCTAssertTrue(NarrationControls.resumesAfterSkip(.waiting))
+        let back = NarrationControls.skipResult(from: 4, by: -15, times: spacedTimes, sentences: spacedSentences,
+                                                sentenceOf: spacedSentence, playing: NarrationControls.resumesAfterSkip(.playing), rate: 1.5)
+        XCTAssertEqual(back.word, 3)
+        XCTAssertEqual(back.elapsed, 45, accuracy: 0.001)
+        XCTAssertTrue(back.playing)
+        XCTAssertEqual(back.playbackRate, 1.5)
+
+        let forward = NarrationControls.skipResult(from: 2, by: 15, times: spacedTimes, sentences: spacedSentences,
+                                                   sentenceOf: spacedSentence, playing: NarrationControls.resumesAfterSkip(.playing), rate: 1)
+        XCTAssertEqual(forward.word, 3)
+        XCTAssertEqual(forward.elapsed, 45, accuracy: 0.001)
+        XCTAssertTrue(forward.playing)
+        XCTAssertEqual(forward.playbackRate, 1)
+    }
+
+    /// The decision above has to be what `NarrationPlayer.skip` does. State is set before the chunk file opens, so
+    /// this does not need a decodable MP3: the old path set `.loading` (it had called `play`) even while paused.
+    func testThePlayerSkipsWhilePausedWithoutResuming() async throws {
+        let session = device()
+        await session.open()
+        let player = NarrationPlayer(session: session, title: item.title)
+        defer { player.stop() }
+        let start = session.script.words.count / 2
+        player.play(fromWord: start)
+        player.pause()
+        XCTAssertEqual(player.state, .paused)
+        XCTAssertEqual(player.currentWord, start)
+
+        player.skip(by: -NarrationControls.skipInterval)
+        XCTAssertEqual(player.state, .paused)
+        let once = try XCTUnwrap(player.currentWord)
+        XCTAssertLessThan(once, start)
+
+        player.skip(by: -NarrationControls.skipInterval)
+        XCTAssertEqual(player.state, .paused)
+        let twice = try XCTUnwrap(player.currentWord)
+        XCTAssertLessThan(twice, once)
+
+        player.skip(by: NarrationControls.skipInterval)
+        XCTAssertEqual(player.state, .paused, "skip forward while paused stays paused")
+        XCTAssertGreaterThan(try XCTUnwrap(player.currentWord), twice)
+    }
+
+    func testThePlayerKeepsGoingWhenSkippingDuringPlayback() async throws {
+        let session = device()
+        await session.open()
+        let player = NarrationPlayer(session: session, title: item.title)
+        defer { player.stop() }
+        let start = session.script.words.count / 2
+        player.play(fromWord: start)
+        XCTAssertEqual(player.state, .loading)
+        player.skip(by: NarrationControls.skipInterval)
+        XCTAssertEqual(player.state, .loading, "a skip while playback is starting keeps going")
+        XCTAssertGreaterThan(try XCTUnwrap(player.currentWord), start)
     }
 
     func testSentenceStepsAndRates() {

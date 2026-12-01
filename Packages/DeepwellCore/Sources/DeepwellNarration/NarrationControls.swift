@@ -1,7 +1,8 @@
 import Foundation
 
 /// The pure parts of playback control, shared by the Mac and the phone (ticket 17) and tested in the package:
-/// sentence skips, the lock screen's ±15 s buttons, rates, and what an audio interruption does.
+/// sentence skips, the lock screen's ±15 s buttons (including a skip while paused), rates, and what an audio
+/// interruption does.
 public enum NarrationControls {
     /// The speeds the player offers (and the lock screen's rate menu lists).
     public static let speeds: [Float] = [0.8, 1, 1.15, 1.25, 1.5, 1.75, 2]
@@ -57,6 +58,45 @@ public enum NarrationControls {
             if s >= here { s = max(0, here - 1) }
         }
         return sentences[s].lowerBound
+    }
+
+    /// The player's transport, as far as a skip needs to know it. Matches `NarrationPlayer.State`.
+    public enum Playback: Equatable, Sendable {
+        case idle, loading, playing, paused, waiting, finished
+    }
+
+    /// A paused article stays paused. Playing, loading a chunk, or waiting for the next one keeps going, so a
+    /// second skip during that seek does not stop a playing article. Idle and finished are unchanged from a skip
+    /// that starts playback: the lock screen is not showing them.
+    public static func resumesAfterSkip(_ playback: Playback) -> Bool {
+        playback != .paused
+    }
+
+    /// Where a ±15 s skip lands, and what Now Playing should show afterwards.
+    public struct SkipResult: Equatable, Sendable {
+        public var word: Int
+        public var playing: Bool
+        public var elapsed: TimeInterval
+        public var playbackRate: Double
+    }
+
+    /// `playing` comes from `resumesAfterSkip`. A skip while paused stays paused: the playhead moves, `playbackRate`
+    /// is 0, and `elapsed` is the new position. A skip while playing keeps playing at `rate`.
+    public static func skipResult(from word: Int, by seconds: TimeInterval, times: [TimeInterval], sentences: [Range<Int>],
+                                  sentenceOf: (Int) -> Int, playing: Bool, rate: Float) -> SkipResult {
+        let landing = skip(from: word, by: seconds, times: times, sentences: sentences, sentenceOf: sentenceOf)
+        return SkipResult(word: landing, playing: playing, elapsed: elapsed(atWord: landing, times: times),
+                          playbackRate: playbackRate(playing: playing, rate: rate))
+    }
+
+    /// Seconds into the article at which `word` starts, for the lock screen's elapsed time. 0 when it is unknown.
+    public static func elapsed(atWord word: Int, times: [TimeInterval]) -> TimeInterval {
+        times.indices.contains(word) ? times[word] : 0
+    }
+
+    /// Now Playing's playback rate. 0 while paused, so the lock screen keeps showing paused after a skip.
+    public static func playbackRate(playing: Bool, rate: Float) -> Double {
+        playing ? Double(rate) : 0
     }
 
     /// The offered speed nearest to `rate` (the lock screen can send any value).

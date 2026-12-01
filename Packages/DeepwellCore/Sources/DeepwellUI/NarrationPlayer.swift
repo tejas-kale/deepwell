@@ -154,11 +154,26 @@ public final class NarrationPlayer {
         play(fromWord: next)
     }
 
-    /// The lock screen's ±15 s: about that far, landing on a sentence start.
+    /// The lock screen's ±15 s: about that far, landing on a sentence start. A skip while paused stays paused.
     public func skip(by seconds: TimeInterval) {
         guard let w = currentWord else { return }
-        play(fromWord: NarrationControls.skip(from: w, by: seconds, times: session.wordTimes(),
-                                              sentences: session.script.sentences, sentenceOf: sentenceOf))
+        let result = NarrationControls.skipResult(
+            from: w, by: seconds, times: session.wordTimes(),
+            sentences: session.script.sentences, sentenceOf: sentenceOf,
+            playing: NarrationControls.resumesAfterSkip(playback), rate: rate)
+        beginSeek(toWord: result.word, resuming: result.playing)
+    }
+
+    /// `State` as the transport `resumesAfterSkip` decides from.
+    private var playback: NarrationControls.Playback {
+        switch state {
+        case .idle: .idle
+        case .loading: .loading
+        case .playing: .playing
+        case .paused: .paused
+        case .waiting: .waiting
+        case .finished: .finished
+        }
     }
 
     private func sentenceOf(_ w: Int) -> Int { session.script.words[w].sentence }
@@ -173,21 +188,38 @@ public final class NarrationPlayer {
 
     /// Tap or click on a word: play from it.
     public func play(fromWord word: Int) {
+        beginSeek(toWord: word, resuming: true)
+    }
+
+    /// Moves to `word`. `resuming` is false for a skip while paused: the playhead moves, the player stays paused, and
+    /// Now Playing is published (rate 0, the new elapsed time) before this returns. `play()` here is what started a
+    /// paused article, including on the second skip back.
+    private func beginSeek(toWord word: Int, resuming: Bool) {
         guard !session.script.words.isEmpty else { return }
         playTask?.cancel()
         player?.stop()
+        player = nil   // the old playhead must not be the elapsed time we publish
         error = nil
         currentWord = word
-        state = .loading
+        if resuming {
+            state = .loading
+            beginBackgroundTask()
+        } else {
+            ticker?.invalidate(); ticker = nil
+            state = .paused
+            endBackgroundTask()
+            savePosition(force: true)
+        }
         registerRemote()
         observeAudioSession()
-        beginBackgroundTask()
         refreshLockScreen()
         playTask = Task {
             do {
-                let (p, offset) = try await session.seek(toWord: word)
+                let (prepared, offset) = try await session.seek(toWord: word)
                 guard !Task.isCancelled else { return }
-                startPlayer(p, at: offset)
+                // A pause during the seek cancels this task. Also refuse to play if playback has since been paused,
+                // so the completion cannot undo that pause by calling `play()`.
+                startPlayer(prepared, at: offset, play: resuming && state != .paused)
             } catch is CancellationError {
             } catch {
                 fail(error)
@@ -197,23 +229,31 @@ public final class NarrationPlayer {
 
     // MARK: Playback
 
-    private func startPlayer(_ p: PreparedChunk, at offset: TimeInterval) {
+    private func startPlayer(_ p: PreparedChunk, at offset: TimeInterval, play: Bool = true) {
         do {
-            activateAudioSession()
+            if play { activateAudioSession() }
             let player = try AVAudioPlayer(contentsOf: p.file)
             let delegate = Delegate { [weak self] in self?.chunkFinished() }
             player.delegate = delegate
             player.enableRate = true
             player.prepareToPlay()
             player.currentTime = min(offset, max(0, player.duration - 0.05))
-            player.rate = rate
-            player.play()
             self.player = player
             self.delegate = delegate
             chunk = p.index
-            state = .playing
-            startTicker()
-            prefetch(after: p.index)
+            if play {
+                // Assigning `rate` on a paused AVAudioPlayer can start it, so the rate is set only when we mean to play.
+                player.rate = rate
+                player.play()
+                state = .playing
+                startTicker()
+                prefetch(after: p.index)
+            } else {
+                // Stay paused. The rate is left unset: assigning it on a paused player can start playback.
+                player.pause()
+                state = .paused
+                ticker?.invalidate(); ticker = nil
+            }
             updateNowPlaying()
             endBackgroundTask()
         } catch {
@@ -359,10 +399,21 @@ public final class NarrationPlayer {
     private func registerRemote() {
         guard remoteTargets.isEmpty else { return }
         let c = MPRemoteCommandCenter.shared()
-        func on(_ cmd: MPRemoteCommand, _ f: @escaping @MainActor (NarrationPlayer, MPRemoteCommandEvent) -> Void) {
+        func on(_ cmd: MPRemoteCommand, publishBeforeReturning: Bool = false, _ f: @escaping @MainActor (NarrationPlayer, MPRemoteCommandEvent) -> Void) {
             let t = cmd.addTarget { [weak self] event in
                 guard let self else { return .commandFailed }
-                Task { @MainActor in f(self, event) }
+                let apply = { MainActor.assumeIsolated { f(self, event) } }
+                if publishBeforeReturning {
+                    // Skip while paused: publish the new elapsed time at rate 0 before returning. If the handler
+                    // returns first, the system's own elapsed time is unchanged and a second press starts playback.
+                    if Thread.isMainThread {
+                        apply()
+                    } else {
+                        DispatchQueue.main.sync(execute: apply)
+                    }
+                } else {
+                    Task { @MainActor in f(self, event) }
+                }
                 return .success
             }
             cmd.isEnabled = true
@@ -376,8 +427,8 @@ public final class NarrationPlayer {
         #if os(iOS)
         c.skipForwardCommand.preferredIntervals = [NSNumber(value: NarrationControls.skipInterval)]
         c.skipBackwardCommand.preferredIntervals = [NSNumber(value: NarrationControls.skipInterval)]
-        on(c.skipForwardCommand) { p, e in p.skip(by: (e as? MPSkipIntervalCommandEvent)?.interval ?? NarrationControls.skipInterval) }
-        on(c.skipBackwardCommand) { p, e in p.skip(by: -((e as? MPSkipIntervalCommandEvent)?.interval ?? NarrationControls.skipInterval)) }
+        on(c.skipForwardCommand, publishBeforeReturning: true) { p, e in p.skip(by: (e as? MPSkipIntervalCommandEvent)?.interval ?? NarrationControls.skipInterval) }
+        on(c.skipBackwardCommand, publishBeforeReturning: true) { p, e in p.skip(by: -((e as? MPSkipIntervalCommandEvent)?.interval ?? NarrationControls.skipInterval)) }
         c.changePlaybackRateCommand.supportedPlaybackRates = Self.speeds.map { NSNumber(value: $0) }
         on(c.changePlaybackRateCommand) { p, e in
             if let r = (e as? MPChangePlaybackRateCommandEvent)?.playbackRate { p.rate = NarrationControls.nearestSpeed(r) }
@@ -398,9 +449,15 @@ public final class NarrationPlayer {
         let center = MPNowPlayingInfoCenter.default()
         #if os(iOS)
         let waiting = state == .loading || state == .waiting
-        let times = player == nil ? session.wordTimes() : []
-        let elapsed = player.map { session.elapsed(chunk: chunk, offset: $0.currentTime) }
-            ?? currentWord.flatMap { times.indices.contains($0) ? times[$0] : nil } ?? 0
+        let elapsed: TimeInterval
+        if let player {
+            elapsed = session.elapsed(chunk: chunk, offset: player.currentTime)
+        } else if let word = currentWord {
+            elapsed = NarrationControls.elapsed(atWord: word, times: session.wordTimes())
+        } else {
+            elapsed = 0
+        }
+        let shownRate = NarrationControls.playbackRate(playing: state == .playing, rate: rate)
         let line = error.map { "Paused: \($0)" } ?? (waiting ? "Buffering…" : "Deepwell")
         center.nowPlayingInfo = [
             MPMediaItemPropertyTitle: title,
@@ -408,7 +465,7 @@ public final class NarrationPlayer {
             MPMediaItemPropertyArtist: line,
             MPMediaItemPropertyPlaybackDuration: session.totalDuration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
-            MPNowPlayingInfoPropertyPlaybackRate: state == .playing ? Double(rate) : 0,
+            MPNowPlayingInfoPropertyPlaybackRate: shownRate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyPlaybackProgress: progress,
@@ -417,7 +474,7 @@ public final class NarrationPlayer {
         center.nowPlayingInfo = [
             MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyArtist: "Deepwell",
-            MPNowPlayingInfoPropertyPlaybackRate: state == .playing ? Double(rate) : 0,
+            MPNowPlayingInfoPropertyPlaybackRate: NarrationControls.playbackRate(playing: state == .playing, rate: rate),
             MPNowPlayingInfoPropertyPlaybackProgress: progress,
         ]
         center.playbackState = state == .playing ? .playing : .paused
