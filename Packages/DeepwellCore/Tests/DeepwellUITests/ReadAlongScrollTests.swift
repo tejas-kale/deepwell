@@ -59,6 +59,81 @@ final class ReadAlongScrollTests: XCTestCase {
         XCTAssertLessThan(target!, 1_000)
     }
 
+    /// Issue #5 returned on `isDragging` before it honoured a forced jump. A flick keeps `isDragging` true
+    /// through the coast, which is when the pill is tapped, so the reader never moved.
+    func testJumpDuringAFlickScrollsTheWordToTheSettleLine() {
+        let wordY: CGFloat = 2_400
+        let current: CGFloat = 800
+        let target = ReadAlongScroll.targetOffset(
+            wordY: wordY, viewport: viewport, contentHeight: content, currentOffset: current, force: true)
+        // 2400 - 800 * 0.28. The word settles about 28% down the viewport.
+        XCTAssertEqual(target!, 2_176, accuracy: 0.5)
+        let motion = ReadAlongScroll.motion(
+            target: target!, currentOffset: current, dragging: true, decelerating: true, force: true)
+        guard case .scroll(to: let offset, interrupt: true) = motion else {
+            return XCTFail("Jump during a flick must scroll, got \(motion)")
+        }
+        XCTAssertEqual(offset, 2_176, accuracy: 0.5)
+    }
+
+    func testJumpWhileStillDraggingScrollsWithoutWaitingForTheCoast() {
+        let motion = ReadAlongScroll.motion(
+            target: 2_176, currentOffset: 800, dragging: true, decelerating: false, force: true)
+        guard case .scroll(to: let offset, interrupt: true) = motion else {
+            return XCTFail("Jump while dragging must scroll, got \(motion)")
+        }
+        XCTAssertEqual(offset, 2_176, accuracy: 0.5)
+    }
+
+    func testJumpDuringACoastInterruptsAndScrolls() {
+        let motion = ReadAlongScroll.motion(
+            target: 2_176, currentOffset: 800, dragging: false, decelerating: true, force: true)
+        guard case .scroll(to: let offset, interrupt: true) = motion else {
+            return XCTFail("Jump during a coast must scroll, got \(motion)")
+        }
+        XCTAssertEqual(offset, 2_176, accuracy: 0.5)
+    }
+
+    func testAnIdleJumpScrollsWithoutCancellingAGesture() {
+        let motion = ReadAlongScroll.motion(
+            target: 2_176, currentOffset: 800, dragging: false, decelerating: false, force: true)
+        guard case .scroll(to: let offset, interrupt: false) = motion else {
+            return XCTFail("Idle jump must scroll, got \(motion)")
+        }
+        XCTAssertEqual(offset, 2_176, accuracy: 0.5)
+    }
+
+    func testFollowAlongDoesNotFightADragOrACoast() {
+        XCTAssertEqual(ReadAlongScroll.motion(
+            target: 2_176, currentOffset: 800, dragging: true, decelerating: false, force: false), .stay)
+        XCTAssertEqual(ReadAlongScroll.motion(
+            target: 2_176, currentOffset: 800, dragging: false, decelerating: true, force: false), .stay)
+    }
+
+    func testFollowingResumesAfterJumpAndANewDragStopsIt() {
+        // The jump landed at 2,176. The next word has left the 70% band, and the finger is up.
+        let current: CGFloat = 2_176
+        let word: CGFloat = 2_776
+        let target = ReadAlongScroll.targetOffset(
+            wordY: word, viewport: viewport, contentHeight: content, currentOffset: current, force: false)
+        XCTAssertEqual(target!, 2_552, accuracy: 0.5)
+        let resumed = ReadAlongScroll.motion(
+            target: target!, currentOffset: current, dragging: false, decelerating: false, force: false)
+        guard case .scroll(to: let offset, interrupt: false) = resumed else {
+            return XCTFail("Follow-along must resume once the gesture is over, got \(resumed)")
+        }
+        XCTAssertEqual(offset, 2_552, accuracy: 0.5)
+
+        let dragged = ReadAlongScroll.motion(
+            target: target!, currentOffset: current, dragging: true, decelerating: false, force: false)
+        XCTAssertEqual(dragged, .stay)
+    }
+
+    func testAJumpOntoTheCurrentOffsetDoesNotScroll() {
+        XCTAssertEqual(ReadAlongScroll.motion(
+            target: 800, currentOffset: 802, dragging: true, decelerating: true, force: true), .stay)
+    }
+
     func testUnusableMeasurementsDoNotProduceAnOffset() {
         XCTAssertNil(ReadAlongScroll.wordY(blockMinY: 10, blockHeight: .infinity, wordFraction: 0.2, contentHeight: content))
         XCTAssertNil(ReadAlongScroll.wordY(blockMinY: .nan, blockHeight: 200, wordFraction: 0.2, contentHeight: content))

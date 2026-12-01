@@ -40,6 +40,25 @@ enum ReadAlongScroll {
         return min(max(wordY - viewport * settle, 0), maxOffset)
     }
 
+    /// What a programmatic scroll should do.
+    ///
+    /// `UIScrollView.isDragging` stays true for the whole flick, coast included, which is when "Jump to current"
+    /// is tapped. Issue #5 returned before honouring `force` whenever `dragging` was set, so that branch never
+    /// ran on a phone. A forced jump has to interrupt the gesture; follow-along still waits it out.
+    enum Motion: Equatable {
+        case stay
+        /// Move to `to`. When `interrupt` is set, a drag or coast still owns the offset and must be cancelled
+        /// first, or UIKit ignores the programmatic change.
+        case scroll(to: CGFloat, interrupt: Bool)
+    }
+
+    static func motion(target: CGFloat, currentOffset: CGFloat, dragging: Bool, decelerating: Bool, force: Bool) -> Motion {
+        let gestureOwnsOffset = dragging || decelerating
+        if gestureOwnsOffset, !force { return .stay }
+        guard target.isFinite, currentOffset.isFinite, abs(target - currentOffset) > 4 else { return .stay }
+        return .scroll(to: target, interrupt: gestureOwnsOffset)
+    }
+
     /// The offset to apply for this block frame, combining `wordY` and `targetOffset`.
     static func followTarget(blockMinY: CGFloat, blockHeight: CGFloat, wordFraction: CGFloat, contentHeight: CGFloat,
                               viewport: CGFloat, currentOffset: CGFloat, force: Bool) -> CGFloat? {
