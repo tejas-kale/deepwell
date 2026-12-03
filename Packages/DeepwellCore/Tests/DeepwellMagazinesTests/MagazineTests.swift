@@ -69,10 +69,14 @@ enum Fixtures {
     }
 
     static func run(_ tool: String, _ args: [String], in dir: URL) throws {
+        #if os(macOS)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tool); p.arguments = args; p.currentDirectoryURL = dir
         try p.run(); p.waitUntilExit()
         if p.terminationStatus != 0 { throw CocoaError(.fileWriteUnknown) }
+        #else
+        throw XCTSkip("Generating an EPUB fixture requires the macOS zip command.")
+        #endif
     }
 
     static func tempDir() throws -> URL {
