@@ -40,7 +40,11 @@ public final class NarrationPlayer {
     public private(set) var currentWord: Int?
     public private(set) var error: String?
     public var rate: Float = UserDefaults.standard.object(forKey: rateKey) as? Float ?? 1 {
-        didSet { player?.rate = rate; UserDefaults.standard.set(rate, forKey: Self.rateKey); updateNowPlaying() }
+        didSet {
+            if state == .playing, let player, player.isPlaying { player.rate = rate }
+            UserDefaults.standard.set(rate, forKey: Self.rateKey)
+            updateNowPlaying()
+        }
     }
 
     /// 0...1 through the article, reported as words go by.
@@ -51,12 +55,13 @@ public final class NarrationPlayer {
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var delegate: Delegate?
     @ObservationIgnored private var chunk = 0
+    @ObservationIgnored private var lastPlayingOffset: TimeInterval = 0
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var lastSaved = Date.distantPast
     @ObservationIgnored private var playTask: Task<Void, Never>?
     @ObservationIgnored private var remoteTargets: [(MPRemoteCommand, Any)] = []
     /// Elapsed time captured when an interruption paused audio that was playing. Nil after a listener pause, a skip,
-    /// or once the rewind has been applied. The next play starts five seconds earlier.
+    /// or once the rewind has started playing. Until then, a retry uses the same anchor.
     @ObservationIgnored private var interruptedAt: TimeInterval?
     /// The same instant, for tests. Nil when the next play should not rewind.
     var interruptionElapsed: TimeInterval? { interruptedAt }
@@ -86,9 +91,11 @@ public final class NarrationPlayer {
     /// Listen: resume where the article was left (on this device or, through the manifest, another one), or start
     /// over if it was finished.
     public func start() {
+        playTask?.cancel()
         state = .loading
-        Task {
+        playTask = Task {
             await session.refreshPosition()
+            guard !Task.isCancelled else { return }
             let saved = session.position
             play(fromWord: saved >= session.script.words.count - 1 ? 0 : saved)
         }
@@ -104,6 +111,7 @@ public final class NarrationPlayer {
     }
 
     public func pause() {
+        interruptedAt = nil
         playTask?.cancel()
         player?.pause()
         state = .paused
@@ -114,7 +122,6 @@ public final class NarrationPlayer {
 
     public func resume() {
         if let anchor = interruptedAt {
-            interruptedAt = nil
             let times = session.wordTimes()
             let word = currentWord ?? session.position
             let after = NarrationControls.afterListenerPlay(
@@ -122,22 +129,26 @@ public final class NarrationPlayer {
             let spoken = highlightWord(after.word)
             let wordStart = NarrationControls.elapsed(atWord: spoken, times: times)
             beginSeek(toWord: spoken, resuming: true, extraOffset: max(0, after.elapsed - wordStart),
-                      displayElapsed: after.elapsed, adoptNewerPosition: true)
+                      displayElapsed: after.elapsed, interruptionAnchor: anchor)
             return
         }
-        Task {
+        playTask?.cancel()
+        playTask = Task {
             // Stopped here, listened on another device meanwhile: pick up where that one stopped.
-            if await session.refreshPosition(), session.position != currentWord {
+            let hasNewPosition = await session.refreshPosition()
+            guard !Task.isCancelled, state == .paused else { return }
+            if hasNewPosition, session.position != currentWord {
                 play(fromWord: session.position)
                 return
             }
             if let player, error == nil, chunk < session.script.chunks.count, player.currentTime < player.duration {
-                activateAudioSession()
-                player.rate = rate
-                player.play()
-                state = .playing
-                startTicker()
-                updateNowPlaying()
+                do {
+                    try playAudio(player)
+                    startTicker()
+                    updateNowPlaying()
+                } catch {
+                    fail(error)
+                }
             } else {
                 play(fromWord: currentWord ?? session.position)
             }
@@ -161,20 +172,23 @@ public final class NarrationPlayer {
         #endif
     }
 
-    public func retry() { play(fromWord: currentWord ?? session.position) }
+    public func retry() {
+        if interruptedAt != nil { resume() } else { play(fromWord: currentWord ?? session.position) }
+    }
 
     /// Back to the start of this sentence, or the previous one when within the first second and a half of it.
     public func previousSentence() {
         guard let w = currentWord else { return }
-        play(fromWord: NarrationControls.previousSentence(word: w, sentences: session.script.sentences,
-                                                          sentenceOf: sentenceOf, sinceSentenceStart: sinceSentenceStart(w)))
+        let previous = NarrationControls.previousSentence(word: w, sentences: session.script.sentences,
+                                                          sentenceOf: sentenceOf, sinceSentenceStart: sinceSentenceStart(w))
+        beginSeek(toWord: previous, resuming: state != .paused)
     }
 
     public func nextSentence() {
         guard let w = currentWord,
               let next = NarrationControls.nextSentence(word: w, sentences: session.script.sentences, sentenceOf: sentenceOf)
         else { return }
-        play(fromWord: next)
+        beginSeek(toWord: next, resuming: state != .paused)
     }
 
     /// The lock screen's ±15 s: about that far, landing on a sentence start. A skip while paused stays paused.
@@ -182,13 +196,11 @@ public final class NarrationPlayer {
     /// before the interruption.
     public func skip(by seconds: TimeInterval) {
         guard let w = currentWord else { return }
-        interruptedAt = nil
-        parkedElapsed = nil
         let result = NarrationControls.skipResult(
             from: w, by: seconds, times: session.wordTimes(),
             sentences: session.script.sentences, sentenceOf: sentenceOf,
             playing: NarrationControls.resumesAfterSkip(playback), rate: rate)
-        beginSeek(toWord: result.word, resuming: result.playing)
+        beginSeek(toWord: result.word, resuming: result.playing, displayElapsed: result.elapsed)
     }
 
     /// `State` as the transport `resumesAfterSkip` decides from.
@@ -219,85 +231,80 @@ public final class NarrationPlayer {
     }
 
     /// Moves to `word`. `resuming` is false for a skip while paused: the playhead moves, the player stays paused, and
-    /// Now Playing is published (rate 0, the new elapsed time) before this returns. `play()` here is what started a
-    /// paused article, including on the second skip back.
+    /// Now Playing is published (rate 0, the new elapsed time) before this returns.
     ///
     /// `extraOffset` is how far past the word's start the playhead should sit, so a five-second rewind lands on that
     /// instant rather than the start of the word. `displayElapsed` is what Now Playing shows until the file is open.
-    /// `adoptNewerPosition` picks up another device's newer position (the interruption path) instead of the rewind.
+    /// Keep the interruption anchor until audio actually starts, so a failed restart can be retried.
     private func beginSeek(toWord word: Int, resuming: Bool, extraOffset: TimeInterval = 0,
-                           displayElapsed: TimeInterval? = nil, adoptNewerPosition: Bool = false) {
+                           displayElapsed: TimeInterval? = nil, interruptionAnchor: TimeInterval? = nil) {
         guard !session.script.words.isEmpty else { return }
-        // A tap, a sentence step, a retry or a skip is the place to continue from. Only the interruption
-        // resume (which clears the anchor before calling this) still owes the five-second rewind.
-        interruptedAt = nil
+        interruptedAt = interruptionAnchor
         playTask?.cancel()
         player?.stop()
-        player = nil   // the old playhead must not be the elapsed time we publish
+        player = nil
         error = nil
         currentWord = word
         parkedElapsed = displayElapsed
-        if resuming {
-            state = .loading
-            beginBackgroundTask()
-        } else {
-            ticker?.invalidate(); ticker = nil
-            state = .paused
-            endBackgroundTask()
-            savePosition(force: true)
-        }
         registerRemote()
         observeAudioSession()
+        guard resuming else {
+            // A paused seek only moves the playhead. Opening audio is deferred until Play.
+            ticker?.invalidate(); ticker = nil
+            state = .paused
+            refreshLockScreen()
+            endBackgroundTask()
+            savePosition(force: true)
+            return
+        }
+        state = .loading
+        beginBackgroundTask()
         refreshLockScreen()
         playTask = Task {
-            var seekWord = word
-            var extra = extraOffset
-            if adoptNewerPosition, await session.refreshPosition(), session.position != seekWord {
-                seekWord = session.position
-                extra = 0
-                parkedElapsed = nil
-                currentWord = seekWord
-            }
             do {
-                let (prepared, offset) = try await session.seek(toWord: seekWord)
-                guard !Task.isCancelled else { return }
-                // A pause during the seek cancels this task. Also refuse to play if playback has since been paused,
-                // so the completion cannot undo that pause by calling `play()`.
-                startPlayer(prepared, at: offset + extra, play: resuming && state != .paused)
-            } catch is CancellationError {
+                let (prepared, offset) = try await session.seek(toWord: word)
+                guard !Task.isCancelled, state != .paused else { return }
+                startPlayer(prepared, at: offset + extraOffset)
             } catch {
-                fail(error)
+                if !Task.isCancelled { fail(error) }
             }
         }
     }
 
     // MARK: Playback
 
-    private func startPlayer(_ p: PreparedChunk, at offset: TimeInterval, play: Bool = true) {
+    private enum PlaybackError: LocalizedError {
+        case couldNotStart
+
+        var errorDescription: String? { "Couldn't start audio playback." }
+    }
+
+    private func playAudio(_ audio: AVAudioPlayer) throws {
+        try activateAudioSession()
+        audio.rate = rate
+        guard audio.play() else { throw PlaybackError.couldNotStart }
+        interruptedAt = nil
+        parkedElapsed = nil
+        lastPlayingOffset = audio.currentTime
+        state = .playing
+    }
+
+    private func startPlayer(_ p: PreparedChunk, at offset: TimeInterval) {
         do {
-            if play { activateAudioSession() }
-            let player = try AVAudioPlayer(contentsOf: p.file)
-            let delegate = Delegate { [weak self] in self?.chunkFinished() }
-            player.delegate = delegate
-            player.enableRate = true
-            player.prepareToPlay()
-            player.currentTime = min(max(0, offset), max(0, player.duration - 0.05))
-            self.player = player
+            let audio = try AVAudioPlayer(contentsOf: p.file)
+            let delegate = Delegate { [weak self] finishedPlayer in
+                guard let self, self.player === finishedPlayer, self.state == .playing else { return }
+                self.chunkFinished()
+            }
+            audio.delegate = delegate
+            audio.enableRate = true
+            audio.currentTime = min(max(0, offset), max(0, audio.duration - 0.05))
+            try playAudio(audio)
+            player = audio
             self.delegate = delegate
             chunk = p.index
-            if play {
-                // Assigning `rate` on a paused AVAudioPlayer can start it, so the rate is set only when we mean to play.
-                player.rate = rate
-                player.play()
-                state = .playing
-                startTicker()
-                prefetch(after: p.index)
-            } else {
-                // Stay paused. The rate is left unset: assigning it on a paused player can start playback.
-                player.pause()
-                state = .paused
-                ticker?.invalidate(); ticker = nil
-            }
+            startTicker()
+            prefetch(after: p.index)
             updateNowPlaying()
             endBackgroundTask()
         } catch {
@@ -336,9 +343,8 @@ public final class NarrationPlayer {
                 let p = try await session.prepare(chunk: next)
                 guard !Task.isCancelled else { return }
                 startPlayer(p, at: 0)
-            } catch is CancellationError {
             } catch {
-                fail(error)
+                if !Task.isCancelled { fail(error) }
             }
         }
     }
@@ -353,13 +359,17 @@ public final class NarrationPlayer {
 
     private func startTicker() {
         ticker?.invalidate()
-        ticker = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
+        // Keep the current word fresh while UIKit tracks a drag or decelerates.
+        RunLoop.main.add(timer, forMode: .common)
+        ticker = timer
     }
 
     private func tick() {
-        guard let player, state == .playing else { return }
+        guard let player, state == .playing, player.isPlaying else { return }
+        lastPlayingOffset = player.currentTime
         // A little ahead of the playhead: audio output latency plus a frame to redraw.
         if let w = session.wordAt(chunk: chunk, time: player.currentTime + Self.highlightLead), w != currentWord {
             currentWord = w
@@ -379,14 +389,13 @@ public final class NarrationPlayer {
 
     // MARK: Audio session (iOS)
 
-    private func activateAudioSession() {
+    private func activateAudioSession() throws {
         #if os(iOS)
         let s = AVAudioSession.sharedInstance()
-        // No `.mixWithOthers` and no `.duckOthers` (see `NarrationControls.articleAudioSession`). A Watch or Fitness
-        // notification then arrives as an interruption. Mixing would duck the article and leave it playing.
-        try? s.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio,
+        // Use a nonmixing session so iOS can interrupt speech for higher-priority audio.
+        try s.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio,
                            options: NarrationControls.articleCategoryOptions)
-        try? s.setActive(true)
+        try s.setActive(true)
         #endif
     }
 
@@ -424,13 +433,14 @@ public final class NarrationPlayer {
     /// rewinds five seconds from the interruption and plays; the highlight follows `currentWord`. A listener pause
     /// does not rewind. Headphones coming out are a plain pause, not this path.
     func handleAudioInterruption(began: Bool, shouldResume: Bool) {
+        guard began || state == .paused else { return }
         let times = session.wordTimes()
         let word = currentWord ?? session.position
         let before = NarrationControls.ListeningTransport(
             playback: playback, elapsed: currentArticleElapsed(), word: word, rate: rate, interruptedAt: interruptedAt)
         let event: NarrationControls.InterruptionEvent = began ? .began : .ended(shouldResume: shouldResume)
         let after = NarrationControls.afterInterruption(event, before, times: times)
-        if after.playback == .playing, before.interruptedAt != nil {
+        if !began, state == .paused, after.playback == .playing, before.interruptedAt != nil {
             resume()
             return
         }
@@ -451,7 +461,11 @@ public final class NarrationPlayer {
 
     /// Seconds into the article at the audio playhead, or at the current word when nothing is loaded yet.
     private func currentArticleElapsed() -> TimeInterval {
-        if let player { return session.elapsed(chunk: chunk, offset: player.currentTime) }
+        if let player {
+            // AVAudioPlayer may already have stopped and reset its time by the time iOS posts the interruption.
+            return session.elapsed(chunk: chunk, offset: max(player.currentTime, lastPlayingOffset))
+        }
+        if let parkedElapsed { return parkedElapsed }
         return NarrationControls.elapsed(atWord: currentWord ?? session.position, times: session.wordTimes())
     }
 
@@ -482,8 +496,7 @@ public final class NarrationPlayer {
                 guard let self else { return .commandFailed }
                 let apply = { MainActor.assumeIsolated { f(self, event) } }
                 if publishBeforeReturning {
-                    // Skip while paused: publish the new elapsed time at rate 0 before returning. If the handler
-                    // returns first, the system's own elapsed time is unchanged and a second press starts playback.
+                    // Publish the skip's new elapsed time and rate before acknowledging the command.
                     if Thread.isMainThread {
                         apply()
                     } else {
@@ -498,10 +511,15 @@ public final class NarrationPlayer {
             remoteTargets.append((cmd, t))
         }
         on(c.togglePlayPauseCommand) { p, _ in p.toggle() }
-        on(c.playCommand) { p, _ in if p.state != .playing { p.toggle() } }
+        on(c.playCommand) { p, _ in
+            switch p.state {
+            case .idle, .paused, .finished: p.toggle()
+            case .playing, .loading, .waiting: break
+            }
+        }
         on(c.pauseCommand) { p, _ in p.pause() }
-        on(c.nextTrackCommand) { p, _ in p.nextSentence() }
-        on(c.previousTrackCommand) { p, _ in p.previousSentence() }
+        on(c.nextTrackCommand, publishBeforeReturning: true) { p, _ in p.nextSentence() }
+        on(c.previousTrackCommand, publishBeforeReturning: true) { p, _ in p.previousSentence() }
         #if os(iOS)
         c.skipForwardCommand.preferredIntervals = [NSNumber(value: NarrationControls.skipInterval)]
         c.skipBackwardCommand.preferredIntervals = [NSNumber(value: NarrationControls.skipInterval)]
@@ -571,10 +589,11 @@ public final class NarrationPlayer {
     }
 
     private final class Delegate: NSObject, AVAudioPlayerDelegate {
-        let finished: @MainActor () -> Void
-        init(_ finished: @escaping @MainActor () -> Void) { self.finished = finished }
+        let finished: @MainActor (AVAudioPlayer) -> Void
+        init(_ finished: @escaping @MainActor (AVAudioPlayer) -> Void) { self.finished = finished }
         func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-            Task { @MainActor in self.finished() }
+            guard flag else { return }
+            Task { @MainActor in self.finished(player) }
         }
     }
 }

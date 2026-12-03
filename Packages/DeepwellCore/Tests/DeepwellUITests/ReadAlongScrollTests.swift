@@ -129,9 +129,10 @@ final class ReadAlongScrollTests: XCTestCase {
         XCTAssertEqual(dragged, .stay)
     }
 
-    func testAJumpOntoTheCurrentOffsetDoesNotScroll() {
+    func testAJumpOntoTheCurrentOffsetStillCancelsACoast() {
         XCTAssertEqual(ReadAlongScroll.motion(
-            target: 800, currentOffset: 802, dragging: true, decelerating: true, force: true), .stay)
+            target: 800, currentOffset: 802, dragging: true, decelerating: true, force: true),
+            .scroll(to: 800, interrupt: true))
     }
 
     func testUnusableMeasurementsDoNotProduceAnOffset() {
