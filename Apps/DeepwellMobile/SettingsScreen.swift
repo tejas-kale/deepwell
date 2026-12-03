@@ -1,5 +1,6 @@
 import SwiftUI
 import DeepwellNarration
+import DeepwellMenu
 
 /// iPhone tab / iPad sidebar row (ticket 16): the synced keys (set or not, never shown in full), the tagging model,
 /// and the Listen model and voice (ticket 17 plays with these). Models and voice are per device for now.
@@ -9,6 +10,12 @@ struct SettingsScreen: View {
     var body: some View {
         @Bindable var settings = app.settings
         Form {
+            Section("Reading") {
+                Stepper(value: $settings.wordsPerMinute, in: MenuSettings.readingSpeedRange, step: 10) {
+                    LabeledContent("Reading speed", value: "\(settings.wordsPerMinute) words/min")
+                }
+            }
+
             Section {
                 KeyRow(title: "Anthropic", prompt: "sk-ant-…", account: settings.anthropic)
                 KeyRow(title: "OpenRouter", prompt: "sk-or-…", account: settings.openRouter)

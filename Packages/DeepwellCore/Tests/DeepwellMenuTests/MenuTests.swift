@@ -48,7 +48,7 @@ private let good = menuJSON([
 final class SizingTests: XCTestCase {
     func testMinutesFromDurationOrWordCount() {
         XCTAssertEqual(MenuSizing.remainingMinutes(Item(type: .youtube, title: "v", durationMinutes: 42)), 42)
-        XCTAssertEqual(MenuSizing.remainingMinutes(Item(type: .article, title: "a", wordCount: 2301)), 11)  // ceil(2301/230)
+        XCTAssertEqual(MenuSizing.remainingMinutes(Item(type: .article, title: "a", wordCount: 2301)), 8)  // ceil(2301/300)
         XCTAssertNil(MenuSizing.remainingMinutes(Item(type: .article, title: "a")))
     }
     func testPartlyReadCountsRemainder() {
@@ -158,7 +158,7 @@ final class BuilderTests: XCTestCase {
         try index.upsert(path: "s1.md", document: ItemDocument(item: item, body: "b"), modified: Date())
         let c = MenuCandidate.eligible(from: try index.list().map(\.item))
         XCTAssertEqual(c.first?.summary, "How agents keep state across sessions.")
-        XCTAssertTrue(MenuPrompt.user(candidates: c, recentTopics: []).contains("| 10 | How agents keep state across sessions."))
+        XCTAssertTrue(MenuPrompt.user(candidates: c, recentTopics: []).contains("| 8 | How agents keep state across sessions."))
     }
     func testAnthropicModelRequestShape() async throws {
         let seen = Box<[String: Any]>()

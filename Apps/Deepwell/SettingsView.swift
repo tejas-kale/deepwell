@@ -38,6 +38,11 @@ private struct GeneralSettingsView: View {
                 Text("Off: the item is saved in the background and you stay where you are.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
+            Section("Reading") {
+                NumberRow("Reading speed", value: $preferences.menu.wordsPerMinute,
+                          in: MenuSettings.readingSpeedRange, unit: "words/min")
+            }
         }
         .formStyle(.grouped)
         .frame(width: 440)
@@ -53,6 +58,7 @@ private struct MenuSettingsView: View {
 
     var body: some View {
         let z = preferences.menu
+        let defaults = menuDefaults(wordsPerMinute: z.wordsPerMinute)
         Form {
             Section {
                 Picker("Model", selection: $preferences.menu.model) {
@@ -84,7 +90,6 @@ private struct MenuSettingsView: View {
             }
 
             Section("Library") {
-                NumberRow("Reading speed", value: $preferences.menu.wordsPerMinute, in: 50...1000, unit: "words/min")
                 NumberRow("Items sent to the model", value: $preferences.menu.maxCandidates, in: 10...2000, unit: "newest")
                 NumberRow("Recent topics to avoid", value: $preferences.menu.recentPicks, in: 0...52, unit: "picks")
             }
@@ -121,14 +126,20 @@ private struct MenuSettingsView: View {
             HStack {
                 Spacer()
                 Button("Restore All Defaults") {
-                    preferences.menu = MenuSettings()
+                    preferences.menu = defaults
                     preferences.nudge = NudgeSettings()
                 }
-                .disabled(z == MenuSettings() && preferences.nudge == NudgeSettings())
+                .disabled(z == defaults && preferences.nudge == NudgeSettings())
             }
         }
         .formStyle(.grouped)
         .frame(width: 520, height: 640)
+    }
+
+    private func menuDefaults(wordsPerMinute: Int) -> MenuSettings {
+        var defaults = MenuSettings()
+        defaults.wordsPerMinute = wordsPerMinute
+        return defaults
     }
 
     /// The nudge time (minutes after midnight) as a time of day today, for the picker.

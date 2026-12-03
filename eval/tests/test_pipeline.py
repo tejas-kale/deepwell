@@ -12,7 +12,7 @@ def write_library(root, n=40):
         topic = "rust" if k % 2 else "cooking"
         (root / f"i{k:02d}.md").write_text(
             f'---\nid: "i{k:02d}"\ntype: article\ntitle: "{topic} {k}"\nauthor: ""\n'
-            f"captured_at: 2026-11-{1 + k % 28:02d}T08:00:00Z\nword_count: {230 * 30}\n"
+            f"captured_at: 2026-11-{1 + k % 28:02d}T08:00:00Z\nword_count: {300 * 30}\n"
             f'tags: ["{topic}"]\nstatus: unread\nprogress: 0\nsummary: "About {topic}."\n---\n\nBody\n')
     (root / ".deepwell").mkdir()
     (root / ".deepwell" / "menu.json").write_text(json.dumps({"history": [{"weekStart": "x", "topic": "Gardening"}]}))

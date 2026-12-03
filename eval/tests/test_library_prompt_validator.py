@@ -20,7 +20,7 @@ def item(**kw):
 
 def test_minutes_from_duration_or_word_count():
     assert library.remaining_minutes(item(type="youtube", duration_minutes=42)) == 42
-    assert library.remaining_minutes(item(word_count=2301)) == 11
+    assert library.remaining_minutes(item(word_count=2301)) == 8
     assert library.remaining_minutes(item()) is None
 
 
@@ -60,7 +60,7 @@ def test_decode_deepwell_frontmatter():
     assert i.tags == ["machine learning", "rust", "plain"]
     assert (i.status, i.progress, i.word_count) == ("reading", 0.25, 4600)
     assert i.summary == "How borrow checking works, step by step."
-    assert library.remaining_minutes(i) == 15  # ceil(4600/230)=20, 75% left
+    assert library.remaining_minutes(i) == 12  # ceil(4600/300)=16, 75% left
 
 
 def test_block_tags_and_missing_summary():
@@ -95,7 +95,7 @@ def test_template_comes_from_swift_source():
     assert t.endswith('{"bundles":[{"topic":"...","items":[{"id":"...","reason":"..."}]}]}')
     s = Z.system_prompt
     assert "never more than 240 and never less than 150" in s and "at least 3" in s and "up to 5 topic" in s
-    assert (Z.maxBundleMinutes, Z.minBundleMinutes, Z.minItems, Z.maxBundles, Z.wordsPerMinute) == (240, 150, 3, 5, 230)
+    assert (Z.maxBundleMinutes, Z.minBundleMinutes, Z.minItems, Z.maxBundles, Z.wordsPerMinute) == (240, 150, 3, 5, 300)
     assert Z.model == "claude-sonnet-5-5" and Z.effort == "medium"
 
 

@@ -4,8 +4,8 @@ Code: `Packages/DeepwellCore/Sources/DeepwellMenu`. App glue: `Apps/Deepwell/Men
 (the Current Focus column in `LibraryView` shows the picked bundle, or the menu with Build Menu / Rebuild).
 `DeepwellTagging/AnthropicClient.swift` is a small shared Messages API client reusing `APIKeyStore`/`HTTPTransport`.
 
-- **Eligible:** status `unread` or `reading` and a known length. Length = `duration_minutes`, else `ceil(word_count / 230)`
-  (230 wpm, stated assumption); partly-read items count the remaining share. Items with neither are excluded.
+- **Eligible:** status `unread` or `reading` and a known length. Length = `duration_minutes`, else `ceil(word_count / reading speed)`
+  (300 words/min by default, configurable in Settings > General); partly-read items count the remaining share. Items with neither are excluded.
 - **Prompt:** id | title | type | tags | minutes | summary for up to 250 items, plus "recently picked topics" (`MenuService.recentTopics`,
   last 4 picks). Model `claude-sonnet-5-5`.
 - **Sizing: time only.** Up to 4 h per bundle (aim close to it), at least 2.5 h and 3 items, no item cap; 1-5 bundles.
@@ -42,7 +42,8 @@ is still sent as a "recently picked topic" to deprioritise.
 Everything above that was a constant is now `MenuSettings` (DeepwellMenu/MenuTypes.swift), stored as JSON in
 UserDefaults (`menu.settings`) by `Apps/Deepwell/Preferences.swift`: model (default `claude-sonnet-5-5`), effort
 (default medium), the system prompt template, max/min bundle minutes, min items, max bundles, words per minute,
-candidate cap, and how many recent picks to deprioritise. The template's `{max_minutes}`, `{min_minutes}`,
+candidate cap, and how many recent picks to deprioritise. Reading speed is shared with the article reader on the Mac.
+The template's `{max_minutes}`, `{min_minutes}`,
 `{min_items}` and `{max_bundles}` are filled in from the sizing, so prompt and validator agree. Changes apply to the
 next Build Menu / Rebuild (`MenuController` makes a fresh `MenuService` per use). Stored JSON missing a field
 decodes that field to its default.

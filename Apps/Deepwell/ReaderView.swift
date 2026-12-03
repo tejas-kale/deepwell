@@ -100,7 +100,7 @@ struct ReaderView: View {
                            onUserScroll: { if n != nil { following = false } },
                            onProgress: { p in progressChanged(p) }) {
             VStack(alignment: .leading, spacing: 20) {
-                ArticleHeader(item: doc.item)
+                ArticleHeader(item: doc.item, wordsPerMinute: Preferences.shared.menu.wordsPerMinute)
                 MarkdownBody(blocks: blocks, overlay: overlay) { w in following = true; narration?.play(fromWord: w) }
             }
             .padding(.horizontal, 32).padding(.vertical, 40)

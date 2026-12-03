@@ -1,5 +1,6 @@
 import SwiftUI
 import DeepwellModel
+import DeepwellMenu
 #if os(macOS)
 import AppKit
 #else
@@ -259,11 +260,15 @@ private struct ScrollViewFinder: UIViewRepresentable {
 /// Title block: headline, then "Author · site · 12 min read" and an "Open original" link instead of the raw URL.
 public struct ArticleHeader: View {
     let item: Item
+    let wordsPerMinute: Int
     #if !os(macOS)
     @Environment(\.openURL) private var openURL
     #endif
 
-    public init(item: Item) { self.item = item }
+    public init(item: Item, wordsPerMinute: Int = MenuSettings().wordsPerMinute) {
+        self.item = item
+        self.wordsPerMinute = wordsPerMinute
+    }
 
     /// Seam: the Mac opens Safari specifically; iOS hands the link to the system.
     private func open(_ url: URL) {
@@ -281,7 +286,10 @@ public struct ArticleHeader: View {
 
     private var readTime: String? {
         guard let w = item.wordCount, w > 0 else { return nil }
-        return "\(max(1, Int((Double(w) / 230).rounded()))) min read"
+        let speed = max(1, wordsPerMinute)
+        let (wholeMinutes, remainder) = w.quotientAndRemainder(dividingBy: speed)
+        let minutes = wholeMinutes + (remainder >= speed - remainder ? 1 : 0)
+        return "\(max(1, minutes)) min read"
     }
 
     public var body: some View {
