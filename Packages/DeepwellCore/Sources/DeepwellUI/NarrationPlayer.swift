@@ -279,8 +279,12 @@ public final class NarrationPlayer {
         var errorDescription: String? { "Couldn't start audio playback." }
     }
 
-    private func playAudio(_ audio: AVAudioPlayer) throws {
+    private func playAudio(_ audio: AVAudioPlayer, at offset: TimeInterval? = nil) throws {
         try activateAudioSession()
+        if let offset {
+            audio.prepareToPlay()
+            audio.currentTime = min(max(0, offset), max(0, audio.duration - 0.05))
+        }
         audio.rate = rate
         guard audio.play() else { throw PlaybackError.couldNotStart }
         interruptedAt = nil
@@ -293,13 +297,13 @@ public final class NarrationPlayer {
         do {
             let audio = try AVAudioPlayer(contentsOf: p.file)
             let delegate = Delegate { [weak self] finishedPlayer in
-                guard let self, self.player === finishedPlayer, self.state == .playing else { return }
+                guard let self, let active = self.player,
+                      ObjectIdentifier(active) == finishedPlayer, self.state == .playing else { return }
                 self.chunkFinished()
             }
             audio.delegate = delegate
             audio.enableRate = true
-            audio.currentTime = min(max(0, offset), max(0, audio.duration - 0.05))
-            try playAudio(audio)
+            try playAudio(audio, at: offset)
             player = audio
             self.delegate = delegate
             chunk = p.index
@@ -403,13 +407,37 @@ public final class NarrationPlayer {
         #if os(iOS)
         guard observers.isEmpty else { return }
         let nc = NotificationCenter.default
-        observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
-            guard let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init) else { return }
-            let options = AVAudioSession.InterruptionOptions(rawValue: n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-            MainActor.assumeIsolated {
-                self?.handleAudioInterruption(began: type == .began, shouldResume: options.contains(.shouldResume))
-            }
-        })
+        let session = AVAudioSession.sharedInstance()
+        if #available(iOS 27, *) {
+            // Resumption recommendations can arrive even when the interrupting app never sends an end event.
+            observers.append(nc.addObserver(forName: AVAudioSession.didBecomeInactiveNotification,
+                                           object: session, queue: .main) { [weak self] notification in
+                guard let context = notification.userInfo?[AVAudioSession.deactivationContextKey]
+                        as? AVAudioSession.DeactivationContext, context.source == .system else { return }
+                MainActor.assumeIsolated {
+                    self?.handleAudioInterruption(began: true, shouldResume: false)
+                }
+            })
+            observers.append(nc.addObserver(forName: AVAudioSession.resumptionRecommendationNotification,
+                                           object: session, queue: .main) { [weak self] notification in
+                guard let context = notification.userInfo?[AVAudioSession.resumptionContextKey]
+                        as? AVAudioSession.ResumptionContext else { return }
+                MainActor.assumeIsolated {
+                    self?.handleAudioInterruption(began: false, shouldResume: context.recommendation == .shouldResume)
+                }
+            })
+        } else {
+            observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification,
+                                           object: session, queue: .main) { [weak self] notification in
+                guard let type = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+                        .flatMap(AVAudioSession.InterruptionType.init) else { return }
+                let options = AVAudioSession.InterruptionOptions(
+                    rawValue: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+                MainActor.assumeIsolated {
+                    self?.handleAudioInterruption(began: type == .began, shouldResume: options.contains(.shouldResume))
+                }
+            })
+        }
         observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
             let reason = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
             // Headphones unplugged or AirPods taken out: pause, as Music does.
@@ -589,11 +617,12 @@ public final class NarrationPlayer {
     }
 
     private final class Delegate: NSObject, AVAudioPlayerDelegate {
-        let finished: @MainActor (AVAudioPlayer) -> Void
-        init(_ finished: @escaping @MainActor (AVAudioPlayer) -> Void) { self.finished = finished }
+        let finished: @MainActor (ObjectIdentifier) -> Void
+        init(_ finished: @escaping @MainActor (ObjectIdentifier) -> Void) { self.finished = finished }
         func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
             guard flag else { return }
-            Task { @MainActor in self.finished(player) }
+            let identity = ObjectIdentifier(player)
+            Task { @MainActor in self.finished(identity) }
         }
     }
 }
