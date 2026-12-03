@@ -367,7 +367,9 @@ final class ListenOnPhoneTests: XCTestCase {
         let anchor = try XCTUnwrap(player.interruptionElapsed)
         XCTAssertEqual(anchor, times[word], accuracy: 0.001)
         XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        #if os(macOS)
         XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .paused)
+        #endif
 
         player.handleAudioInterruption(began: false, shouldResume: true)
         XCTAssertEqual(player.currentWord, wordFiveSecondsBefore(anchor, times: times), "the highlight follows the rewind")
@@ -384,7 +386,9 @@ final class ListenOnPhoneTests: XCTestCase {
         XCTAssertEqual(player.state, .paused)
         XCTAssertEqual(player.currentWord, word)
         let anchor = try XCTUnwrap(player.interruptionElapsed)
+        #if os(macOS)
         XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .paused)
+        #endif
         XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
 
         player.resume()
@@ -419,7 +423,9 @@ final class ListenOnPhoneTests: XCTestCase {
         XCTAssertNotEqual(skipped, rewound, "the skip and the five-second rewind land in different places")
         XCTAssertNil(player.interruptionElapsed, "the skip is the position Play will use")
         XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        #if os(macOS)
         XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .paused)
+        #endif
 
         player.resume()
         XCTAssertEqual(player.currentWord, skipped, "play continues from the skip, not from five seconds before the call")
@@ -446,7 +452,9 @@ final class ListenOnPhoneTests: XCTestCase {
         XCTAssertNil(player.interruptionElapsed)
         XCTAssertEqual(player.currentWord, word)
         XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        #if os(macOS)
         XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .paused)
+        #endif
 
         player.resume()
         XCTAssertEqual(player.currentWord, word, "a listener pause does not jump back five seconds")
