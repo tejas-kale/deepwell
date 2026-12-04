@@ -46,7 +46,7 @@ class MenuSettings:
     minBundleMinutes: int = 150
     minItems: int = 3
     maxBundles: int = 5
-    wordsPerMinute: int = 230
+    wordsPerMinute: int = 300
     maxCandidates: int = 250
     recentPicks: int = 4
     model: str = "claude-sonnet-5-5"

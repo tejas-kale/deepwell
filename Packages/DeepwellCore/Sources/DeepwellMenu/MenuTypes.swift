@@ -7,6 +7,7 @@ import DeepwellModel
 /// so a fixed item count cannot also hit a time budget).
 public struct MenuSettings: Codable, Equatable, Sendable {
     public static let defaultModel = "claude-sonnet-5-5"
+    public static let readingSpeedRange = 50...1000
     public static let efforts = ["low", "medium", "high", "max"]
     /// A reading nudge fires when the share of the pick's week elapsed leads the queue's time-weighted progress by
     /// more than this (`ReadingNudge`). A constant, not a user setting.
@@ -25,7 +26,7 @@ public struct MenuSettings: Codable, Equatable, Sendable {
     /// At least 1 bundle is always accepted: a small library may only hold enough for one good bundle.
     public var maxBundles = 5
     /// Reading speed for items without a duration (stated assumption).
-    public var wordsPerMinute = 230
+    public var wordsPerMinute = 300
     /// Cap on items sent to the model (newest captured first); keeps the prompt bounded.
     public var maxCandidates = 250
     /// How many recent picks are sent as "recently picked topics" to deprioritise.

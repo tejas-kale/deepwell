@@ -227,7 +227,7 @@ def decode(text: str, path: str = "") -> Item:
 
 # MARK: sizing and eligibility (MenuTypes.swift)
 
-def remaining_minutes(item: Item, words_per_minute: int = 230) -> int | None:
+def remaining_minutes(item: Item, words_per_minute: int = 300) -> int | None:
     wpm = max(1, words_per_minute)
     if item.duration_minutes and item.duration_minutes > 0:
         full = item.duration_minutes
@@ -239,7 +239,7 @@ def remaining_minutes(item: Item, words_per_minute: int = 230) -> int | None:
     return max(1, math.ceil(left))
 
 
-def eligible(items: list[Item], words_per_minute: int = 230) -> list[Candidate]:
+def eligible(items: list[Item], words_per_minute: int = 300) -> list[Candidate]:
     out = []
     for i in items:
         if i.status == "done":

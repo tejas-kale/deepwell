@@ -55,7 +55,8 @@ enum ReadAlongScroll {
     static func motion(target: CGFloat, currentOffset: CGFloat, dragging: Bool, decelerating: Bool, force: Bool) -> Motion {
         let gestureOwnsOffset = dragging || decelerating
         if gestureOwnsOffset, !force { return .stay }
-        guard target.isFinite, currentOffset.isFinite, abs(target - currentOffset) > 4 else { return .stay }
+        guard target.isFinite, currentOffset.isFinite else { return .stay }
+        guard gestureOwnsOffset || abs(target - currentOffset) > 4 else { return .stay }
         return .scroll(to: target, interrupt: gestureOwnsOffset)
     }
 

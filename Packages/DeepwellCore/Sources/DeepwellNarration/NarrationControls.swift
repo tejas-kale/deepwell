@@ -182,7 +182,7 @@ public enum NarrationControls {
             guard state.playback == .playing || state.playback == .loading || state.playback == .waiting else { return state }
             var paused = state
             paused.playback = .paused
-            paused.interruptedAt = state.playback == .playing ? state.elapsed : nil
+            paused.interruptedAt = state.playback == .playing ? state.elapsed : state.interruptedAt
             return paused
         case .ended(let shouldResume):
             guard state.interruptedAt != nil,

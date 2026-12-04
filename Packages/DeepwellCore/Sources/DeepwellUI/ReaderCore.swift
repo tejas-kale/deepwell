@@ -1,5 +1,6 @@
 import SwiftUI
 import DeepwellModel
+import DeepwellMenu
 #if os(macOS)
 import AppKit
 #else
@@ -39,6 +40,7 @@ public struct ScrollProgressView<Content: View>: View {
     @State private var viewport: CGFloat = 0
     @State private var contentHeight: CGFloat = 0
     @State private var wordY: CGFloat?
+    @State private var pendingJump = false
     /// Last offset we asked the scroller for, so a repeat of the same word doesn't restart the animation.
     @State private var lastFollowTarget: CGFloat?
     @State private var scroller = NativeScroller()
@@ -61,20 +63,19 @@ public struct ScrollProgressView<Content: View>: View {
                                     .preference(key: SpokenWordYKey.self, value: wordY)
                             }
                         }
-                        .background(ScrollViewFinder(scroller: scroller, onUserScroll: { onUserScroll() }))
+                        .background(ScrollViewFinder(scroller: scroller, onUserScroll: onUserScroll,
+                                                     onAttach: keepWordInView))
                         .id("content")
                 }
                 .coordinateSpace(name: "reader")
                 .onPreferenceChange(SpokenWordYKey.self) { y in
                     wordY = y
-                    keepWordInView(force: false)
+                    keepWordInView()
                 }
                 .onChange(of: following) { _, now in
-                    if now {
-                        keepWordInView(force: true)
-                    } else {
-                        lastFollowTarget = nil
-                    }
+                    pendingJump = now
+                    lastFollowTarget = nil
+                    if now { keepWordInView() }
                 }
                 .onPreferenceChange(MetricsKey.self) { m in
                     offset = m.offset
@@ -90,19 +91,20 @@ public struct ScrollProgressView<Content: View>: View {
                                 proxy.scrollTo("content", anchor: UnitPoint(x: 0.5, y: initialProgress))
                             }
                         }
-                        keepWordInView(force: false)
+                        keepWordInView()
                         return
                     }
-                    guard scrollable > 0 else { onProgress(1); keepWordInView(force: false); return }
+                    guard scrollable > 0 else { onProgress(1); keepWordInView(); return }
                     onProgress(min(max(m.offset / scrollable, 0), 1))
                     // Word y can arrive before the content height. Once both exist, follow.
-                    keepWordInView(force: false)
+                    keepWordInView()
                 }
             }
         }
     }
 
-    private func keepWordInView(force: Bool) {
+    private func keepWordInView() {
+        let force = pendingJump
         guard following, let y = wordY else { return }
         guard let target = ReadAlongScroll.targetOffset(wordY: y, viewport: viewport, contentHeight: contentHeight,
                                                          currentOffset: offset, force: force) else { return }
@@ -111,6 +113,7 @@ public struct ScrollProgressView<Content: View>: View {
         // no-op while still recording lastFollowTarget, so later follow-along skipped the same offset.
         if scroller.scroll(to: target, force: force) {
             lastFollowTarget = target
+            pendingJump = false
         }
     }
 }
@@ -124,20 +127,20 @@ final class NativeScroller {
     private var observer: NSObjectProtocol?
     var onUserScroll: () -> Void = {}
 
-    func attach(_ sv: NSScrollView?) {
-        guard let sv, sv !== scrollView else { return }
+    func attach(_ sv: NSScrollView?) -> Bool {
+        guard let sv, sv !== scrollView else { return false }
         scrollView = sv
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = NotificationCenter.default.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: sv, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.onUserScroll() }
         }
+        return true
     }
 
     /// Scrolls so the top of the viewport sits `contentOffsetY` points down the article (top-down), clamped, eased.
-    /// Returns whether a scroll was started. `force` is unused on macOS (kept for the shared call site).
+    /// Returns whether the target was applied or a forced jump is already there.
     @discardableResult
     func scroll(to contentOffsetY: CGFloat, force: Bool = false) -> Bool {
-        _ = force
         guard let sv = scrollView, let doc = sv.documentView, contentOffsetY.isFinite, doc.frame.height > 1 else { return false }
         let clip = sv.contentView
         let maxY = max(0, doc.frame.height - clip.bounds.height)
@@ -148,7 +151,7 @@ final class NativeScroller {
         // offset is measured up from that end. Setting the origin absolutely avoids walking there by a bad delta.
         origin.y = doc.isFlipped ? topDown : (maxY - topDown)
         let target = clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin
-        guard abs(target.y - clip.bounds.origin.y) > 4 else { return false }
+        guard abs(target.y - clip.bounds.origin.y) > 4 else { return force }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.35
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -166,10 +169,13 @@ final class NativeScroller {
 private struct ScrollViewFinder: NSViewRepresentable {
     let scroller: NativeScroller
     let onUserScroll: () -> Void
+    let onAttach: () -> Void
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ v: NSView, context: Context) {
         scroller.onUserScroll = onUserScroll
-        DispatchQueue.main.async { scroller.attach(v.enclosingScrollView) }
+        DispatchQueue.main.async {
+            if scroller.attach(v.enclosingScrollView) { onAttach() }
+        }
     }
 }
 #else
@@ -182,11 +188,12 @@ final class NativeScroller: NSObject {
     /// Set while a jump is cancelling the pan, so that cancellation is not reported as a new drag.
     private var cancellingGesture = false
 
-    func attach(_ sv: UIScrollView?) {
-        guard let sv, sv !== scrollView else { return }
+    func attach(_ sv: UIScrollView?) -> Bool {
+        guard let sv, sv !== scrollView else { return false }
         scrollView?.panGestureRecognizer.removeTarget(self, action: #selector(panned(_:)))
         scrollView = sv
         sv.panGestureRecognizer.addTarget(self, action: #selector(panned(_:)))
+        return true
     }
 
     @objc private func panned(_ g: UIPanGestureRecognizer) {
@@ -204,17 +211,17 @@ final class NativeScroller: NSObject {
         let inset = sv.adjustedContentInset
         let minY = -inset.top
         let maxY = max(minY, sv.contentSize.height + inset.bottom - sv.bounds.height)
-        let y = min(max(contentOffsetY, minY), maxY)
+        let y = min(max(contentOffsetY - inset.top, minY), maxY)
         switch ReadAlongScroll.motion(target: y, currentOffset: sv.contentOffset.y,
                                        dragging: sv.isDragging, decelerating: sv.isDecelerating, force: force) {
         case .stay:
-            return false
+            return force
         case .scroll(let target, let interrupt):
             if interrupt { cancelGesture(on: sv) }
-            // Assigning `contentOffset` inside `UIView.animate` does not replace a drag or a coast. The animated
-            // setter does. Follow-along, with nothing to cancel, keeps the eased animation.
-            if interrupt {
-                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: target), animated: true)
+            if force {
+                // Commit the jump immediately so a coast or an in-flight follow animation cannot overwrite it.
+                sv.stopScrollingAndZooming()
+                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: target), animated: false)
             } else {
                 UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
                     sv.contentOffset.y = target
@@ -231,7 +238,6 @@ final class NativeScroller: NSObject {
         let pan = sv.panGestureRecognizer
         pan.isEnabled = false
         pan.isEnabled = true
-        sv.setContentOffset(sv.contentOffset, animated: false)
     }
 }
 
@@ -239,6 +245,7 @@ final class NativeScroller: NSObject {
 private struct ScrollViewFinder: UIViewRepresentable {
     let scroller: NativeScroller
     let onUserScroll: () -> Void
+    let onAttach: () -> Void
     func makeUIView(context: Context) -> UIView {
         let v = UIView()
         v.isUserInteractionEnabled = false
@@ -246,7 +253,9 @@ private struct ScrollViewFinder: UIViewRepresentable {
     }
     func updateUIView(_ v: UIView, context: Context) {
         scroller.onUserScroll = onUserScroll
-        DispatchQueue.main.async { scroller.attach(Self.enclosingScrollView(of: v)) }
+        DispatchQueue.main.async {
+            if scroller.attach(Self.enclosingScrollView(of: v)) { onAttach() }
+        }
     }
     private static func enclosingScrollView(of v: UIView) -> UIScrollView? {
         var s = v.superview
@@ -259,11 +268,15 @@ private struct ScrollViewFinder: UIViewRepresentable {
 /// Title block: headline, then "Author · site · 12 min read" and an "Open original" link instead of the raw URL.
 public struct ArticleHeader: View {
     let item: Item
+    let wordsPerMinute: Int
     #if !os(macOS)
     @Environment(\.openURL) private var openURL
     #endif
 
-    public init(item: Item) { self.item = item }
+    public init(item: Item, wordsPerMinute: Int = MenuSettings().wordsPerMinute) {
+        self.item = item
+        self.wordsPerMinute = wordsPerMinute
+    }
 
     /// Seam: the Mac opens Safari specifically; iOS hands the link to the system.
     private func open(_ url: URL) {
@@ -281,7 +294,10 @@ public struct ArticleHeader: View {
 
     private var readTime: String? {
         guard let w = item.wordCount, w > 0 else { return nil }
-        return "\(max(1, Int((Double(w) / 230).rounded()))) min read"
+        let speed = max(1, wordsPerMinute)
+        let (wholeMinutes, remainder) = w.quotientAndRemainder(dividingBy: speed)
+        let minutes = wholeMinutes + (remainder >= speed - remainder ? 1 : 0)
+        return "\(max(1, minutes)) min read"
     }
 
     public var body: some View {

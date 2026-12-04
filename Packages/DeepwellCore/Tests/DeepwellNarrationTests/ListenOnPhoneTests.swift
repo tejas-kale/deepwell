@@ -228,7 +228,12 @@ final class ListenOnPhoneTests: XCTestCase {
 
         player.skip(by: NarrationControls.skipInterval)
         XCTAssertEqual(player.state, .paused, "skip forward while paused stays paused")
-        XCTAssertGreaterThan(try XCTUnwrap(player.currentWord), twice)
+        let forward = try XCTUnwrap(player.currentWord)
+        XCTAssertGreaterThan(forward, twice)
+
+        player.previousSentence()
+        XCTAssertEqual(player.state, .paused, "a previous-track rewind also stays paused")
+        XCTAssertLessThan(try XCTUnwrap(player.currentWord), forward)
     }
 
     func testThePlayerKeepsGoingWhenSkippingDuringPlayback() async throws {
@@ -374,7 +379,9 @@ final class ListenOnPhoneTests: XCTestCase {
         player.handleAudioInterruption(began: false, shouldResume: true)
         XCTAssertEqual(player.currentWord, wordFiveSecondsBefore(anchor, times: times), "the highlight follows the rewind")
         XCTAssertEqual(player.state, .loading, "resume goes on to open the chunk at the new position")
-        XCTAssertNil(player.interruptionElapsed)
+        XCTAssertEqual(player.interruptionElapsed, anchor, "the anchor remains until audio starts")
+        player.handleAudioInterruption(began: false, shouldResume: true)
+        XCTAssertEqual(player.interruptionElapsed, anchor, "a duplicate end callback leaves the pending seek intact")
     }
 
     func testPressingPlayAfterAnInterruptionRewindsWhenTheSystemWillNotResume() async throws {
@@ -395,7 +402,10 @@ final class ListenOnPhoneTests: XCTestCase {
         XCTAssertEqual(player.currentWord, wordFiveSecondsBefore(anchor, times: times))
         XCTAssertNotEqual(player.currentWord, word)
         XCTAssertEqual(player.state, .loading)
-        XCTAssertNil(player.interruptionElapsed)
+        XCTAssertEqual(player.interruptionElapsed, anchor)
+        player.handleAudioInterruption(began: true, shouldResume: false)
+        XCTAssertEqual(player.state, .paused)
+        XCTAssertEqual(player.interruptionElapsed, anchor, "another interruption during the seek keeps the original rewind")
     }
 
     func testALockScreenSkipWhilePausedAfterAnInterruptionStaysPaused() async throws {
