@@ -223,7 +223,8 @@ struct Pronouncer {
         let lower = token.lowercased()
         if lower.contains("://") || lower.hasPrefix("www.") { return "" }
         var s = token
-        for (old, new) in [("‘", "'"), ("’", "'"), ("“", "\""), ("”", "\""), ("—", ", "), ("…", "."), ("\u{00a0}", " ")] {
+        for (old, new) in [("‘", "'"), ("’", "'"), ("“", "\""), ("”", "\""), ("—", ", "), ("…", "."), ("\u{00a0}", " "),
+                           ("[", ""), ("]", "")] {
             s = s.replacingOccurrences(of: old, with: new)
         }
         s = s.replacingOccurrences(of: #"(\d)–(\d)"#, with: "$1 to $2", options: .regularExpression)

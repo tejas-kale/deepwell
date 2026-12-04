@@ -4,6 +4,7 @@ import DeepwellModel
 import DeepwellIndex
 import DeepwellMagazines
 import DeepwellNarration
+import DeepwellTagging
 import DeepwellTranscription
 
 extension Notification.Name {
@@ -33,6 +34,21 @@ struct ReaderView: View {
     /// Auto-scroll follows the spoken word until the reader scrolls by hand.
     @State private var following = true
     private var openRouter: OpenRouterAccount { .shared }
+    private var gemini: GeminiAccount { .shared }
+
+    private var speechProvider: SpeechProvider { Preferences.shared.narration.provider }
+    private var hasSpeechKey: Bool {
+        switch speechProvider {
+        case .openRouter: openRouter.hasKey
+        case .gemini: gemini.hasKey
+        }
+    }
+    private var speechKeys: APIKeyStore {
+        switch speechProvider {
+        case .openRouter: openRouter.keys
+        case .gemini: gemini.keys
+        }
+    }
 
     private func canListen(_ doc: ItemDocument) -> Bool {
         doc.item.type == .article || (doc.item.type == .magazineArticle && !showIssue)
@@ -72,8 +88,8 @@ struct ReaderView: View {
                         Label(narration?.state == .playing ? "Pause" : "Listen",
                               systemImage: narration?.state == .playing ? "pause.fill" : "headphones")
                     }
-                    .disabled(!openRouter.hasKey)
-                    .help(openRouter.hasKey ? "Listen to this article (⇧⌘L)" : "Add an OpenRouter key in Settings > AI to listen")
+                    .disabled(!hasSpeechKey)
+                    .help(hasSpeechKey ? "Listen to this article (⇧⌘L)" : "Add a \(speechProvider.displayName) key in Settings > AI to listen")
                 }
             }
             ToolbarItem {
@@ -86,7 +102,7 @@ struct ReaderView: View {
         .task { await load() }
         .onChange(of: showIssue) { if showIssue { narration?.stop() } }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellListen)) { _ in
-            if case .ready(let doc) = phase, canListen(doc), openRouter.hasKey { listen() }
+            if case .ready(let doc) = phase, canListen(doc), hasSpeechKey { listen() }
         }
         .onDisappear { narration?.stop(); saveTask?.cancel(); flush() }
     }
@@ -120,7 +136,7 @@ struct ReaderView: View {
             item: doc.item, body: doc.body, folder: NarrationSession.folder(forItemFile: url),
             settings: Preferences.shared.narration,
             pronunciations: PronunciationStore(libraryFolder: libraryFolder).merged(),
-            keys: openRouter.keys, transcriber: AppleSpeechTranscriber(locale: Locale(identifier: "en-US")))
+            keys: speechKeys, transcriber: AppleSpeechTranscriber(locale: Locale(identifier: "en-US")))
         let player = NarrationPlayer(session: session, title: doc.item.title)
         player.onProgress = { p in progressChanged(p) }
         player.onFinished = { setStatus(.done) }

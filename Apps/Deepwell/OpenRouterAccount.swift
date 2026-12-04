@@ -21,10 +21,28 @@ final class OpenRouterAccount {
     func reload() { hasKey = keys.load() != nil }
 }
 
+/// The one Gemini (Google AI Studio) key in iCloud Keychain, shared with the phone, used by Gemini TTS models.
+@Observable
+@MainActor
+final class GeminiAccount {
+    static let shared = GeminiAccount()
+
+    let keys: APIKeyStore = MacKeys.gemini
+    private(set) var hasKey: Bool
+
+    private init() { hasKey = keys.load() != nil }
+
+    func save(_ s: String) throws { try keys.save(s); hasKey = keys.load() != nil }
+    func remove() throws { try keys.delete(); hasKey = false }
+    /// iCloud Keychain may deliver a key entered on the phone while the app runs.
+    func reload() { hasKey = keys.load() != nil }
+}
+
 /// The Mac's synced keys (docs/tagging.md, "Keys"). `migrate()` runs once per launch, before anything reads a key.
 enum MacKeys {
     static let anthropic: APIKeyStore = MacKeyMigration.store(DeepwellKeys.anthropic())
     static let openRouter: APIKeyStore = MacKeyMigration.store(DeepwellKeys.openRouter())
+    static let gemini: APIKeyStore = DeepwellKeys.gemini()
 
     private static let log = Logger(subsystem: "com.tejaskale.deepwell", category: "keys")
 

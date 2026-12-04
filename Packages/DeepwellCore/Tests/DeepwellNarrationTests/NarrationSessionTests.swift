@@ -427,4 +427,28 @@ final class NarrationSessionTests: XCTestCase {
         XCTAssertEqual(s.wordAt(chunk: 1, time: 0), s.script.chunks[1].words.lowerBound)
         XCTAssertGreaterThanOrEqual(offset, 0)
     }
+
+    func testSquareBracketsAreStrippedFromSpokenTextWithoutMovingHighlights() async throws {
+        let md = """
+        For example, in Chapter 6, the authors write:
+
+        > \\[Belief in the power of productivity\\] suggests wages should have risen, combin\\[ing\\] tasks.
+        """
+        let stub = SpeechStub()
+        let s = session(body: md, transport: stub)
+        await s.open()
+        try await prepareAll(s)
+        let spoken = stub.inputs.joined(separator: "\n\n")
+        XCTAssertFalse(spoken.contains("["), spoken)
+        XCTAssertFalse(spoken.contains("]"), spoken)
+        XCTAssertTrue(spoken.contains("Belief in the power of productivity suggests wages should have risen, combining tasks."), spoken)
+
+        // The displayed words and highlight ranges still include the literal brackets on screen.
+        let blocks = ArticleBlocks.blocks(for: md, title: item.title)
+        let bracketed = try XCTUnwrap(s.script.words.first { $0.written == "[Belief" })
+        XCTAssertEqual(bracketed.spoken, "Belief")
+        let loc = try XCTUnwrap(bracketed.location)
+        let plain = Array(ArticleBlocks.plainText(blocks[loc.block].inlineMarkdown!))
+        XCTAssertEqual(String(plain[loc.range]), "[Belief")
+    }
 }
