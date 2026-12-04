@@ -24,6 +24,9 @@ final class PronunciationNormalizationTests: XCTestCase {
         XCTAssertEqual(parsed["eval"], "ee val")
         XCTAssertEqual(parsed["beehiiv"], "beehive")
         XCTAssertEqual(parsed["cyclomatic"], "sigh kluh mat ik")
+        XCTAssertEqual(parsed["simile"], "sim uh lee")
+        XCTAssertEqual(parsed["similes"], "sim uh leez")
+        XCTAssertEqual(parsed["cricinfo"], "crick info")
         // The copy shipped in the module is that same file.
         XCTAssertEqual(PronunciationStore.bundled, parsed)
     }
