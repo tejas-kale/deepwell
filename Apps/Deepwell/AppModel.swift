@@ -21,6 +21,9 @@ final class AppModel {
     var errorMessage: String?
     /// Storage problems shown above the library: iCloud signed out, a migration not finished, an unreachable old folder.
     private(set) var banner: StorageBanner?
+    /// The open library's model. Made here, once per location: a SwiftUI view's `init` runs on every redraw, and each
+    /// `LibraryModel` starts a full scan and an iCloud query.
+    private(set) var library: LibraryModel?
 
     private let folderStore = LibraryFolderStore()
     /// The pre-ticket-13 picked folder; read only as the migration source.
@@ -67,6 +70,9 @@ final class AppModel {
             }.value
             banner = StorageBanner(result)
             let wasReady = location != nil
+            if library?.location != result.location {
+                library = LibraryModel(location: result.location, onLibraryChange: { [weak self] in self?.libraryChanged() })
+            }
             phase = .ready(result.location)
             drainInbox()
             if !wasReady { transcription.start(); magazines.run() }   // resume persisted queues

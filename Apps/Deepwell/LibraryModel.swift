@@ -46,7 +46,9 @@ final class LibraryModel {
     private(set) var index: LibraryIndex?
     private var sync: LibrarySync?
     private var watcher: LibraryWatcher?
-    private var syncTask: Task<Void, Never>?
+    /// One scan at a time. A request during a scan is remembered (`true` if any asked to rebuild) and runs once after it.
+    @ObservationIgnored private var syncing = false
+    @ObservationIgnored private var queuedSync: Bool?
 
     /// `onLibraryChange`: after every settled burst of library changes (ticket 20 hands these to the split and
     /// transcription passes).
@@ -88,15 +90,19 @@ final class LibraryModel {
     func count(_ type: ItemType) -> Int { allItems.filter { $0.item.type == type }.count }
     func count(_ status: ItemStatus) -> Int { allItems.filter { $0.item.status == status }.count }
 
-    /// Re-scan the folder off the main thread, then refresh the list.
+    /// Re-scan the folder off the main thread, then refresh the list. A scan can't be cancelled midway (it runs
+    /// detached), so requests made during one are coalesced into a single follow-up scan instead of piling up.
     func scheduleSync(rebuild: Bool = false) {
         guard let sync else { return }
-        syncTask?.cancel()
-        syncTask = Task { [weak self] in
+        guard !syncing else { queuedSync = (queuedSync ?? false) || rebuild; return }
+        syncing = true
+        Task { [weak self] in
             let result: Result<SyncReport, Error> = await Task.detached {
                 Result { try rebuild ? sync.rebuild() : sync.sync() }
             }.value
-            guard let self, !Task.isCancelled else { return }
+            guard let self else { return }
+            self.syncing = false
+            defer { if let again = self.queuedSync { self.queuedSync = nil; self.scheduleSync(rebuild: again) } }
             switch result {
             case .failure(let e): self.errorMessage = "Sync failed: \(e.localizedDescription)"
             case .success:

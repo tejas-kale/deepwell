@@ -69,6 +69,9 @@ public final class LibraryWatcher: @unchecked Sendable {
         let list = items ?? (q.results as? [NSMetadataItem] ?? [])
         var toDownload: [URL] = [], conflicted: [URL] = []
         var sharedStateChanged = false
+        // Only changes to files the library reads (items, issues, shared state) start a sync. Updates for anything
+        // else (`.narration/` audio, stray files) would otherwise rescan the whole library for nothing.
+        var relevant = items == nil
         for item in list {
             guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL else { continue }
             let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
@@ -78,16 +81,19 @@ public final class LibraryWatcher: @unchecked Sendable {
                 if TagOpsLog.isLog(url),
                    (item.value(forAttribute: NSMetadataUbiquitousItemHasUnresolvedConflictsKey) as? Bool) == true { conflicted.append(url) }
                 sharedStateChanged = true
+                relevant = true
                 continue
             }
             if url.pathComponents.contains(where: { $0.hasPrefix(".") }) { continue }   // .deepwell/, .narration/: not items
             if Self.isIssueFile(url) {
+                relevant = true
                 if downloadsIssues, status == NSMetadataUbiquitousItemDownloadingStatusNotDownloaded { toDownload.append(url) }
                 if url.lastPathComponent.hasSuffix(".pending.json"),
                    (item.value(forAttribute: NSMetadataUbiquitousItemHasUnresolvedConflictsKey) as? Bool) == true { conflicted.append(url) }
                 continue
             }
             guard url.pathExtension.lowercased() == "md" else { continue }
+            relevant = true
             if status == NSMetadataUbiquitousItemDownloadingStatusNotDownloaded { toDownload.append(url) }
             if (item.value(forAttribute: NSMetadataUbiquitousItemHasUnresolvedConflictsKey) as? Bool) == true { conflicted.append(url) }
         }
@@ -96,7 +102,7 @@ public final class LibraryWatcher: @unchecked Sendable {
             for url in toDownload { try? FileManager.default.startDownloadingUbiquitousItem(at: url) }
             if !conflicted.isEmpty { onConflicts(conflicted) }
         }
-        scheduleChange()
+        if relevant { scheduleChange() }
         if sharedStateChanged, let onSharedStateChange { onSharedStateChange() }
     }
 

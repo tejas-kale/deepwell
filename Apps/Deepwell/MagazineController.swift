@@ -15,6 +15,9 @@ final class MagazineController {
     private let onNewArticles: () -> Void
     private var timer: Timer?
     private(set) var status: String?
+    /// One pass at a time; a request during a pass runs once after it (each pass lists the whole library).
+    @ObservationIgnored private var running = false
+    @ObservationIgnored private var runAgain = false
 
     init(library: LibraryFolderStore, keys: APIKeyStore = MacKeys.anthropic, onNewArticles: @escaping () -> Void) {
         self.library = library
@@ -49,9 +52,13 @@ final class MagazineController {
     }
 
     func run() {
+        guard !running else { runAgain = true; return }
+        running = true
         Task { [service] in
             let s = await service.processPending()
             await MainActor.run {
+                self.running = false
+                defer { if self.runAgain { self.runAgain = false; self.run() } }
                 if s.missingKey { self.status = "No API key set; imported issues will be split once a key is added." }
                 else if s.failed > 0 { self.status = "\(s.failed) issue(s) could not be split; will retry." }
                 else if s.articles > 0 { self.status = "Split \(s.imported.count) issue(s) into \(s.articles) article(s)." }

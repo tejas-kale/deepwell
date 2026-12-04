@@ -22,9 +22,10 @@ final class TranscriptionController {
             device: SharedConfig.deviceName)   // ticket 20: claims, so two Macs never transcribe the same item
         // Picks up newly captured items and resumes the persisted queue after launch.
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.queue.start() }
+            Task { @MainActor in self?.queue.startInBackground() }
         }
     }
 
-    func start() { queue.start() }
+    /// The scan of every item runs off the main thread (it reads each file's frontmatter).
+    func start() { queue.startInBackground() }
 }

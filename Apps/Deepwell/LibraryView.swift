@@ -33,9 +33,9 @@ struct LibraryView: View {
     let tagging: TaggingController
     let kindle: KindleController
 
-    init(location: LibraryLocation, tagging: TaggingController, kindle: KindleController,
-         onLibraryChange: @escaping @MainActor () -> Void = {}) {
-        _model = State(initialValue: LibraryModel(location: location, onLibraryChange: onLibraryChange))
+    /// The model is made by `AppModel`, never here: this `init` runs on every redraw of `RootView`.
+    init(model: LibraryModel, tagging: TaggingController, kindle: KindleController) {
+        _model = State(initialValue: model)
         self.tagging = tagging
         self.kindle = kindle
     }

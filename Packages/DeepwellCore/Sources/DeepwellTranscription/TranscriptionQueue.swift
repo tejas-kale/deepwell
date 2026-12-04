@@ -30,6 +30,9 @@ public final class TranscriptionQueue {
     /// This device's name for claims (ticket 20); nil: no claims.
     @ObservationIgnored private let device: String?
     @ObservationIgnored private let now: () -> Date
+    /// `startInBackground`: one library scan at a time; a request during a scan runs once after it.
+    @ObservationIgnored private var scanning = false
+    @ObservationIgnored private var scanAgain = false
 
     public init(library: TranscriptionLibrary, store: TranscriptionStateStore, audio: AudioSource, transcriber: Transcriber,
                 device: String? = nil, now: @escaping () -> Date = { Date() }) {
@@ -49,6 +52,26 @@ public final class TranscriptionQueue {
     /// Reconcile with the library, then make sure the worker is running. Call at launch and after captures.
     public func start() {
         sync()
+        startWorker()
+    }
+
+    /// Like `start()`, but the library scan (every item's frontmatter) runs off the main actor, and calls made during
+    /// a scan are coalesced into one more scan. The app uses this; `start()` stays synchronous for tests.
+    public func startInBackground() {
+        guard !scanning else { scanAgain = true; return }
+        scanning = true
+        let library = self.library
+        Task { [weak self] in
+            let pending = await Task.detached { try? library.itemsNeedingTranscript() }.value
+            guard let self else { return }
+            self.scanning = false
+            if let pending { self.reconcile(pending) }
+            self.startWorker()
+            if self.scanAgain { self.scanAgain = false; self.startInBackground() }
+        }
+    }
+
+    private func startWorker() {
         guard worker == nil, entries.contains(where: { $0.status == .queued }) else { return }
         worker = Task { [weak self] in
             await self?.runLoop()
@@ -76,7 +99,12 @@ public final class TranscriptionQueue {
     /// Items another device has a live claim on are left out (and dropped if queued here), so two Macs never run the
     /// same item; once the claim lapses or is cleared, the next sync brings it back if it still needs a transcript.
     public func sync() {
-        guard var pending = try? library.itemsNeedingTranscript() else { return }
+        guard let pending = try? library.itemsNeedingTranscript() else { return }
+        reconcile(pending)
+    }
+
+    private func reconcile(_ found: [PersistedJob]) {
+        var pending = found
         if let device {
             let t = now()
             pending.removeAll { $0.claim?.blocks(device, at: t) == true }
