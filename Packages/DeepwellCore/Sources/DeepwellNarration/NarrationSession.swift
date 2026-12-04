@@ -10,19 +10,35 @@ import DeepwellLibrary
 /// Which speech model and voice narrate articles. Stored by the app in UserDefaults.
 public struct NarrationSettings: Codable, Equatable, Sendable {
     public static let defaultModel = "microsoft/mai-voice-2-flash"
-    /// Known voices per model (readcast's table). Other model IDs and voices can be typed in Settings.
+    /// The 30 prebuilt voices supported by Gemini 3.8 Flash and Flash-Lite TTS.
+    public static let geminiVoices: [String] = [
+        "Kore", "Charon", "Aoede", "Puck", "Zephyr", "Fenrir",
+        "Leda", "Orus", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus",
+        "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi",
+        "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima",
+        "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat",
+    ]
+    /// Known voices per model. Other model IDs and voices can be typed in Settings.
     public static let voicesByModel: [(model: String, name: String, voices: [String])] = [
         ("microsoft/mai-voice-2-flash", "MAI-Voice-2 Flash", ["en-US-Harper:MAI-Voice-2"]),
         ("microsoft/mai-voice-2", "MAI-Voice-2", ["en-US-Harper:MAI-Voice-2"]),
         ("deepgram/flux-tts:free", "Deepgram Flux (free)", ["flux-haley-en"]),
+        ("gemini-3.8-flash-tts", "Gemini 3.8 Flash TTS", geminiVoices),
+        ("gemini-3.8-flash-lite-tts", "Gemini 3.8 Flash-Lite TTS", geminiVoices),
     ]
 
     public var model: String
     public var voice: String
 
+    public var provider: SpeechProvider { Self.provider(for: model) }
+
     public init(model: String = defaultModel, voice: String? = nil) {
         self.model = model
         self.voice = voice ?? Self.defaultVoice(for: model) ?? "en-US-Harper:MAI-Voice-2"
+    }
+
+    public static func provider(for model: String) -> SpeechProvider {
+        model.lowercased().hasPrefix("gemini-") ? .gemini : .openRouter
     }
 
     public static func defaultVoice(for model: String) -> String? {
@@ -141,7 +157,7 @@ public final class NarrationSession {
 
     private var manifestURL: URL { folder.appendingPathComponent(Self.manifestName) }
     private func fileURL(_ name: String) -> URL { folder.appendingPathComponent(name) }
-    private static func fileName(forKey key: String) -> String { "\(key.prefix(20)).mp3" }
+    private static func fileName(forKey key: String, extension ext: String = "mp3") -> String { "\(key.prefix(20)).\(ext)" }
 
     // MARK: Opening
 
@@ -170,7 +186,7 @@ public final class NarrationSession {
         if let names = try? fm.contentsOfDirectory(atPath: folder.path) {
             for name in names {
                 let real = ICloudPlaceholder.realURL(forPlaceholder: fileURL(name))?.lastPathComponent ?? name
-                guard real.hasSuffix(".mp3"), !keep.contains(real) else { continue }
+                guard (real.hasSuffix(".mp3") || real.hasSuffix(".wav")), !keep.contains(real) else { continue }
                 try? fm.removeItem(at: fileURL(name))
             }
         }
@@ -224,9 +240,9 @@ public final class NarrationSession {
         do {
             let audio = try await client.speak(chunk.text, model: settings.model, voice: settings.voice)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let name = Self.fileName(forKey: chunk.key)
+            let name = Self.fileName(forKey: chunk.key, extension: audio.fileExtension)
             let url = fileURL(name)
-            try audio.write(to: url, options: .atomic)
+            try audio.data.write(to: url, options: .atomic)
             let words = Array(script.words[chunk.words])
             let duration = durationOf(url) ?? Self.estimatedDuration(words)
             let rec = NarrationManifest.Chunk(file: name, duration: duration,

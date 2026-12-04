@@ -12,10 +12,11 @@ struct SettingsScreen: View {
             Section {
                 KeyRow(title: "Anthropic", prompt: "sk-ant-…", account: settings.anthropic)
                 KeyRow(title: "OpenRouter", prompt: "sk-or-…", account: settings.openRouter)
+                KeyRow(title: "Gemini", prompt: "AIza…", account: settings.gemini)
             } header: {
                 Text("API keys")
             } footer: {
-                Text("Stored in iCloud Keychain and shared with Deepwell on your Mac: enter a key once on any device. Anthropic tags what you save here; OpenRouter is for Listen.")
+                Text("Stored in iCloud Keychain and shared with Deepwell on your Mac: enter a key once on any device. Anthropic tags what you save here; OpenRouter and Gemini are for Listen.")
             }
 
             Section {
@@ -56,7 +57,7 @@ struct SettingsScreen: View {
             } header: {
                 Text("Listen")
             } footer: {
-                Text("Speech model and voice on this device. Any OpenRouter speech voice ID can be typed in.")
+                Text("Speech model and voice on this device. Any OpenRouter or Gemini speech voice ID can be typed in.")
             }
         }
         .navigationTitle("Settings")

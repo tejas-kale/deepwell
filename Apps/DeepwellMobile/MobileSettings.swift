@@ -39,6 +39,7 @@ final class MobileSettings {
 
     let anthropic = KeyAccount(store: DeepwellKeys.anthropic())
     let openRouter = KeyAccount(store: DeepwellKeys.openRouter())
+    let gemini = KeyAccount(store: DeepwellKeys.gemini())
 
     var taggingModel: String { didSet { UserDefaults.standard.set(taggingModel, forKey: Self.taggingModelKey) } }
     var narration: NarrationSettings {
@@ -52,5 +53,12 @@ final class MobileSettings {
             ?? NarrationSettings()
     }
 
-    func reloadKeys() { anthropic.reload(); openRouter.reload() }
+    func reloadKeys() { anthropic.reload(); openRouter.reload(); gemini.reload() }
+
+    func speechAccount(for provider: SpeechProvider) -> KeyAccount {
+        switch provider {
+        case .openRouter: openRouter
+        case .gemini: gemini
+        }
+    }
 }

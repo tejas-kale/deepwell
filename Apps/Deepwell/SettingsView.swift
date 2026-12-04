@@ -4,6 +4,7 @@ import AVFoundation
 import DeepwellKindle
 import DeepwellMenu
 import DeepwellNarration
+import DeepwellTagging
 
 /// The Mac's Settings window: General, AI (both API keys), Weekly Menu, Kindle, Listen.
 struct SettingsView: View {
@@ -16,7 +17,7 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             GeneralSettingsView(preferences: preferences).tabItem { Label("General", systemImage: "gearshape") }
-            AISettingsView(tagging: tagging, openRouter: OpenRouterAccount.shared).tabItem { Label("AI", systemImage: "sparkles") }
+            AISettingsView(tagging: tagging, openRouter: OpenRouterAccount.shared, gemini: GeminiAccount.shared).tabItem { Label("AI", systemImage: "sparkles") }
             MenuSettingsView(preferences: preferences).tabItem { Label("Weekly Menu", systemImage: "square.stack") }
             KindleSettingsView(kindle: kindle).tabItem { Label("Kindle", systemImage: "book") }
             ListenSettingsView(preferences: preferences, libraryFolder: libraryFolder).tabItem { Label("Listen", systemImage: "headphones") }
@@ -139,16 +140,18 @@ private struct MenuSettingsView: View {
     }
 }
 
-/// The AI tab: the Anthropic and OpenRouter keys, both synced iCloud Keychain items (docs/tagging.md, Keys).
+/// The AI tab: the Anthropic, OpenRouter and Gemini keys, all synced iCloud Keychain items (docs/tagging.md, Keys).
 /// One tab since ticket 18; each key behaves exactly as it did in its own tab.
 private struct AISettingsView: View {
     let tagging: TaggingController
     let openRouter: OpenRouterAccount
+    let gemini: GeminiAccount
 
     var body: some View {
         Form {
             AnthropicKeySection(tagging: tagging)
             OpenRouterKeySection(account: openRouter)
+            GeminiKeySection(account: gemini)
         }
         .formStyle(.grouped)
         .frame(width: 440)
@@ -338,7 +341,24 @@ private struct OpenRouterKeySection: View {
         } header: {
             Text("OpenRouter")
         } footer: {
-            Text("Used for Listen (text to speech) and Kindle cover art. Stored in iCloud Keychain, so your iPhone and iPad have it too.")
+            Text("Used for Listen (OpenRouter models) and Kindle cover art. Stored in iCloud Keychain, so your iPhone and iPad have it too.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { account.reload() }
+    }
+}
+
+/// The Google AI Studio key: Gemini TTS models for Listen.
+private struct GeminiKeySection: View {
+    let account: GeminiAccount
+
+    var body: some View {
+        Section {
+            SecretRow(label: "API key", prompt: "AIza…", stored: account.hasKey, save: account.save, remove: account.remove)
+        } header: {
+            Text("Google AI Studio (Gemini)")
+        } footer: {
+            Text("Used for Listen with Gemini TTS models. Stored in iCloud Keychain, so your iPhone and iPad have it too.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onAppear { account.reload() }
@@ -373,7 +393,7 @@ private struct ListenSettingsView: View {
             } header: {
                 Text("Voice")
             } footer: {
-                Text("Any OpenRouter speech voice ID can be typed in. Changing the voice re-narrates articles as you listen to them.")
+                Text("Any OpenRouter or Gemini speech voice ID can be typed in. Changing the voice re-narrates articles as you listen to them.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -466,13 +486,27 @@ private struct PronunciationEditor: View {
         .onChange(of: rows) { save() }
     }
 
+    private var hasSpeechKey: Bool {
+        switch settings.provider {
+        case .openRouter: OpenRouterAccount.shared.hasKey
+        case .gemini: GeminiAccount.shared.hasKey
+        }
+    }
+
+    private var speechKeys: APIKeyStore {
+        switch settings.provider {
+        case .openRouter: OpenRouterAccount.shared.keys
+        case .gemini: GeminiAccount.shared.keys
+        }
+    }
+
     private func previewButton(_ id: UUID?, _ spoken: String) -> some View {
         Button { preview(id, spoken) } label: {
             if previewing == id && previewing != nil { ProgressView().controlSize(.mini) } else { Image(systemName: "play.circle") }
         }
         .buttonStyle(.borderless)
-        .disabled(spoken.trimmingCharacters(in: .whitespaces).isEmpty || !OpenRouterAccount.shared.hasKey)
-        .help(OpenRouterAccount.shared.hasKey ? "Hear it in the current voice" : "Add an OpenRouter key to preview")
+        .disabled(spoken.trimmingCharacters(in: .whitespaces).isEmpty || !hasSpeechKey)
+        .help(hasSpeechKey ? "Hear it in the current voice" : "Add a \(settings.provider.displayName) key to preview")
     }
 
     private func preview(_ id: UUID?, _ spoken: String) {
@@ -480,7 +514,7 @@ private struct PronunciationEditor: View {
         Task {
             defer { previewing = nil }
             do {
-                let data = try await previewSpeech(spoken, settings: settings, keys: OpenRouterAccount.shared.keys)
+                let data = try await previewSpeech(spoken, settings: settings, keys: speechKeys)
                 audio = try AVAudioPlayer(data: data)
                 audio?.play()
                 error = nil

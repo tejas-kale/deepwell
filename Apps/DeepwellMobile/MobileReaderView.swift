@@ -73,10 +73,10 @@ struct MobileReaderView: View {
             }
         }
         .task { await load() }
-        .alert("Add an OpenRouter key to listen", isPresented: $showKeyHint) {
+        .alert("Add a \(model.settings.narration.provider.displayName) key to listen", isPresented: $showKeyHint) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Listening uses your OpenRouter key. Add it in Settings here or on your Mac (it syncs through iCloud Keychain).")
+            Text("Listening with this model uses your \(model.settings.narration.provider.displayName) key. Add it in Settings here or on your Mac (it syncs through iCloud Keychain).")
         }
         // Leaving the article stops listening (locking the screen doesn't: that isn't a disappear).
         .onDisappear { narration?.stop(); saveTask?.cancel(); flush() }
@@ -118,12 +118,13 @@ struct MobileReaderView: View {
         if let narration { narration.toggle(); return }
         guard case .ready(let doc) = phase else { return }
         model.settings.reloadKeys()
-        guard model.settings.openRouter.hasKey else { showKeyHint = true; return }
+        let speechAccount = model.settings.speechAccount(for: model.settings.narration.provider)
+        guard speechAccount.hasKey else { showKeyHint = true; return }
         let session = NarrationSession(
             item: doc.item, body: doc.body, folder: NarrationSession.folder(forItemFile: url),
             settings: model.settings.narration,
             pronunciations: PronunciationStore(libraryFolder: libraryFolder).merged(),
-            keys: model.settings.openRouter.store,
+            keys: speechAccount.store,
             transcriber: NarrationTranscribers.bestAvailable(locale: Locale(identifier: "en-US")))
         let player = NarrationPlayer(session: session, title: doc.item.title)
         player.onProgress = { p in progressChanged(p) }

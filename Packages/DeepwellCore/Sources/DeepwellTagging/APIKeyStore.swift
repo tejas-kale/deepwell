@@ -116,6 +116,7 @@ public struct KeychainAPIKeyStore: APIKeyStore {
 public enum DeepwellKeys {
     public static let anthropicService = "com.tejaskale.deepwell.anthropic"
     public static let openRouterService = "com.tejaskale.deepwell.openrouter"
+    public static let geminiService = "com.tejaskale.deepwell.gemini"
     public static let smtpService = "com.tejaskale.deepwell.smtp"
     /// Info.plist key holding `$(AppIdentifierPrefix)com.tejaskale.deepwell`, the group in both apps'
     /// `keychain-access-groups` (the prefix is only known at build time).
@@ -137,6 +138,10 @@ public enum DeepwellKeys {
         KeychainAPIKeyStore(service: openRouterService, scope: .synced(accessGroup: accessGroup), sec: sec)
     }
 
+    public static func gemini(accessGroup: String? = sharedAccessGroup(), sec: SecItemAPI = SystemSecItem()) -> KeychainAPIKeyStore {
+        KeychainAPIKeyStore(service: geminiService, scope: .synced(accessGroup: accessGroup), sec: sec)
+    }
+
     /// The pre-ticket-16 item for a synced key: the migration source on the Mac.
     public static func deviceLocal(_ synced: KeychainAPIKeyStore) -> KeychainAPIKeyStore {
         KeychainAPIKeyStore(service: synced.service, account: synced.account, scope: .deviceLocal, sec: synced.sec)
@@ -150,7 +155,10 @@ public enum DeepwellKeys {
     /// Masked form for display, e.g. "sk-ant-…x7Qa"; never the key itself.
     public static func mask(_ key: String?) -> String? {
         guard let key, key.count > 12 else { return key.map { _ in "••••" } }
-        let prefix = key.hasPrefix("sk-ant-") ? "sk-ant-" : key.hasPrefix("sk-or-") ? "sk-or-" : ""
+        let prefix = key.hasPrefix("sk-ant-") ? "sk-ant-"
+            : key.hasPrefix("sk-or-") ? "sk-or-"
+            : key.hasPrefix("AIza") ? "AIza"
+            : ""
         return prefix + "…" + key.suffix(4)
     }
 }
