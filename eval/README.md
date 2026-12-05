@@ -1,5 +1,9 @@
 # Pilot harness: does weekly menu clustering need a large model?
 
+> **Superseded on 2026-11-29; do not run.** The experiment moved to `~/Code/experiments/deepwell-evals/`
+> (plan: `experiment.html`), with that folder's `Clippings/` as input instead of the Deepwell library.
+> This folder is kept for history only.
+
 Prefer `walkthrough.html` (open in a browser): the same steps with the reasoning beside each. Plan and pre-registered rules: `docs/local-model-study.md`. This folder runs the pilot: 20 subsets of 60 items,
 two inputs (titles and summaries, titles only), Sonnet plus four Gemma 4 sizes, Opus as a blind judge, and your
 own ratings of 15 pairs.

@@ -1,6 +1,11 @@
 # Local model study: does weekly clustering need a large model?
 
-Status: plan agreed 2026-11-26. Pilot harness built in `eval/` (runbook: `eval/README.md`); pilot run due 2026-11-29.
+> **Superseded on 2026-11-29.** The study now lives in `~/Code/experiments/deepwell-evals/`: plan in
+> `experiment.html`, system under test in `README.html`. It uses the clips in that folder's `Clippings/` as
+> input, not the Deepwell library, and runs Deepwell's own Swift prompt and validator through a CLI there. This
+> page and the `eval/` pilot harness are kept for history only; the pilot below was never run.
+
+Status (historical): plan agreed 2026-11-26. Pilot harness built in `eval/` (runbook: `eval/README.md`); pilot run due 2026-11-29.
 
 ## Question
 
