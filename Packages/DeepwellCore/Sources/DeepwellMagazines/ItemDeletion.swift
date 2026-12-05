@@ -30,6 +30,8 @@ public enum ItemDeletion {
         try dispose(url, disposal, fm)
         guard let issueID, !IssueStore.isSplit(issueID, inLibrary: library, fileManager: fm) else { return Outcome() }
         if let original = IssueStore.url(for: issueID, in: library, fileManager: fm) { try dispose(original, disposal, fm) }
+        let images = IssueStore.imagesFolder(for: issueID, in: library)
+        if fm.fileExists(atPath: images.path) { try dispose(images, disposal, fm) }
         PendingIssue.remove(issueID: issueID, inLibrary: library)
         return Outcome(removedIssueID: issueID)
     }

@@ -57,6 +57,7 @@ enum Fixtures {
                 .write(to: dir.appendingPathComponent("OEBPS/text/ch\(i).xhtml"), atomically: true, encoding: .utf8)
         }
         for (path, content) in extraFiles {
+            try fm.createDirectory(at: dir.appendingPathComponent("OEBPS/\(path)").deletingLastPathComponent(), withIntermediateDirectories: true)
             try content.write(to: dir.appendingPathComponent("OEBPS/\(path)"), atomically: true, encoding: .utf8)
         }
         manifest += extraManifest

@@ -1,6 +1,11 @@
 import SwiftUI
 import DeepwellModel
 import DeepwellNarration
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// Small block-level Markdown renderer (headings, paragraphs, lists, quotes, code fences, rules, images).
 /// Inline styling (bold, italic, code, links) comes from AttributedString's Markdown parser.
@@ -16,10 +21,13 @@ public struct MarkdownBody: View {
     /// While narration plays: the word and sentence to mark, and the words that seek when clicked.
     var overlay: NarrationOverlay?
     var onWord: (Int) -> Void = { _ in }
+    /// The folder of the item file: relative image links (a magazine article's photos in `issues/<id>/`) resolve
+    /// against it.
+    var imageBase: URL?
 
     init(markdown: String) { blocks = ArticleBlocks.blocks(for: markdown) }
-    public init(blocks: [ArticleBlock], overlay: NarrationOverlay?, onWord: @escaping (Int) -> Void) {
-        self.blocks = blocks; self.overlay = overlay; self.onWord = onWord
+    public init(blocks: [ArticleBlock], overlay: NarrationOverlay?, imageBase: URL? = nil, onWord: @escaping (Int) -> Void) {
+        self.blocks = blocks; self.overlay = overlay; self.imageBase = imageBase; self.onWord = onWord
     }
 
     /// A run of blocks laid out together: list items and quote lines get tight spacing inside the group.
@@ -66,7 +74,7 @@ public struct MarkdownBody: View {
 
     private func blockView(_ i: Int, _ block: ArticleBlock) -> some View {
         let mark = NarrationMark(overlay, block: i)
-        return BlockView(block: block, mark: mark).equatable()
+        return BlockView(block: block, mark: mark, imageBase: imageBase).equatable()
             // Anchor bounds are the block's real frame. A GeometryReader in the background is offered the scroll
             // view's flexible height and reports the whole article, which sent read-along to the bottom.
             .anchorPreference(key: SpokenWordAnchorKey.self, value: .bounds) { anchor in
@@ -132,6 +140,7 @@ struct NarrationMark: Equatable {
 private struct BlockView: View, Equatable {
     let block: ArticleBlock
     let mark: NarrationMark?
+    let imageBase: URL?
 
     var body: some View {
         switch block {
@@ -160,7 +169,25 @@ private struct BlockView: View, Equatable {
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
         case .rule:
             Divider()
-        case .image(let alt, let url):
+        case .image(let alt, let link):
+            if let url = Self.resolve(link, against: imageBase), url.isFileURL {
+                LocalImage(url: url, alt: alt)
+            } else {
+                remoteImage(alt: alt, url: link)
+            }
+        case .caption(let text):
+            inline(text).font(.caption).foregroundStyle(.secondary).padding(.top, -8)
+        }
+    }
+
+    /// A relative link against the item file's folder; absolute links as they are.
+    static func resolve(_ link: URL, against base: URL?) -> URL? {
+        guard link.scheme == nil else { return link }
+        guard let base else { return nil }
+        return URL(string: link.relativeString, relativeTo: base)?.absoluteURL
+    }
+
+    private func remoteImage(alt: String, url: URL) -> some View {
             AsyncImage(url: url) { phase in
                 switch phase {
                 case .success(let img): img.resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 6))
@@ -175,9 +202,6 @@ private struct BlockView: View, Equatable {
             }
             .frame(maxWidth: .infinity)
             .accessibilityLabel(alt)
-        case .caption(let text):
-            inline(text).font(.caption).foregroundStyle(.secondary).padding(.top, -8)
-        }
     }
 
     /// While narrating, words are seek links: keep them in the text colour rather than the link tint.
@@ -186,6 +210,42 @@ private struct BlockView: View, Equatable {
         mark?.apply(to: &a)
         return Text(a)
             .tint(mark?.words != nil ? Ayu.text : Ayu.accent)
+    }
+}
+
+/// An image file in the library. Read with file coordination off the main thread, so a photo iCloud has evicted is
+/// downloaded first rather than shown as missing.
+private struct LocalImage: View {
+    let url: URL
+    let alt: String
+    @State private var image: Image?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                image.resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 6))
+            } else if failed {
+                Label(alt.isEmpty ? "Image unavailable" : alt, systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel(alt)
+        .task(id: url) {
+            let url = url
+            let data = await Task.detached(priority: .userInitiated) { () -> Data? in
+                var out: Data?, err: NSError?
+                NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &err) { out = try? Data(contentsOf: $0) }
+                return out
+            }.value
+            #if canImport(UIKit)
+            if let data, let ui = UIImage(data: data) { image = Image(uiImage: ui) } else { failed = true }
+            #else
+            if let data, let ns = NSImage(data: data) { image = Image(nsImage: ns) } else { failed = true }
+            #endif
+        }
     }
 }
 
