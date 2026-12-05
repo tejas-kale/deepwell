@@ -14,7 +14,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: NDMG62GXZA
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "19"
+    CURRENT_PROJECT_VERSION: "22"
     ENABLE_HARDENED_RUNTIME: YES
     # macOS app extensions default to NO; TestFlight rejects any bundle without embedded.provisionprofile
     # (ITMS-90889), so make automatic signing provision the app and both extensions.
