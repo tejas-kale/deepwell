@@ -100,7 +100,7 @@ struct MobileReaderView: View {
                            onProgress: { p in progressChanged(p) }) {
             VStack(alignment: .leading, spacing: 20) {
                 ArticleHeader(item: doc.item)
-                MarkdownBody(blocks: blocks, overlay: overlay) { w in following = true; narration?.play(fromWord: w) }
+                MarkdownBody(blocks: blocks, overlay: overlay, imageBase: url.deletingLastPathComponent()) { w in following = true; narration?.play(fromWord: w) }
             }
             .padding(.horizontal, 20).padding(.vertical, 24)
             .padding(.bottom, n == nil ? 0 : 90)

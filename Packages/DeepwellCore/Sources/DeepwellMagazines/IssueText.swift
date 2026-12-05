@@ -18,15 +18,20 @@ public struct ExtractedIssue: Equatable, Sendable {
     public var format: IssueFormat
     public var title: String
     public var units: [String]
+    /// EPUB images the units link to, as paths inside the zip, in first-use order. The units write each as a
+    /// Markdown image line pointing at `<imageFolder>/<zip path>`; whoever stores the units copies these there.
+    public var images: [String] = []
     public var hasText: Bool { units.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
 }
 
 public enum IssueExtractor {
-    public static func extract(_ url: URL) throws -> ExtractedIssue {
+    /// `imageFolder`: where an EPUB's images will be copied, relative to the item files (`IssueStore.imageLink`);
+    /// nil drops them from the text.
+    public static func extract(_ url: URL, imageFolder: String? = nil) throws -> ExtractedIssue {
         guard let format = IssueFormat(pathExtension: url.pathExtension) else { throw MagazineError.unsupportedFile(url.lastPathComponent) }
         switch format {
         case .pdf: return try extractPDF(url)
-        case .epub: return try extractEPUB(url)
+        case .epub: return try extractEPUB(url, imageFolder: imageFolder)
         }
     }
 
@@ -37,10 +42,10 @@ public enum IssueExtractor {
         return ExtractedIssue(format: .pdf, title: (attr?.isEmpty == false ? attr! : fallbackTitle(url)), units: units)
     }
 
-    static func extractEPUB(_ url: URL) throws -> ExtractedIssue {
+    static func extractEPUB(_ url: URL, imageFolder: String?) throws -> ExtractedIssue {
         let zip = try ZipArchive(url: url)
-        let (pkg, texts) = try EPUBPackage.load(zip)
-        return ExtractedIssue(format: .epub, title: pkg.title ?? fallbackTitle(url), units: texts)
+        let (pkg, texts, images) = try EPUBPackage.load(zip, imageFolder: imageFolder)
+        return ExtractedIssue(format: .epub, title: pkg.title ?? fallbackTitle(url), units: texts, images: images)
     }
 
     /// File name minus extension and the `<issue id>-` prefix that `IssueStore` adds.
@@ -72,8 +77,9 @@ public struct EPUBPackage: Equatable, Sendable {
 
     public static func parse(_ zip: ZipArchive) throws -> EPUBPackage { try load(zip).package }
 
-    /// The package and the plain text of each unit (`texts[i]` belongs to `units[i]`).
-    static func load(_ zip: ZipArchive) throws -> (package: EPUBPackage, texts: [String]) {
+    /// The package and the plain text of each unit (`texts[i]` belongs to `units[i]`). With an `imageFolder`, each
+    /// `<img>` found in the zip becomes `![alt](<imageFolder>/<zip path>)` and its zip path is listed in `images`.
+    static func load(_ zip: ZipArchive, imageFolder: String? = nil) throws -> (package: EPUBPackage, texts: [String], images: [String]) {
         let container = try zip.read("META-INF/container.xml")
         guard let opfPath = SimpleXML.firstAttribute("full-path", ofElement: "rootfile", in: container) else { throw ZipError.missing("rootfile") }
         let parsed = OPFParser.parse(try zip.read(opfPath))
@@ -87,21 +93,42 @@ public struct EPUBPackage: Equatable, Sendable {
             if anchors[target.path]?.contains(f) != true { anchors[target.path, default: []].append(f) }
         }
 
-        var units: [EPUBUnit] = [], texts: [String] = []
+        var units: [EPUBUnit] = [], texts: [String] = [], images: [String] = []
         for path in paths {
             let html = (try? zip.read(path)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let docBase = (path as NSString).deletingLastPathComponent
+            let link: ((String) -> String?)? = imageFolder.map { folder in
+                { src in
+                    guard !src.contains(":") else { return nil }   // data: or remote: nothing in the zip to copy
+                    let file = String(src.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0])
+                    let zipPath = resolve(file, base: docBase)
+                    // Never a path that would land outside the image folder once copied.
+                    guard zip.contains(zipPath), !zipPath.hasPrefix("/"), !zipPath.split(separator: "/").contains("..") else { return nil }
+                    if !images.contains(zipPath) { images.append(zipPath) }
+                    return folder + "/" + IssueStore.encodePath(zipPath)
+                }
+            }
             for part in EPUBSections.split(html, at: anchors[path] ?? []) {
                 units.append(EPUBUnit(path: path, fragment: part.fragment))
-                texts.append(HTMLText.plain(part.html))
+                texts.append(HTMLText.plain(part.html, imageLink: link))
             }
         }
-        return (EPUBPackage(title: parsed.title, spinePaths: paths, units: units), texts)
+        return (EPUBPackage(title: parsed.title, spinePaths: paths, units: units), texts, images)
     }
 
     /// An href from the OPF, nav or NCX (percent-encoded, relative to that file's folder) as a path inside the zip.
     static func resolve(_ href: String, base: String) -> String {
         let decoded = href.removingPercentEncoding ?? href
-        return base.isEmpty ? decoded : ((base as NSString).appendingPathComponent(decoded) as NSString).standardizingPath
+        // `standardizingPath` leaves ".." alone in a relative path, and zip paths are relative: fold it by hand.
+        var parts: [Substring] = []
+        for c in (base.isEmpty ? decoded : base + "/" + decoded).split(separator: "/") {
+            switch c {
+            case ".": continue
+            case "..": if parts.isEmpty || parts.last == ".." { parts.append(c) } else { parts.removeLast() }
+            default: parts.append(c)
+            }
+        }
+        return parts.joined(separator: "/")
     }
 
     /// Where the table of contents points, in its order: the nav document's `toc` list, else the NCX `navMap`.
@@ -240,12 +267,17 @@ enum HTMLText {
         ("&ldquo;", "\u{201C}"), ("&rdquo;", "\u{201D}"), ("&hellip;", "\u{2026}"), ("&amp;", "&"),
     ]
 
-    static func plain(_ html: String) -> String {
+    private static let imgTag = try! NSRegularExpression(pattern: "<img\\b[^>]*>", options: [.caseInsensitive])
+
+    /// `imageLink` maps an `<img>`'s `src` to the link of a Markdown image line (its own paragraph); nil, or nil
+    /// returned: the image is dropped.
+    static func plain(_ html: String, imageLink: ((String) -> String?)? = nil) -> String {
         var s = html
         for pat in ["<script[\\s\\S]*?</script>", "<style[\\s\\S]*?</style>", "<head[\\s\\S]*?</head>"] {
             s = s.replacingOccurrences(of: pat, with: " ", options: [.regularExpression, .caseInsensitive])
         }
         s = s.replacingOccurrences(of: "\n", with: " ")   // source line breaks are not text breaks
+        if let imageLink { s = markImages(s, imageLink) }
         s = s.replacingOccurrences(of: "</(p|div|h[1-6]|li|tr|section|article|blockquote|figcaption)\\s*>", with: "\n\n", options: [.regularExpression, .caseInsensitive])
         s = s.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: [.regularExpression, .caseInsensitive])
         s = s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
@@ -260,6 +292,29 @@ enum HTMLText {
             out.append(line)
         }
         return out.joined(separator: "\n")
+    }
+
+    /// Each `<img>` with a linkable `src` -> a paragraph `![alt](link)`. The alt is decoded and flattened here (no
+    /// newlines or brackets) so the line stays one Markdown image; the link is percent-encoded, so later entity
+    /// decoding leaves it alone.
+    private static func markImages(_ s: String, _ imageLink: (String) -> String?) -> String {
+        let ns = NSMutableString(string: s)
+        for m in imgTag.matches(in: s, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let tag = ns.substring(with: m.range)
+            guard let src = attribute("src", in: tag), let link = imageLink(src) else { continue }
+            var alt = decodeNumericEntities(attribute("alt", in: tag) ?? "")
+            for (k, v) in namedEntities { alt = alt.replacingOccurrences(of: k, with: v) }
+            alt = alt.replacingOccurrences(of: "[\\[\\]]", with: "", options: .regularExpression)
+                .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            ns.replaceCharacters(in: m.range, with: "</p>![\(alt)](\(link))</p>")
+        }
+        return ns as String
+    }
+
+    private static func attribute(_ name: String, in tag: String) -> String? {
+        guard let m = tag.firstMatch(of: try! Regex("\\s\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')").ignoresCase()) else { return nil }
+        let v = (m.output[1].substring ?? m.output[2].substring).map(String.init)
+        return v.map(EPUBSections.decodeAttribute)
     }
 
     /// "&#160;" and "&#xA0;" forms; an invalid code point is left as written.

@@ -68,7 +68,7 @@ public actor MagazineService {
             var done = false
             defer { if done { finish(ref) } else { release(ref) } }
             do {
-                let issue = try library.withAccess { _ in try IssueExtractor.extract(ref.url) }
+                let issue = try library.withAccess { _ in try Self.extract(ref) }
                 guard issue.hasText else {
                     try write(ref, issue: issue, spans: [Self.wholeIssue(issue)], noText: true)
                     summary.fallbacks += 1; summary.imported.append(ref.id); summary.articles += 1
@@ -85,7 +85,7 @@ public actor MagazineService {
                 summary.missingKey = true; break
             } catch {
                 let n = (attempts[ref.id]?.count ?? 0) + 1
-                if n >= maxAttempts, let issue = try? library.withAccess({ _ in try IssueExtractor.extract(ref.url) }) {
+                if n >= maxAttempts, let issue = try? library.withAccess({ _ in try Self.extract(ref) }) {
                     // The model keeps failing: don't leave the issue unreadable. Keep it as one item.
                     if (try? write(ref, issue: issue, spans: [Self.wholeIssue(issue)], noText: false)) != nil {
                         attempts[ref.id] = nil
@@ -136,8 +136,19 @@ public actor MagazineService {
         }
     }
 
+    /// Article text keeps an EPUB's images as links into `issues/<id>/`; `write` copies them there.
+    static func extract(_ ref: IssueStore.Ref) throws -> ExtractedIssue {
+        try IssueExtractor.extract(ref.url, imageFolder: IssueStore.imageLink(for: ref.id))
+    }
+
     static func wholeIssue(_ issue: ExtractedIssue) -> ArticleSpan {
         ArticleSpan(title: issue.title, start: 0, end: max(issue.units.count - 1, 0))
+    }
+
+    /// Words of the article text, image lines left out.
+    static func wordCount(_ body: String) -> Int {
+        body.split(separator: "\n").filter { !$0.hasPrefix("![") }
+            .reduce(0) { $0 + $1.split(whereSeparator: { $0.isWhitespace }).count }
     }
 
     private func write(_ ref: IssueStore.Ref, issue: ExtractedIssue, spans: [ArticleSpan], noText: Bool) throws {
@@ -145,12 +156,14 @@ public actor MagazineService {
         try library.withAccess { folder in
             // Re-check under access: another pass may have written these already.
             guard Self.pending(in: folder).contains(where: { $0.id == ref.id }) else { return }
+            // Images first, so an article never links to a photo that is not there yet.
+            if !noText { try IssueStore.copyImages(of: issue, from: ref.url, issueID: ref.id, intoLibrary: folder) }
             for s in spans {
                 let body = noText
                     ? "_No text could be extracted from this issue (it may be scanned). Open the original to read it._"
                     : issue.units[s.start...s.end].joined(separator: "\n\n")
                 var item = Item(type: .magazineArticle, title: s.title, author: s.author, capturedAt: capturedAt,
-                                wordCount: body.split(whereSeparator: { $0.isWhitespace }).count, issueID: ref.id)
+                                wordCount: Self.wordCount(body), issueID: ref.id)
                 IssuePosition.write(start: s.start, end: s.end, to: &item)
                 try ItemFileWriter.write(ItemDocument(item: item, body: body), into: folder)
             }

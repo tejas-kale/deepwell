@@ -35,7 +35,9 @@ public enum SplitPrompt {
         var out = "Issue: \(issueTitle)\nUnits: \(units.count)\n\n"
         for (i, u) in units.enumerated() {
             let limit = i < front ? 3000 : perUnit
-            let t = u.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Image lines say nothing about where articles start; keep the budget for text.
+            let t = u.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("![") }
+                .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             out += "[unit \(i)]\n\(t.count > limit ? String(t.prefix(limit)) : t)\n\n"
         }
         return out

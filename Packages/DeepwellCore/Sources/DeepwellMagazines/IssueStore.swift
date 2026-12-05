@@ -33,6 +33,37 @@ public enum IssueStore {
         return Ref(id: id, url: dest, isNew: true)
     }
 
+    /// An EPUB issue's images, copied out of the original at import: `<library>/issues/<issueID>/<zip path>`.
+    /// Article Markdown links to them as `imageLink(for:)/<zip path>`, relative to the item file (item files live at
+    /// the library root), which is how the readers and the Kindle packager resolve relative image links.
+    public static func imagesFolder(for issueID: String, in library: URL) -> URL {
+        issuesFolder(in: library).appendingPathComponent(issueID, isDirectory: true)
+    }
+
+    public static func imageLink(for issueID: String) -> String { "\(folderName)/\(issueID)" }
+
+    /// A zip path as a Markdown link path: everything but unreserved characters and "/" percent-encoded, so spaces
+    /// and parentheses cannot end the link early.
+    static func encodePath(_ path: String) -> String {
+        path.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn:
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/")) ?? path
+    }
+
+    /// Copies `issue.images` out of the EPUB at `original` into `imagesFolder(for:in:)`. An image already there is
+    /// left alone, so a second pass (or another device) does not rewrite it.
+    static func copyImages(of issue: ExtractedIssue, from original: URL, issueID: String, intoLibrary library: URL,
+                           fileManager fm: FileManager = .default) throws {
+        guard !issue.images.isEmpty else { return }
+        let zip = try ZipArchive(url: original)
+        let folder = imagesFolder(for: issueID, in: library)
+        for path in issue.images {
+            let dest = folder.appendingPathComponent(path)
+            guard !fm.fileExists(atPath: dest.path) else { continue }
+            try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try CoordinatedFile.write(zip.read(path), to: dest)
+        }
+    }
+
     public static func url(for issueID: String, in library: URL, fileManager fm: FileManager = .default) -> URL? {
         all(in: library, fileManager: fm).first { $0.id == issueID }?.url
     }
