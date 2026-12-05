@@ -42,7 +42,7 @@ final class MobileAppModel {
     func open() {
         opening?.cancel()
         let store = store
-        opening = Task {
+        opening = Task { [self] in
             let location = await Task.detached { store.resolveContainer() }.value
             guard !Task.isCancelled else { return }
             guard let location else {

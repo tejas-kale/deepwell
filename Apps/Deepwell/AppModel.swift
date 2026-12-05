@@ -61,7 +61,7 @@ final class AppModel {
         guard !opening else { return }
         opening = true
         let store = folderStore, legacy = legacy
-        Task { @MainActor in
+        Task { @MainActor [self] in
             defer { opening = false }
             let result = await Task.detached {
                 LibraryOpener.open(store: store, legacy: legacy, willMigrate: {
