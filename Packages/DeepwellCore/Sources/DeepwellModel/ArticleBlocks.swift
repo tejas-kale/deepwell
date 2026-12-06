@@ -12,12 +12,13 @@ public enum ArticleBlock: Equatable, Sendable {
     case rule
     case image(alt: String, url: URL)
     case caption(String)
+    case table(ArticleTable)
 
-    /// The block's inline Markdown source (`nil` for code, rules and images).
+    /// The block's inline Markdown source (`nil` for code, rules, images and tables).
     public var inlineMarkdown: String? {
         switch self {
         case .heading(_, let s), .paragraph(let s), .bullet(let s, _), .numbered(_, let s), .quote(let s), .caption(let s): s
-        case .code, .rule, .image: nil
+        case .code, .rule, .image, .table: nil
         }
     }
 }
@@ -58,7 +59,26 @@ public enum ArticleBlocks {
         var para: [String] = []
         var code: [String]?
         func flush() {
-            if !para.isEmpty { blocks.append(.paragraph(para.joined(separator: " "))); para = [] }
+            guard !para.isEmpty else { return }
+            let tableLines = para.prefix { $0.contains("|") }
+            if let table = ArticleTable(markdown: tableLines) {
+                blocks.append(.table(table))
+                para.removeFirst(tableLines.count)
+            }
+            if !para.isEmpty {
+                let text = para.joined(separator: " ")
+                // Older captures can put a numbered note and its backlink directly after the reference.
+                let note = #/\[(\d+)\]\(#fn:[^)]+\)\s*\[\1\]\(#fnref:[^)]+\)\s+(.+?[.!?])\s*(?=,)/#
+                if let match = text.firstMatch(of: note) {
+                    var paragraph = text
+                    paragraph.replaceSubrange(match.range, with: " [\(match.1)]")
+                    blocks.append(.paragraph(paragraph))
+                    blocks.append(.paragraph("[\(match.1)] \(match.2.trimmingCharacters(in: .whitespaces))"))
+                } else {
+                    blocks.append(.paragraph(text.replacing(#/\[(\d+)\]\(#fn:[^)]+\)/#, with: { " [\($0.1)]" })))
+                }
+            }
+            para.removeAll()
         }
         for raw in md.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
             if code != nil {
@@ -90,12 +110,44 @@ public enum ArticleBlocks {
     private static func heading(_ line: String) -> ArticleBlock? {
         let hashes = line.prefix { $0 == "#" }.count
         guard (1...6).contains(hashes), line.dropFirst(hashes).first == " " else { return nil }
-        return .heading(hashes, line.dropFirst(hashes).trimmingCharacters(in: .whitespaces))
+        let text = line.dropFirst(hashes).trimmingCharacters(in: .whitespaces)
+        return .heading(hashes, text.replacing(#/^\[§\]\(#[^)]+\)\s*/#, with: ""))
+    }
+}
+
+public struct ArticleTable: Equatable, Sendable {
+    public let columns: [PresentationIntent.TableColumn.Alignment]
+    /// The first row contains the table headings.
+    public let rows: [[AttributedString]]
+
+    fileprivate init?(markdown: ArraySlice<String>) {
+        guard markdown.count >= 2, markdown[markdown.startIndex + 1].contains("-"),
+              let parsed = try? AttributedString(markdown: markdown.joined(separator: "\n")),
+              let intents = parsed.runs.first?.presentationIntent?.components,
+              case .table(let columns) = intents.last?.kind else { return nil }
+        self.columns = columns.map(\.alignment)
+        let emptyRow = Array(repeating: AttributedString(), count: columns.count)
+        var rows = [emptyRow]
+        for run in parsed.runs {
+            guard let intents = run.presentationIntent?.components, intents.count == 3,
+                  case .tableCell(let column) = intents[0].kind else { continue }
+            let row: Int
+            switch intents[1].kind {
+            case .tableHeaderRow: row = 0
+            case .tableRow(let index): row = index
+            default: continue
+            }
+            while rows.count <= row { rows.append(emptyRow) }
+            var cellText = AttributedString(parsed[run.range])
+            cellText.presentationIntent = nil
+            rows[row][column].append(cellText)
+        }
+        self.rows = rows
     }
 }
 
 /// Reader-time tidy-up of extracted article Markdown (the file on disk is left untouched):
-/// - the text right after an image becomes its caption; trailing "Credit...Name" bylines are shortened to "Name";
+/// - preserve inferred captions for local magazine photos and explicit credits for web images;
 /// - stand-alone page furniture (the phrase list below, "· 19:52 min", "Published … Updated …") and
 ///   newsletter button links ("[Share](…)", "[Subscribe now](…)") are dropped.
 public enum ArticleCleaner {
@@ -115,18 +167,22 @@ public enum ArticleCleaner {
 
     public static func clean(_ blocks: [ArticleBlock]) -> [ArticleBlock] {
         var out: [ArticleBlock] = []
-        var afterImage = false
+        var image: URL?
         for block in blocks {
             guard case .paragraph(let raw) = block else {
-                if let inline = block.inlineMarkdown, isBoilerplate(inline) { afterImage = false; continue }
-                afterImage = { if case .image = block { return true } else { return false } }()
-                out.append(block); continue
+                image = nil
+                if let inline = block.inlineMarkdown, isBoilerplate(inline) { continue }
+                if case .image(_, let url) = block { image = url }
+                out.append(block)
+                continue
             }
             let (text, credit) = splitCredit(raw.trimmingCharacters(in: .whitespaces))
-            if afterImage {
-                afterImage = false
+            if let precedingImage = image {
+                image = nil
                 if text.isEmpty, let credit { out.append(.caption("Photo: \(credit)")); continue }
-                if !text.isEmpty && text.count < 400 && !isBoilerplate(text) {
+                let localImage = precedingImage.isFileURL || precedingImage.scheme == nil
+                let creditedImage = credit != nil || text.lowercased().hasPrefix("photo by ")
+                if (localImage || creditedImage) && !text.isEmpty && text.count < 400 && !isBoilerplate(text) {
                     out.append(.caption(credit.map { "\(text) (\($0))" } ?? text)); continue
                 }
             }

@@ -103,6 +103,15 @@ private struct Builder {
         switch block {
         case .heading, .bullet, .numbered: terminate = true
         case .paragraph, .quote: terminate = false
+        case .table(let table):
+            blockStarts.append(words.count)
+            for row in table.rows {
+                let text = row.map { String($0.characters) }.filter { !$0.isEmpty }.joined(separator: ", ")
+                guard !text.isEmpty else { continue }
+                add(tokens: Self.tokens(Self.terminated(text)).map { ($0.0, nil) })
+                endSentence()
+            }
+            return
         case .code, .rule, .image, .caption: return
         }
         guard let inline = block.inlineMarkdown else { return }

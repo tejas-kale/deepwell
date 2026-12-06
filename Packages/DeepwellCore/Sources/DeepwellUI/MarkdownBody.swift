@@ -7,7 +7,7 @@ import UIKit
 import AppKit
 #endif
 
-/// Small block-level Markdown renderer (headings, paragraphs, lists, quotes, code fences, rules, images).
+/// Small block-level Markdown renderer (headings, paragraphs, lists, quotes, code fences, rules, images, tables).
 /// Inline styling (bold, italic, code, links) comes from AttributedString's Markdown parser.
 /// Lists and quotes use the same serif body type as paragraphs; consecutive list items sit close together.
 /// Blocks come from `ArticleBlocks`, the same parse narration uses, so the spoken word can be highlighted in place.
@@ -172,11 +172,16 @@ private struct BlockView: View, Equatable {
         case .image(let alt, let link):
             if let url = Self.resolve(link, against: imageBase), url.isFileURL {
                 LocalImage(url: url, alt: alt)
+            } else if link.pathExtension.lowercased() == "svg", ["http", "https"].contains(link.scheme?.lowercased() ?? "") {
+                RemoteSVGImage(url: link, alt: alt)
+                    .id(link)
             } else {
                 remoteImage(alt: alt, url: link)
             }
         case .caption(let text):
             inline(text).font(.caption).foregroundStyle(.secondary).padding(.top, -8)
+        case .table(let table):
+            ArticleTableView(table: table)
         }
     }
 
@@ -210,6 +215,33 @@ private struct BlockView: View, Equatable {
         mark?.apply(to: &a)
         return Text(a)
             .tint(mark?.words != nil ? Ayu.text : Ayu.accent)
+    }
+}
+
+private struct ArticleTableView: View {
+    let table: ArticleTable
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            Grid(horizontalSpacing: 0, verticalSpacing: 0) {
+                ForEach(table.rows.indices, id: \.self) { row in
+                    if row > 0 { Divider().gridCellUnsizedAxes(.horizontal) }
+                    GridRow {
+                        ForEach(table.columns.indices, id: \.self) { column in
+                            let alignment = table.columns[column]
+                            Text(table.rows[row][column])
+                                .fontWeight(row == 0 ? .semibold : nil)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .gridColumnAlignment(alignment == .right ? .trailing : alignment == .center ? .center : .leading)
+                        }
+                    }
+                    .background(row == 0 ? Ayu.text.opacity(0.06) : .clear)
+                }
+            }
+            .font(.system(.callout, design: .serif))
+            .tint(Ayu.accent)
+        }
     }
 }
 

@@ -88,3 +88,19 @@ test("headings with chrome-like classes (Substack's header-anchor-post) survive"
   assert.match(r.markdown, /^### Recipe 1: The MVP$/m);
   assert.match(r.markdown, /^#### When to use$/m);
 });
+
+test("section permalinks disappear and numbered sidenotes survive as separate text", () => {
+  const url = "https://example.test/latency";
+  const prose = "<p>" + "The rollout changed the distribution of request latency. ".repeat(12) + "</p>";
+  const html = `<article><h1>Latency</h1>${prose}
+    <h3 id="results"><a href="#results" aria-label="Permalink to this section">§</a>Results</h3>
+    <p>It’s a SEV<sup id="fnref:1"><a href="#fn:1" role="doc-noteref">1</a></sup>, and the tail doubled.</p>
+    <aside id="fn:1" role="doc-footnote"><p><a href="#fnref:1" role="doc-backlink">1</a>&nbsp;SEV means <em>Severity</em>.</p></aside>
+    ${prose}</article>`;
+  const dom = new JSDOM(html, { url });
+  const result = extract(dom.window.document, url, { Readability, TurndownService, gfm });
+  assertClean(result);
+  assert.match(result.markdown, /^### Results$/m);
+  assert.match(result.markdown, /^It’s a SEV \\\[1\\\], and the tail doubled\.$/m);
+  assert.match(result.markdown, /^\\\[1\\\]\s+SEV means \*Severity\*\.$/m);
+});
