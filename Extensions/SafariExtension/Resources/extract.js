@@ -15,8 +15,29 @@
   // every section heading class="header-anchor-post", so all headings vanished. Headings are never chrome
   // inside an article; clear those attributes so they survive.
   clone.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((h) => {
+    h.querySelectorAll('a[href^="#"]').forEach((anchor) => {
+      if (h.id && anchor.getAttribute("href") === "#" + h.id && anchor.textContent.trim() === "§") {
+        anchor.remove();
+      }
+    });
     h.removeAttribute("class");
     h.removeAttribute("id");
+  });
+  // Readability drops asides. Keep a numbered sidenote in the reading flow and turn its
+  // local links into numbered markers, since the capture does not retain HTML anchors.
+  clone.querySelectorAll('aside[role="doc-footnote"][id]').forEach((note) => {
+    const backlink = note.querySelector('a[role="doc-backlink"]');
+    const label = backlink?.textContent.trim();
+    if (!/^\d+$/.test(label || "")) return;
+    for (const reference of clone.querySelectorAll('a[role="doc-noteref"]')) {
+      if (reference.getAttribute("href") === "#" + note.id && reference.textContent.trim() === label) {
+        reference.replaceWith(" [" + label + "]");
+      }
+    }
+    backlink.replaceWith("[" + label + "]");
+    const content = clone.createElement("div");
+    content.append(...note.childNodes);
+    note.replaceWith(content);
   });
   const article = new Readability(clone, { keepClasses: false }).parse();
   if (!article || !article.content) return null;
