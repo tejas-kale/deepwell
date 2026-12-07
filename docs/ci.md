@@ -15,10 +15,27 @@ the Xcode version in use.
 
 ## Cost
 
-The repository is private, so Actions usage is billed. A macOS runner costs $0.062/min, and GitHub Free includes $12 of
-compute a month (about 190 macOS minutes). A run is roughly 10–20 macOS minutes; the npm job on Ubuntu is negligible.
-Without a payment method, runs stop when the allowance is used up.
+The repository is public, so GitHub-hosted runners, macOS included, cost nothing. A run is roughly 10–20 macOS minutes.
 
 ## Not verified yet
 
 The workflow has not run on GitHub yet. The first run confirms the `xcode-27` label and the Xcode version.
+
+## Merge gate
+
+`.github/workflows/merge-gate.yml` sets a commit status named `merge-gate` on every PR; the `protect-main` ruleset
+requires it. The workflow runs the copy of `.github/scripts/merge-gate.sh` on main (`pull_request_target`), never code
+from the PR, so a PR cannot loosen its own gate.
+
+| PR | `merge-gate` |
+|---|---|
+| Any branch other than `agent/<agent>/issue-<n>`, or from a fork | success at once: merge by hand, as before |
+| `agent/…` without `review-addressed` | pending |
+| `agent/…` with `review-addressed` | lands the PR (squash) when every check below holds; otherwise failure, `needs-human` and an @-mention |
+
+Checks for an agent PR: the paired reviewer's `<!-- agent-queue:review … -->` comment exists; the writer's
+`<!-- agent-queue:fixed … -->` reply came after it; a commit came after it unless the review's Blocking list is "None";
+no file is under a protected path (`.github/`, agent instructions, release and signing files, `project.yml`, `Config/`,
+entitlements, Swift and npm dependency manifests); and CI passed on the head commit, or the PR is docs only.
+
+To land a PR the gate stopped, after reading it: `gh workflow run merge-gate -R tejas-kale/deepwell -f pr=<n>`.
