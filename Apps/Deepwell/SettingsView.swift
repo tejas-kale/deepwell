@@ -379,6 +379,7 @@ private struct AccountKeySheet: View {
 /// Kindle delivery: addresses and SMTP server (UserDefaults) and SMTP password (Keychain).
 private struct KindleSettingsView: View {
     @Bindable var kindle: KindleController
+    @State private var showMailServer = false
 
     var body: some View {
         Form {
@@ -388,35 +389,67 @@ private struct KindleSettingsView: View {
             } header: {
                 Text("Send to Kindle")
             } footer: {
-                Text("Add the sender to Amazon's Approved Personal Document E-mail List (Manage Your Content and Devices > Preferences).")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("SMTP server") {
-                TextField("Server", text: $kindle.settings.smtp.host)
-                Picker("Security", selection: Binding(get: { kindle.settings.smtp.security }, set: { s in
-                    kindle.settings.smtp.security = s
-                    kindle.settings.smtp.port = s == .startTLS ? 587 : 465
-                })) {
-                    Text("STARTTLS").tag(SMTPSettings.Security.startTLS)
-                    Text("SSL/TLS").tag(SMTPSettings.Security.implicitTLS)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Add the sender to Amazon’s Approved Personal Document E-mail List in Manage Your Content and Devices → Preferences.")
+                    Text(OpenRouterAccount.shared.hasKey
+                         ? "Covers use your OpenRouter key when one is set."
+                         : "Add an OpenRouter key in Accounts for generated covers.")
                 }
-                TextField("Port", value: $kindle.settings.smtp.port, format: .number.grouping(.never))
-                TextField("Username", text: $kindle.settings.smtp.username, prompt: Text("same as sender"))
-                SecretRow(label: "Password", prompt: "Gmail app password", stored: kindle.hasPassword,
-                          save: kindle.savePassword, remove: kindle.removePassword)
+                .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                LabeledContent("OpenRouter key", value: OpenRouterAccount.shared.hasKey ? "Set" : "Not set")
-            } header: {
-                Text("Cover art")
-            } footer: {
-                Text("Optional. Uses the OpenRouter key in Settings > AI. Without one, or if image generation fails, a plain cover is used.")
-                    .font(.caption).foregroundStyle(.secondary)
+                LabeledContent("Mail server") {
+                    Text(kindle.settings.smtp.host.isEmpty ? "Not set up" : kindle.settings.smtp.host)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button("Configure…") { showMailServer = true }
+                }
             }
         }
         .formStyle(.grouped)
         .frame(width: settingsTabWidth)
         .fixedSize(horizontal: false, vertical: true)
+        .onAppear { OpenRouterAccount.shared.reload() }
+        .sheet(isPresented: $showMailServer) { MailServerSheet(kindle: kindle) }
+    }
+}
+
+private struct MailServerSheet: View {
+    @Bindable var kindle: KindleController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section("Mail server") {
+                    TextField("Server", text: $kindle.settings.smtp.host)
+                    Picker("Security", selection: Binding(get: { kindle.settings.smtp.security }, set: { security in
+                        kindle.settings.smtp.security = security
+                        kindle.settings.smtp.port = security == .startTLS ? 587 : 465
+                    })) {
+                        Text("STARTTLS").tag(SMTPSettings.Security.startTLS)
+                        Text("SSL/TLS").tag(SMTPSettings.Security.implicitTLS)
+                    }
+                    TextField("Port", value: $kindle.settings.smtp.port, format: .number.grouping(.never))
+                    TextField("Username", text: $kindle.settings.smtp.username, prompt: Text("same as sender"))
+                    SecretRow(label: "Password", prompt: "Gmail app password", stored: kindle.hasPassword,
+                              save: kindle.savePassword, remove: kindle.removePassword)
+                }
+            }
+            .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+        .frame(width: settingsTabWidth)
+        .ayuTheme()
     }
 }
 
@@ -491,9 +524,20 @@ private struct SecretRow: View {
 private struct ListenSettingsView: View {
     @Bindable var preferences: Preferences
     let libraryFolder: URL?
+    @State private var editingCustomVoice = false
 
     private var voices: [String] {
         NarrationSettings.voicesByModel.first { $0.model == preferences.narration.model }?.voices ?? []
+    }
+
+    private var voiceSelection: Binding<String?> {
+        Binding {
+            let voice = preferences.narration.voice
+            return editingCustomVoice || !voices.contains(voice) ? nil : voice
+        } set: { voice in
+            editingCustomVoice = voice == nil
+            if let voice { preferences.narration.voice = voice }
+        }
     }
 
     var body: some View {
@@ -501,21 +545,25 @@ private struct ListenSettingsView: View {
         Form {
             Section {
                 Picker("Model", selection: Binding(get: { n.model }, set: { m in
+                    editingCustomVoice = false
                     preferences.narration = NarrationSettings(model: m, voice: NarrationSettings.defaultVoice(for: m))
                 })) {
                     ForEach(NarrationSettings.voicesByModel, id: \.model) { Text($0.name).tag($0.model) }
                     if !NarrationSettings.voicesByModel.contains(where: { $0.model == n.model }) { Text(n.model).tag(n.model) }
                 }
-                Picker("Voice", selection: $preferences.narration.voice) {
+                Picker("Voice", selection: voiceSelection) {
                     ForEach(voices, id: \.self) { Text($0.components(separatedBy: ":").first ?? $0).tag($0) }
-                    if !voices.contains(n.voice) { Text(n.voice).tag(n.voice) }
+                    Text("Custom…").tag(nil as String?)
                 }
-                TextField("Voice ID", text: $preferences.narration.voice)
-                    .font(.body.monospaced())
+                if voiceSelection.wrappedValue == nil {
+                    TextField("Voice ID", text: $preferences.narration.voice)
+                        .font(.body.monospaced())
+                        .onAppear { editingCustomVoice = true }
+                }
             } header: {
                 Text("Voice")
             } footer: {
-                Text("Any OpenRouter or Gemini speech voice ID can be typed in. Changing the voice re-narrates articles as you listen to them.")
+                Text("Changing the voice regenerates narration as you listen.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -528,8 +576,7 @@ private struct ListenSettingsView: View {
             } header: {
                 Text("Pronunciations")
             } footer: {
-                Text("Whole words, any case. Saved as pronunciations.yml in the library (readcast's format), so it syncs. "
-                     + "Built-in entries are greyed out; overriding one copies it to your list.")
+                Text("Pronunciations match whole words in any case and sync with your library.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -543,69 +590,164 @@ private struct PronunciationEditor: View {
     let store: PronunciationStore
     let settings: NarrationSettings
 
-    struct Row: Identifiable, Equatable { let id = UUID(); var written: String; var spoken: String }
+    private struct Row: Identifiable, Equatable {
+        enum ID: Hashable {
+            case user(UUID)
+            case bundled(String)
+        }
+
+        let id: ID
+        var written: String
+        var spoken: String
+
+        init(id: ID = .user(UUID()), written: String, spoken: String) {
+            self.id = id
+            self.written = written
+            self.spoken = spoken
+        }
+    }
+
+    private struct Cell: Hashable {
+        let row: Row.ID
+        let column: WritableKeyPath<Row, String>
+    }
 
     @State private var rows: [Row] = []
     @State private var search = ""
+    @State private var selection: Row.ID?
+    @State private var pendingFocus: Cell?
+    @FocusState private var focusedCell: Cell?
     @State private var loaded = false
     @State private var error: String?
-    @State private var previewing: UUID?
+    @State private var previewing: Row.ID?
     @State private var audio: AVAudioPlayer?
 
-    private var userKeys: Set<String> { Set(rows.map { $0.written.lowercased() }) }
-    private func matches(_ w: String, _ s: String) -> Bool {
-        search.isEmpty || w.localizedCaseInsensitiveContains(search) || s.localizedCaseInsensitiveContains(search)
+    private func matches(_ row: Row) -> Bool {
+        search.isEmpty || row.written.localizedCaseInsensitiveContains(search)
+            || row.spoken.localizedCaseInsensitiveContains(search)
     }
-    private var bundled: [(String, String)] {
-        PronunciationStore.bundled.filter { !userKeys.contains($0.key.lowercased()) && matches($0.key, $0.value) }
+
+    private var visibleUserRows: [Row] {
+        rows.filter { matches($0) || $0.written.isEmpty || focusedCell?.row == $0.id }
+    }
+
+    private var visibleRows: [Row] {
+        let userKeys = Set(rows.map { $0.written.lowercased() })
+        let bundled = PronunciationStore.bundled
+            .filter { !userKeys.contains($0.key.lowercased()) }
             .sorted { $0.key.lowercased() < $1.key.lowercased() }
+            .map { Row(id: .bundled($0.key), written: $0.key, spoken: $0.value) }
+            .filter(matches)
+        return visibleUserRows + bundled
+    }
+
+    private var selectedUserRow: Row.ID? {
+        visibleUserRows.first { $0.id == selection }?.id
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                TextField("Search", text: $search, prompt: Text("Search pronunciations"))
-                Button { rows.insert(Row(written: "", spoken: ""), at: 0); search = "" } label: { Label("Add", systemImage: "plus") }
-            }
-            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
-                GridRow {
-                    Text("Written").font(.caption).foregroundStyle(.secondary)
-                    Text("Spoken").font(.caption).foregroundStyle(.secondary)
-                    Color.clear.frame(width: 1, height: 1)
-                }
-                ForEach($rows) { $row in
-                    if matches(row.written, row.spoken) || row.written.isEmpty {
-                        GridRow {
-                            TextField("Written", text: $row.written, prompt: Text("beehiiv")).labelsHidden()
-                            TextField("Spoken", text: $row.spoken, prompt: Text("beehive")).labelsHidden()
-                            HStack(spacing: 4) {
-                                previewButton(row.id, row.spoken)
-                                Button { rows.removeAll { $0.id == row.id } } label: { Image(systemName: "minus.circle") }
-                                    .buttonStyle(.borderless).help("Remove")
-                            }
+            TextField("Search pronunciations", text: $search)
+                .textFieldStyle(.roundedBorder)
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    Table(visibleRows, selection: $selection) {
+                        TableColumn("Written") { row in cell(row, "Written", \.written) }
+                        TableColumn("Spoken") { row in cell(row, "Spoken", \.spoken) }
+                        TableColumn("") { row in previewButton(row.id, row.spoken) }
+                            .width(28)
+                    }
+                    .frame(minHeight: 220)
+                    .contextMenu(forSelectionType: Row.ID.self) { ids in
+                        if case let .bundled(written)? = ids.first {
+                            Button("Override") { override(written) }
                         }
+                    } primaryAction: { ids in
+                        if case let .bundled(written)? = ids.first { override(written) }
+                    }
+                    .onChange(of: pendingFocus) { _, cell in
+                        guard let cell else { return }
+                        proxy.scrollTo(cell.row)
                     }
                 }
-                ForEach(bundled, id: \.0) { w, s in
-                    GridRow {
-                        Text(w).foregroundStyle(.tertiary)
-                        Text(s).foregroundStyle(.tertiary)
-                        HStack(spacing: 4) {
-                            previewButton(nil, s)
-                            Button("Override") { rows.insert(Row(written: w, spoken: s), at: 0) }
-                                .buttonStyle(.borderless).font(.caption)
-                        }
+                Divider()
+                HStack(spacing: 0) {
+                    barButton("Add pronunciation", symbol: "plus") {
+                        search = ""
+                        insert(Row(written: "", spoken: ""), focus: \.written)
                     }
+                    Divider().frame(height: 20)
+                    barButton("Remove pronunciation", symbol: "minus") {
+                        guard let id = selectedUserRow else { return }
+                        rows.removeAll { $0.id == id }
+                        selection = nil
+                    }
+                    .disabled(selectedUserRow == nil)
+                    Spacer()
                 }
             }
+            .border(.separator)
             if let error { Text(error).foregroundStyle(Ayu.red).font(.caption) }
         }
         .onAppear {
             guard !loaded else { return }
-            rows = store.load().sorted { $0.key.lowercased() < $1.key.lowercased() }.map { Row(written: $0.key, spoken: $0.value) }
+            rows = store.load().sorted { $0.key.lowercased() < $1.key.lowercased() }
+                .map { Row(written: $0.key, spoken: $0.value) }
             loaded = true
         }
+        .onChange(of: focusedCell) { _, cell in
+            if let cell { selection = cell.row }
+        }
         .onChange(of: rows) { save() }
+    }
+
+    @ViewBuilder
+    private func cell(_ row: Row, _ label: String, _ column: WritableKeyPath<Row, String>) -> some View {
+        switch row.id {
+        case .user:
+            let target = Cell(row: row.id, column: column)
+            TextField(label, text: Binding {
+                rows.first { $0.id == row.id }?[keyPath: column] ?? ""
+            } set: { value in
+                if let index = rows.firstIndex(where: { $0.id == row.id }) {
+                    rows[index][keyPath: column] = value
+                }
+            })
+            .labelsHidden()
+            .textFieldStyle(.plain)
+            .focused($focusedCell, equals: target)
+            .task(id: pendingFocus) {
+                if pendingFocus == target {
+                    focusedCell = target
+                    pendingFocus = nil
+                }
+            }
+        case .bundled:
+            Text(row[keyPath: column]).foregroundStyle(.secondary)
+        }
+    }
+
+    private func barButton(_ label: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(label, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .frame(width: 28, height: 22)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+        .help(label)
+    }
+
+    private func insert(_ row: Row, focus: WritableKeyPath<Row, String>) {
+        rows.insert(row, at: 0)
+        selection = row.id
+        pendingFocus = Cell(row: row.id, column: focus)
+    }
+
+    private func override(_ written: String) {
+        guard let spoken = PronunciationStore.bundled[written],
+              !rows.contains(where: { $0.written.lowercased() == written.lowercased() }) else { return }
+        insert(Row(written: written, spoken: spoken), focus: \.spoken)
     }
 
     private var hasSpeechKey: Bool {
@@ -622,17 +764,18 @@ private struct PronunciationEditor: View {
         }
     }
 
-    private func previewButton(_ id: UUID?, _ spoken: String) -> some View {
+    private func previewButton(_ id: Row.ID, _ spoken: String) -> some View {
         Button { preview(id, spoken) } label: {
-            if previewing == id && previewing != nil { ProgressView().controlSize(.mini) } else { Image(systemName: "play.circle") }
+            if previewing == id { ProgressView().controlSize(.mini) } else { Image(systemName: "play.circle") }
         }
         .buttonStyle(.borderless)
+        .accessibilityLabel("Preview pronunciation")
         .disabled(spoken.trimmingCharacters(in: .whitespaces).isEmpty || !hasSpeechKey)
         .help(hasSpeechKey ? "Hear it in the current voice" : "Add a \(settings.provider.displayName) key to preview")
     }
 
-    private func preview(_ id: UUID?, _ spoken: String) {
-        previewing = id ?? UUID()
+    private func preview(_ id: Row.ID, _ spoken: String) {
+        previewing = id
         Task {
             defer { previewing = nil }
             do {

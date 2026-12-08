@@ -62,9 +62,10 @@ the audio with its own voice. Keep Settings > Listen the same on both devices.
 ## App
 
 - `OpenRouterAccount` holds the shared Keychain key (same item Kindle covers used before). Settings > Accounts holds the
-  OpenRouter key next to the Anthropic and Google AI Studio keys, and the Kindle tab just shows whether it is set.
-- Settings > Listen: model and voice pickers (plus a free-form voice ID), and the pronunciation editor: a Written →
-  Spoken grid with search, add/remove, bundled entries greyed out with Override, and ▶ preview in the current voice.
+  OpenRouter key next to the Anthropic and Google AI Studio keys, and the Kindle tab explains how the key affects covers.
+- Settings > Listen: choose a model and voice, or pick Custom… to edit a voice ID. Search the Written and Spoken
+  columns in the pronunciation table, add or remove your entries with + or −, and preview in the current voice.
+  Choose Override from a bundled row’s context menu or double-click the row to copy it for editing.
 - `NarrationPlayer` (in DeepwellUI since ticket 17, shared with the phone): AVAudioPlayer per chunk, rate 0.8–2×,
   prefetches 2 chunks ahead (3 on the phone), polls the playhead at 30 Hz for the current word, saves the position every
   5 s and on pause/stop, and handles Now Playing and media keys (next/previous track = sentence). The Mac's commands and
