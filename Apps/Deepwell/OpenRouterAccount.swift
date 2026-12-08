@@ -3,39 +3,43 @@ import Observation
 import os
 import DeepwellTagging
 
-/// The one OpenRouter key (iCloud Keychain since ticket 16, shared with the phone), used by Kindle cover art and
-/// narration.
+/// Shared state for a single synced iCloud Keychain API key (set or not, masked hint, save/remove/reload).
 @Observable
 @MainActor
-final class OpenRouterAccount {
-    static let shared = OpenRouterAccount()
+class SyncedKeyAccount {
+    let keys: APIKeyStore
+    private(set) var hasKey = false
+    /// Masked form of the stored key for display, never the key itself.
+    private(set) var keyHint: String?
 
-    let keys: APIKeyStore = MacKeys.openRouter
-    private(set) var hasKey: Bool
+    init(keys: APIKeyStore) {
+        self.keys = keys
+        reload()
+    }
 
-    private init() { hasKey = keys.load() != nil }
-
-    func save(_ s: String) throws { try keys.save(s); hasKey = keys.load() != nil }
-    func remove() throws { try keys.delete(); hasKey = false }
+    func save(_ s: String) throws { try keys.save(s); reload() }
+    func remove() throws { try keys.delete(); hasKey = false; keyHint = nil }
     /// iCloud Keychain may deliver a key entered on the phone while the app runs.
-    func reload() { hasKey = keys.load() != nil }
+    func reload() {
+        let key = keys.load()
+        hasKey = key != nil
+        keyHint = DeepwellKeys.mask(key)
+    }
+}
+
+/// The one OpenRouter key (iCloud Keychain since ticket 16, shared with the phone), used by Kindle cover art and
+/// narration.
+@MainActor
+final class OpenRouterAccount: SyncedKeyAccount {
+    static let shared = OpenRouterAccount()
+    private init() { super.init(keys: MacKeys.openRouter) }
 }
 
 /// The one Gemini (Google AI Studio) key in iCloud Keychain, shared with the phone, used by Gemini TTS models.
-@Observable
 @MainActor
-final class GeminiAccount {
+final class GeminiAccount: SyncedKeyAccount {
     static let shared = GeminiAccount()
-
-    let keys: APIKeyStore = MacKeys.gemini
-    private(set) var hasKey: Bool
-
-    private init() { hasKey = keys.load() != nil }
-
-    func save(_ s: String) throws { try keys.save(s); hasKey = keys.load() != nil }
-    func remove() throws { try keys.delete(); hasKey = false }
-    /// iCloud Keychain may deliver a key entered on the phone while the app runs.
-    func reload() { hasKey = keys.load() != nil }
+    private init() { super.init(keys: MacKeys.gemini) }
 }
 
 /// The Mac's synced keys (docs/tagging.md, "Keys"). `migrate()` runs once per launch, before anything reads a key.
