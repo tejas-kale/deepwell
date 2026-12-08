@@ -1,7 +1,7 @@
 # CI on GitHub Actions
 
-`.github/workflows/ci.yml` runs the tests. Publishing is not done by CI: releases go out from the Mac with
-`scripts/release.sh` (docs/install.md).
+`.github/workflows/ci.yml` runs the tests. `.github/workflows/testflight.yml` ships main to TestFlight every night
+(below). `scripts/ship.sh` on the Mac still works for a build in between.
 
 | When | What |
 |---|---|
@@ -21,6 +21,33 @@ The repository is public, so GitHub-hosted runners, macOS included, cost nothing
 
 The workflow has not run on GitHub yet. The first run confirms the `xcode-27` label and the Xcode version.
 
+## Nightly TestFlight
+
+`.github/workflows/testflight.yml` runs at 02:17 UTC. If main has moved since the last successful run, it runs
+`swift test`, then `scripts/release.sh --platform ios` and `--platform mac` with the same build number:
+`1000 + the workflow's run number`, so it always sits above the numbers shipped from the Mac and never needs a commit.
+Actions > TestFlight > Run workflow ships main at once, changed or not.
+
+Signing: CI has no Apple ID, so `DW_SIGNING=manual` makes `release.sh` sign with a distribution identity from the
+keychain and the App Store profiles committed in `Config/profiles/`, and use the API key only to upload. Profiles hold
+no private key, so they can live in the repo; `Config/` is a protected path, so changing them needs you.
+
+| Thing | Where | Renew |
+|---|---|---|
+| Apple Distribution and Mac Installer Distribution certificates, exported together as one `.p12` | secrets `DIST_P12` (base64 of the file) and `DIST_P12_PASSWORD` | yearly |
+| Six App Store profiles: iOS for `com.tejaskale.deepwell`, `.MobileShare`, `.MobileSafari`; macOS for `com.tejaskale.deepwell`, `.SafariExtension`, `.ShareExtension` | `Config/profiles/*.mobileprovision`, `*.provisionprofile` | yearly, or when the certificate or a capability changes |
+| App Store Connect API key, App Manager role, made only for CI | secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` (the whole `.p8` file) | when revoked |
+
+The secrets live in the `testflight` environment (Settings > Environments), whose deployment branches allow only
+`main`. `release.sh` prints each profile's expiry date in the run log.
+
+Only code on main runs with these secrets, and the merge gate never auto-merges `.github/`, `scripts/`, `Config/`,
+`project.yml` or dependency changes, so an agent PR cannot change what the job holding them runs.
+
+Builds from the Mac: `project.yml` still says the Mac's last number. After the first nightly build, set
+`CURRENT_PROJECT_VERSION` above the latest CI number before running `scripts/ship.sh`, or App Store Connect rejects
+the upload as a duplicate.
+
 ## Merge gate
 
 `.github/workflows/merge-gate.yml` sets a commit status named `merge-gate` on every PR; the `protect-main` ruleset
@@ -38,7 +65,7 @@ the PR, so a PR cannot loosen its own gate. (GitHub blocks `pull_request_target`
 
 Checks for an agent PR: the paired reviewer's `<!-- agent-queue:review … -->` comment exists; the writer's
 `<!-- agent-queue:fixed … -->` reply came after it; a commit came after it unless the review's Blocking list is "None";
-no file is under a protected path (`.github/`, agent instructions, release and signing files, `project.yml`, `Config/`,
+no file is under a protected path (`.github/`, agent instructions, `scripts/` (release and build-phase scripts), signing files, `project.yml`, `Config/`,
 entitlements, Swift and npm dependency manifests); and CI passed on the head commit, or the PR is docs only.
 
 To land a PR the gate stopped, after reading it: `gh workflow run merge-gate -R tejas-kale/deepwell -f pr=<n>`.
