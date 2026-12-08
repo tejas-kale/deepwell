@@ -73,7 +73,7 @@ docs_only=1
 while IFS= read -r f; do
   case $f in
     .github/* | AGENTS.md | */AGENTS.md | CLAUDE.md | */CLAUDE.md | .codex/* | .agents/* | .claude/* | */.claude/* | \
-    scripts/release.sh | scripts/ship.sh | scripts/install.sh | project.yml | Config/* | *.entitlements | \
+    scripts/* | project.yml | Config/* | *.entitlements | \
     Package.swift | */Package.swift | Package.resolved | */Package.resolved | package.json | */package.json | \
     package-lock.json | */package-lock.json)
       protected+=("$f") ;;

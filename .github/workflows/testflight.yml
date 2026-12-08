@@ -1,0 +1,88 @@
+# Nightly TestFlight build of main, iOS and Mac, when main changed since the last successful run. The App Store Connect
+# key lives in the "testflight" environment, which only main may use. See docs/ci.md.
+name: TestFlight
+
+on:
+  schedule:
+    - cron: "17 2 * * *"   # 02:17 UTC every night
+  workflow_dispatch:       # run now, even if main hasn't changed
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  changed:
+    name: Did main change?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ship: ${{ steps.check.outputs.ship }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          [[ $REF == refs/heads/main ]] || { echo "only main ships"; echo ship=false >> "$GITHUB_OUTPUT"; exit 0; }
+          if [[ $EVENT == workflow_dispatch ]]; then echo ship=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          last=$(gh run list -R "$GITHUB_REPOSITORY" --workflow testflight.yml --branch main --status success \
+            --limit 1 --json headSha -q '.[0].headSha // ""')
+          if [[ $last == "$SHA" ]]; then
+            echo "main is still at ${SHA:0:7}, already shipped"; echo ship=false >> "$GITHUB_OUTPUT"
+          else
+            echo "main moved: ${last:0:7} -> ${SHA:0:7}"; echo ship=true >> "$GITHUB_OUTPUT"
+          fi
+
+  ship:
+    name: Test, archive and upload
+    needs: changed
+    if: needs.changed.outputs.ship == 'true'
+    # Same image as CI's Apple job: the code needs the iOS 26+ SDK.
+    runs-on: xcode-27
+    timeout-minutes: 120
+    environment: testflight
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: swift test
+        working-directory: Packages/DeepwellCore
+        run: swift test
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Write the API key and team
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
+          echo "DEVELOPMENT_TEAM = NDMG62GXZA" > Config/Local.xcconfig
+      # One build number for both platforms, above every number shipped from the Mac (those started at 1).
+      - name: Ship iOS
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_SIGN_WITH_KEY: "1"
+        run: |
+          ASC_KEY_PATH="$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
+            scripts/release.sh --platform ios --build $((1000 + GITHUB_RUN_NUMBER))
+      - name: Ship Mac
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_SIGN_WITH_KEY: "1"
+        run: |
+          ASC_KEY_PATH="$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
+            scripts/release.sh --platform mac --build $((1000 + GITHUB_RUN_NUMBER))
+      - name: Remove the API key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc"

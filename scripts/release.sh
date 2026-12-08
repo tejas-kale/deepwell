@@ -6,6 +6,10 @@
 #   scripts/release.sh --platform ios  the same for the iOS app (one .ipa, iPhone and iPad)
 #   scripts/release.sh --export-only   bump, archive, export and check the package locally; no App Store Connect
 #   scripts/release.sh --keep-build    reuse the current build number (e.g. re-run after a failed archive or upload)
+#   scripts/release.sh --build N       use build number N instead of bumping (the nightly workflow; see docs/ci.md)
+#
+# ASC_SIGN_WITH_KEY=1 signs the archive and export with the API key instead of the Apple ID in Xcode (CI has no Apple
+# ID). The key then needs the Admin role, since cloud-managed signing refuses App Manager keys.
 #
 # App Store Connect API key, never committed:
 #   ASC_KEY_ID      key id (10 characters)
@@ -25,6 +29,7 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 OUT=build/release
 EXPORT_ONLY=0
 KEEP_BUILD=0
+FIXED_BUILD=""
 PLATFORM=mac
 while (( $# )); do
   case "$1" in
@@ -32,13 +37,16 @@ while (( $# )); do
     --keep-build) KEEP_BUILD=1 ;;
     --platform) shift; PLATFORM="${1:-}" ;;
     --platform=*) PLATFORM="${1#--platform=}" ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    --build) shift; FIXED_BUILD="${1:-}" ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "error: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
 done
 
 die() { echo "error: $*" >&2; exit 1; }
+[[ -z "$FIXED_BUILD" || "$FIXED_BUILD" =~ ^[0-9]+$ ]] || die "--build needs a whole number (got '$FIXED_BUILD')"
+[[ "${ASC_SIGN_WITH_KEY:-}" != 1 || $EXPORT_ONLY == 0 ]] || die "ASC_SIGN_WITH_KEY=1 needs the API key; drop --export-only"
 case "$PLATFORM" in
   mac) SCHEME=Deepwell; DEST='generic/platform=macOS'; ALTOOL_TYPE=macos
        ARCHIVE="$OUT/Deepwell.xcarchive"; EXPORT="$OUT/export"; UPLOADED="$OUT/uploaded" ;;
@@ -80,11 +88,18 @@ if [[ $EXPORT_ONLY == 0 ]]; then
   AUTH_ALTOOL=(--api-key "$ASC_KEY_ID" --api-issuer "$ASC_ISSUER_ID")
   export API_PRIVATE_KEYS_DIR="$KEYDIR"
 fi
+SIGN_AUTH=()
+if [[ "${ASC_SIGN_WITH_KEY:-}" == 1 ]]; then
+  SIGN_AUTH=(-authenticationKeyPath "$KEYFILE" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+fi
 
 # --- Build number -------------------------------------------------------------------------------------------
 BUILD=$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"?([0-9]+)"?.*/\1/p' project.yml | head -1)
 [[ -n "$BUILD" ]] || die "CURRENT_PROJECT_VERSION not found in project.yml"
-if [[ $KEEP_BUILD == 0 ]]; then
+if [[ -n "$FIXED_BUILD" ]]; then
+  BUILD=$FIXED_BUILD
+  sed -i '' -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*).*/\1\"$BUILD\"/" project.yml
+elif [[ $KEEP_BUILD == 0 ]]; then
   BUILD=$((BUILD + 1))
   sed -i '' -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*).*/\1\"$BUILD\"/" project.yml
 elif [[ $EXPORT_ONLY == 0 ]] && grep -qx "$BUILD" "$UPLOADED" 2>/dev/null; then
@@ -105,7 +120,7 @@ echo "==> Archiving (Release)"
 # The iOS development profile needs a registered iPhone or iPad (see docs/ios.md).
 if ! xcodebuild -project Deepwell.xcodeproj -scheme "$SCHEME" -configuration Release \
   -destination "$DEST" -archivePath "$ARCHIVE" \
-  -allowProvisioningUpdates \
+  -allowProvisioningUpdates ${SIGN_AUTH[@]+"${SIGN_AUTH[@]}"} \
   DEVELOPMENT_TEAM="$TEAM" archive -quiet; then
   [[ $PLATFORM == ios ]] && die "archive failed. If it says \"Your team has no devices\", connect your iPhone or iPad,
        open Deepwell.xcodeproj in Xcode, pick the device as the DeepwellMobile run destination and build once
@@ -134,10 +149,10 @@ PLIST
 echo "==> Exporting for App Store Connect"
 # Signing goes through the Apple ID signed in to Xcode (Account Holder), which may use Apple's cloud-managed
 # distribution certificates. The API key is deliberately not passed here: an App Manager key may not use cloud
-# signing ("Cloud signing permission error"). The key is used only by altool below.
+# signing ("Cloud signing permission error"). The key is used only by altool below, unless ASC_SIGN_WITH_KEY=1 (CI).
 xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$EXPORT" \
   -exportOptionsPlist "$OUT/ExportOptions.plist" \
-  -allowProvisioningUpdates -quiet \
+  -allowProvisioningUpdates ${SIGN_AUTH[@]+"${SIGN_AUTH[@]}"} -quiet \
   || die "export failed. Check Xcode > Settings > Accounts is signed in to the $TEAM Account Holder, then re-run with --keep-build."
 if [[ $PLATFORM == ios ]]; then
   PKG=$(ls "$EXPORT"/*.ipa 2>/dev/null | head -1)
