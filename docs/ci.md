@@ -24,12 +24,15 @@ The workflow has not run on GitHub yet. The first run confirms the `xcode-27` la
 ## Merge gate
 
 `.github/workflows/merge-gate.yml` sets a commit status named `merge-gate` on every PR; the `protect-main` ruleset
-requires it. The workflow runs the copy of `.github/scripts/merge-gate.sh` on main (`pull_request_target`), never code
-from the PR, so a PR cannot loosen its own gate.
+requires it. Every PR event runs the empty `PR event` workflow (`pr-event.yml`); when it or CI finishes, merge-gate
+starts through `workflow_run`, which always runs the copy of `.github/scripts/merge-gate.sh` on main, never code from
+the PR, so a PR cannot loosen its own gate. (GitHub blocks `pull_request_target` on public repos by default since
+2 December 2026, which is why the relay exists.)
 
 | PR | `merge-gate` |
 |---|---|
-| Any branch other than `agent/<agent>/issue-<n>`, or from a fork | success at once: merge by hand, as before |
+| Any branch other than `agent/<agent>/issue-<n>` | success within a minute: merge by hand, as before |
+| From a fork | none (`workflow_run` gets no PR for forks): land it with the command below |
 | `agent/…` without `review-addressed` | pending |
 | `agent/…` with `review-addressed` | lands the PR (squash) when every check below holds; otherwise failure, `needs-human` and an @-mention |
 
