@@ -1,4 +1,5 @@
 import SwiftUI
+import DeepwellModel
 import DeepwellNarration
 
 /// iPhone tab / iPad sidebar row (ticket 16): the tagging model, the Listen model and voice (ticket 17 plays with
@@ -21,21 +22,21 @@ struct SettingsScreen: View {
             } header: {
                 Text("Tagging")
             } footer: {
-                if let status = latestStatus { Text(status).lineLimit(1) }
+                if let status = latestStatus { Text(status) }
             }
 
             Section("Listen") {
                 NavigationLink {
                     VoiceScreen()
                 } label: {
-                    LabeledContent("Voice", value: VoiceScreen.summary(settings.narration))
+                    LabeledContent("Voice", value: settings.narration.summary)
                 }
             }
 
             Section {
-                KeyRow(title: "Anthropic", prompt: "sk-ant-…", use: "Used to tag what you save and to build the weekly menu.", account: settings.anthropic)
-                KeyRow(title: "OpenRouter", prompt: "sk-or-…", use: "Used for Listen and Kindle cover art.", account: settings.openRouter)
-                KeyRow(title: "Gemini", prompt: "AIza…", use: "Used for Listen with Gemini voices.", account: settings.gemini)
+                KeyRow(provider: KeyProvider(title: "Anthropic", prompt: "sk-ant-…", use: "Used to tag what you save and to build the weekly menu.", account: settings.anthropic))
+                KeyRow(provider: KeyProvider(title: "OpenRouter", prompt: "sk-or-…", use: "Used for Listen and Kindle cover art.", account: settings.openRouter))
+                KeyRow(provider: KeyProvider(title: "Gemini", prompt: "AIza…", use: "Used for Listen with Gemini voices.", account: settings.gemini))
             } header: {
                 Text("API keys")
             } footer: {
@@ -46,13 +47,9 @@ struct SettingsScreen: View {
         .onAppear { settings.reloadKeys() }
     }
 
-    /// The more recent of the capture and tagging results; nil when neither has happened yet.
+    /// The more recent of the capture and tagging results, as one sentence; nil when neither has happened yet.
     private var latestStatus: String? {
-        let candidates: [(String, Date)] = [
-            app.captureStatus.flatMap { s in app.captureStatusDate.map { (s, $0) } },
-            app.tagger.lastStatus.flatMap { s in app.tagger.lastStatusDate.map { (s, $0) } },
-        ].compactMap { $0 }
-        return candidates.max { $0.1 < $1.1 }?.0
+        StatusLine.latest([(app.captureStatus, app.captureStatusDate), (app.tagger.lastStatus, app.tagger.lastStatusDate)])
     }
 }
 
@@ -83,7 +80,7 @@ private struct VoiceScreen: View {
                     CustomVoiceScreen()
                 } label: {
                     LabeledContent("Custom…") {
-                        if Self.isCustom(settings.narration) {
+                        if settings.narration.isCustomVoice {
                             Image(systemName: "checkmark").foregroundStyle(.tint)
                         }
                     }
@@ -94,18 +91,8 @@ private struct VoiceScreen: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// "<voice name> · <model name>" for the root row.
-    static func summary(_ n: NarrationSettings) -> String {
-        let model = NarrationSettings.voicesByModel.first { $0.model == n.model }?.name ?? n.model
-        return "\(voiceName(n.voice)) · \(model)"
-    }
-
     /// "en-US-Harper:MAI-Voice-2" reads as "en-US-Harper"; Gemini voice names are already short.
     static func voiceName(_ voice: String) -> String { voice.components(separatedBy: ":").first ?? voice }
-
-    static func isCustom(_ n: NarrationSettings) -> Bool {
-        !NarrationSettings.voicesByModel.contains { $0.model == n.model && $0.voices.contains(n.voice) }
-    }
 }
 
 private struct CustomVoiceScreen: View {
@@ -142,19 +129,24 @@ private struct CheckRow: View {
 
 // MARK: - API keys
 
-/// Root row: a green checkmark when set, "Add" when not; opens the key's detail screen.
-private struct KeyRow: View {
+/// One synced key as Settings shows it: its name, the field's placeholder, what it's used for and its Keychain item.
+private struct KeyProvider {
     let title: String
     let prompt: String
     let use: String
     let account: KeyAccount
+}
+
+/// Root row: a green checkmark when set, "Add" when not; opens the key's detail screen.
+private struct KeyRow: View {
+    let provider: KeyProvider
 
     var body: some View {
         NavigationLink {
-            KeyDetailScreen(title: title, prompt: prompt, use: use, account: account)
+            KeyDetailScreen(provider: provider)
         } label: {
-            LabeledContent(title) {
-                if account.hasKey {
+            LabeledContent(provider.title) {
+                if provider.account.hasKey {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                         .accessibilityLabel("Set")
                 } else {
@@ -168,10 +160,11 @@ private struct KeyRow: View {
 /// Set: the masked hint, "Replace key…" and a separate Remove (behind a confirmation). Not set: a secure field.
 /// Save lives in the navigation bar; after a successful save the screen pops back to Settings.
 private struct KeyDetailScreen: View {
-    let title: String
-    let prompt: String
-    let use: String
-    let account: KeyAccount
+    let provider: KeyProvider
+    private var title: String { provider.title }
+    private var prompt: String { provider.prompt }
+    private var use: String { provider.use }
+    private var account: KeyAccount { provider.account }
     @Environment(\.dismiss) private var dismiss
     @State private var replacing = false
     @State private var draft = ""
