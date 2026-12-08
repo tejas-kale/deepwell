@@ -13,4 +13,4 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
-      - run: echo "PR #${{ github.event.pull_request.number }} ${{ github.event.action }}"
+      - run: 'echo "PR ${{ github.event.pull_request.number }}: ${{ github.event.action }}"'
