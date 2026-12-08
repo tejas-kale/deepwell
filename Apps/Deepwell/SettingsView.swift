@@ -390,7 +390,7 @@ private struct KindleSettingsView: View {
                 Text("Send to Kindle")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Add the sender to Amazon’s Approved Personal Document E-mail List in Content and Devices → Preferences.")
+                    Text("Add the sender to Amazon’s Approved Personal Document E-mail List in Manage Your Content and Devices → Preferences.")
                     Text(OpenRouterAccount.shared.hasKey
                          ? "Covers use your OpenRouter key when one is set."
                          : "Add an OpenRouter key in Accounts for generated covers.")
@@ -558,6 +558,7 @@ private struct ListenSettingsView: View {
                 if voiceSelection.wrappedValue == nil {
                     TextField("Voice ID", text: $preferences.narration.voice)
                         .font(.body.monospaced())
+                        .onAppear { editingCustomVoice = true }
                 }
             } header: {
                 Text("Voice")
@@ -658,11 +659,11 @@ private struct PronunciationEditor: View {
                     }
                     .frame(minHeight: 220)
                     .contextMenu(forSelectionType: Row.ID.self) { ids in
-                        if let id = ids.first, case .bundled = id {
-                            Button("Override") { override(id) }
+                        if case let .bundled(written)? = ids.first {
+                            Button("Override") { override(written) }
                         }
                     } primaryAction: { ids in
-                        if let id = ids.first { override(id) }
+                        if case let .bundled(written)? = ids.first { override(written) }
                     }
                     .onChange(of: pendingFocus) { _, cell in
                         guard let cell else { return }
@@ -743,9 +744,8 @@ private struct PronunciationEditor: View {
         pendingFocus = Cell(row: row.id, column: focus)
     }
 
-    private func override(_ id: Row.ID) {
-        guard case let .bundled(written) = id,
-              let spoken = PronunciationStore.bundled[written],
+    private func override(_ written: String) {
+        guard let spoken = PronunciationStore.bundled[written],
               !rows.contains(where: { $0.written.lowercased() == written.lowercased() }) else { return }
         insert(Row(written: written, spoken: spoken), focus: \.spoken)
     }
