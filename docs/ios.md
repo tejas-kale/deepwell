@@ -230,13 +230,18 @@ iCloud ────────────────────────�
 
 ## Settings and tagging (ticket 16)
 
-- **Settings** is a third iPhone tab and a third iPad sidebar row (`SettingsScreen.swift`, `MobileSettings.swift`):
-  - the Anthropic and OpenRouter keys: set or not set with a masked hint (`sk-ant-…x7Qa`), never the key. Replace
-    opens a secure field. Remove asks first and says the Mac loses the key too, because these are the same iCloud
-    Keychain items the Mac uses (docs/tagging.md, "Keys");
-  - the tagging model (Haiku 5.5 default, or Sonnet 5.5);
-  - the Listen model and voice, which ticket 17 plays with (same `NarrationSettings` and UserDefaults key
-    `narration.settings` as the Mac).
+- **Settings** is a third iPhone tab and a third iPad sidebar row (`SettingsScreen.swift`, `MobileSettings.swift`).
+  It follows Apple's settings-list pattern: one summary row per setting that drills into a detail screen, nothing
+  editable in the root list. Sections, in order:
+  - **Tagging**: the tagging model (Haiku 5.5 default, or Sonnet 5.5) as a navigation-link picker. The footer shows
+    the newer of the capture and tagging results, one line;
+  - **Listen**: one Voice row ("<voice> · <model>", same `NarrationSettings` and UserDefaults key
+    `narration.settings` as the Mac, which ticket 17 plays with). Its screen lists each model's voices as checkmark
+    rows (picking one sets model and voice); Custom… takes any voice ID;
+  - **API keys**: Anthropic, OpenRouter and Gemini, a green checkmark when set and "Add" when not. The detail screen
+    shows a masked hint (`sk-ant-…x7Qa`), never the key; Replace key… opens a secure field with Save in the
+    navigation bar. Remove key sits in its own section and asks first, saying the Mac loses the key too, because these
+    are the same iCloud Keychain items the Mac uses (docs/tagging.md, "Keys").
   
   Models and voice are per device in UserDefaults for now. Key status is re-read when Settings opens and when the
   app becomes active.

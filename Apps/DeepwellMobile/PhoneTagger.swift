@@ -23,7 +23,9 @@ final class PhoneTagger {
     @ObservationIgnored private var service: (model: String, service: TaggingService)?
     @ObservationIgnored private var running: Task<TaggingService.RunSummary, Never>?
 
-    private(set) var lastStatus: String?
+    private(set) var lastStatus: String? { didSet { lastStatusDate = .now } }
+    /// When `lastStatus` last changed (Settings shows the newer of it and the capture status).
+    private(set) var lastStatusDate: Date?
     var waiting: Int { ledger.pending.count }
 
     init(store: LibraryFolderStore, settings: MobileSettings, defaults: UserDefaults) {
