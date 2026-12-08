@@ -61,8 +61,8 @@ the audio with its own voice. Keep Settings > Listen the same on both devices.
 
 ## App
 
-- `OpenRouterAccount` holds the shared Keychain key (same item Kindle covers used before). Settings > AI holds the
-  OpenRouter key next to the Anthropic one (one tab since ticket 18), and the Kindle tab just shows whether it is set.
+- `OpenRouterAccount` holds the shared Keychain key (same item Kindle covers used before). Settings > Accounts holds the
+  OpenRouter key next to the Anthropic and Google AI Studio keys, and the Kindle tab just shows whether it is set.
 - Settings > Listen: model and voice pickers (plus a free-form voice ID), and the pronunciation editor: a Written →
   Spoken grid with search, add/remove, bundled entries greyed out with Override, and ▶ preview in the current voice.
 - `NarrationPlayer` (in DeepwellUI since ticket 17, shared with the phone): AVAudioPlayer per chunk, rate 0.8–2×,

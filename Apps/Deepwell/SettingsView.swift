@@ -207,44 +207,17 @@ private struct MenuAdvancedSheet: View {
     }
 }
 
-private enum AccountProvider: String, Identifiable {
-    case anthropic
-    case openRouter
-    case gemini
-
-    var id: String { rawValue }
-
-    var name: String {
-        switch self {
-        case .anthropic: "Anthropic"
-        case .openRouter: "OpenRouter"
-        case .gemini: "Google AI Studio"
-        }
-    }
-
-    var caption: String {
-        switch self {
-        case .anthropic: "Tagging, weekly menu"
-        case .openRouter: "Listen, Kindle covers"
-        case .gemini: "Listen with Gemini voices"
-        }
-    }
-
-    var prompt: String {
-        switch self {
-        case .anthropic: "sk-ant-…"
-        case .openRouter: "sk-or-…"
-        case .gemini: "AIza…"
-        }
-    }
-
-    var removeMessage: String {
-        switch self {
-        case .anthropic: "New captures stay untagged until you add a key again."
-        case .openRouter: "Listen (OpenRouter models) and Kindle cover art stop until you add a key again."
-        case .gemini: "Listen with Gemini voices stops until you add a key again."
-        }
-    }
+/// One synced API key provider as Accounts shows and edits it.
+private struct AccountEntry: Identifiable {
+    let id: String
+    let name: String
+    let caption: String
+    let prompt: String
+    let removeMessage: String
+    let hasKey: Bool
+    let hint: String?
+    let save: (String) throws -> Void
+    let remove: () throws -> Void
 }
 
 /// The Accounts tab: the Anthropic, OpenRouter and Google AI Studio keys, all synced iCloud Keychain items (docs/tagging.md, Keys).
@@ -252,14 +225,68 @@ private struct AccountsSettingsView: View {
     let tagging: TaggingController
     let openRouter: OpenRouterAccount
     let gemini: GeminiAccount
-    @State private var editingProvider: AccountProvider?
+    @State private var editingAccount: AccountEntry?
+
+    private var accounts: [AccountEntry] {
+        [
+            AccountEntry(
+                id: "anthropic",
+                name: "Anthropic",
+                caption: "Tagging, weekly menu",
+                prompt: "sk-ant-…",
+                removeMessage: "New captures stay untagged until you add a key again.",
+                hasKey: tagging.hasKey,
+                hint: tagging.keyHint,
+                save: tagging.saveKey,
+                remove: tagging.removeKey
+            ),
+            AccountEntry(
+                id: "openRouter",
+                name: "OpenRouter",
+                caption: "Listen, Kindle covers",
+                prompt: "sk-or-…",
+                removeMessage: "Listen (OpenRouter models) and Kindle cover art stop until you add a key again.",
+                hasKey: openRouter.hasKey,
+                hint: openRouter.keyHint,
+                save: openRouter.save,
+                remove: openRouter.remove
+            ),
+            AccountEntry(
+                id: "gemini",
+                name: "Google AI Studio",
+                caption: "Listen with Gemini voices",
+                prompt: "AIza…",
+                removeMessage: "Listen with Gemini voices stops until you add a key again.",
+                hasKey: gemini.hasKey,
+                hint: gemini.keyHint,
+                save: gemini.save,
+                remove: gemini.remove
+            )
+        ]
+    }
 
     var body: some View {
         Form {
             Section {
-                accountRow(.anthropic, hasKey: tagging.hasKey, hint: tagging.keyHint)
-                accountRow(.openRouter, hasKey: openRouter.hasKey, hint: openRouter.keyHint)
-                accountRow(.gemini, hasKey: gemini.hasKey, hint: gemini.keyHint)
+                ForEach(accounts) { account in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(account.name)
+                            Text(account.caption)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if account.hasKey {
+                            Text(account.hint ?? "Added")
+                                .font(.body.monospaced())
+                                .foregroundStyle(.secondary)
+                            Button("Edit…") { editingAccount = account }
+                        } else {
+                            Button("Add Key…") { editingAccount = account }
+                        }
+                    }
+                }
             } footer: {
                 Text("Keys sync through iCloud Keychain.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -273,66 +300,14 @@ private struct AccountsSettingsView: View {
             openRouter.reload()
             gemini.reload()
         }
-        .sheet(item: $editingProvider) { provider in
-            AccountKeySheet(
-                provider: provider,
-                hasKey: hasKey(for: provider),
-                saveKey: { try save(key: $0, for: provider) },
-                removeKey: { try remove(for: provider) }
-            )
-        }
-    }
-
-    private func accountRow(_ provider: AccountProvider, hasKey: Bool, hint: String?) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(provider.name)
-                Text(provider.caption)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if hasKey {
-                Text(hint ?? "Added")
-                    .font(.body.monospaced())
-                    .foregroundStyle(.secondary)
-                Button("Edit…") { editingProvider = provider }
-            } else {
-                Button("Add Key…") { editingProvider = provider }
-            }
-        }
-    }
-
-    private func hasKey(for provider: AccountProvider) -> Bool {
-        switch provider {
-        case .anthropic: tagging.hasKey
-        case .openRouter: openRouter.hasKey
-        case .gemini: gemini.hasKey
-        }
-    }
-
-    private func save(key: String, for provider: AccountProvider) throws {
-        switch provider {
-        case .anthropic: try tagging.saveKey(key)
-        case .openRouter: try openRouter.save(key)
-        case .gemini: try gemini.save(key)
-        }
-    }
-
-    private func remove(for provider: AccountProvider) throws {
-        switch provider {
-        case .anthropic: try tagging.removeKey()
-        case .openRouter: try openRouter.remove()
-        case .gemini: try gemini.remove()
+        .sheet(item: $editingAccount) { account in
+            AccountKeySheet(account: account)
         }
     }
 }
 
 private struct AccountKeySheet: View {
-    let provider: AccountProvider
-    let hasKey: Bool
-    let saveKey: (String) throws -> Void
-    let removeKey: () throws -> Void
+    let account: AccountEntry
 
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
@@ -345,13 +320,13 @@ private struct AccountKeySheet: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    SecureField("API key", text: $draft, prompt: Text(provider.prompt))
+                    SecureField("API key", text: $draft, prompt: Text(account.prompt))
                         .onSubmit { if !draftIsEmpty { save() } }
                     if let error { Text(error).foregroundStyle(Ayu.red) }
                 } header: {
-                    Text(provider.name)
+                    Text(account.name)
                 } footer: {
-                    Text(provider.caption)
+                    Text(account.caption)
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -360,7 +335,7 @@ private struct AccountKeySheet: View {
 
             Divider()
             HStack {
-                if hasKey {
+                if account.hasKey {
                     Button("Remove Key…", role: .destructive) { confirmRemove = true }
                 }
                 Spacer()
@@ -374,10 +349,10 @@ private struct AccountKeySheet: View {
         }
         .frame(width: 420)
         .ayuTheme()
-        .confirmationDialog("Remove the \(provider.name) API key?", isPresented: $confirmRemove) {
+        .confirmationDialog("Remove the \(account.name) API key?", isPresented: $confirmRemove) {
             Button("Remove Key", role: .destructive) {
                 do {
-                    try removeKey()
+                    try account.remove()
                     error = nil
                     dismiss()
                 } catch {
@@ -385,14 +360,14 @@ private struct AccountKeySheet: View {
                 }
             }
         } message: {
-            Text(provider.removeMessage)
+            Text(account.removeMessage)
         }
     }
 
     private func save() {
         guard !draftIsEmpty else { return }
         do {
-            try saveKey(draft)
+            try account.save(draft)
             error = nil
             dismiss()
         } catch {

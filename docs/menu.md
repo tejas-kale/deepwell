@@ -96,7 +96,7 @@ the permission request and the click or tap). Mac glue: `Apps/Deepwell/NudgeCont
   `$(TeamIdentifierPrefix)com.tejaskale.deepwell`). Keys: `nudge.enabled` (Bool, default on), `nudge.time` (minutes
   after midnight, default 1140 = 19:00), `nudge.nudgedOn` and `nudge.phoneClaimedOn` (both "yyyy-MM-dd", local day).
   Both app targets carry the entitlement with the same identifier. Nothing is written to `menu.json`. The Mac writes
-  the two settings from Settings > Weekly Menu (above); a store without them means the defaults.
+  the two settings from Settings > General (above); a store without them means the defaults.
 - **Permission:** asked once per app run (only while undetermined) when nudges are on, at the first library open on
   the Mac (or when nudges are switched on in Settings) and before the iPhone's first decision; that first check waits
   for the answer. If it is denied, the adapter delivers

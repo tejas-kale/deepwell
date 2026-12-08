@@ -23,7 +23,7 @@ public enum NarrationError: Error, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .missingKey: "No speech API key set. Add one in Settings (AI on the Mac)."
+        case .missingKey: "No speech API key set. Add one in Settings (Accounts on the Mac)."
         case .api(.openRouter, 402, let m): "OpenRouter: out of credits (402)\(m.isEmpty ? "" : ": \(m)")"
         case .api(let p, let s, let m): "\(p.displayName) error \(s)\(m.isEmpty ? "" : ": \(m)")"
         case .badResponse(let m): "Unexpected speech reply: \(m)"

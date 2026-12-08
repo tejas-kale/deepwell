@@ -89,7 +89,7 @@ struct ReaderView: View {
                               systemImage: narration?.state == .playing ? "pause.fill" : "headphones")
                     }
                     .disabled(!hasSpeechKey)
-                    .help(hasSpeechKey ? "Listen to this article (⇧⌘L)" : "Add a \(speechProvider.displayName) key in Settings > AI to listen")
+                    .help(hasSpeechKey ? "Listen to this article (⇧⌘L)" : "Add a \(speechProvider.displayName) key in Settings > Accounts to listen")
                 }
             }
             ToolbarItem {
