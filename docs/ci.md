@@ -28,20 +28,21 @@ The workflow has not run on GitHub yet. The first run confirms the `xcode-27` la
 `1000 + the workflow's run number`, so it always sits above the numbers shipped from the Mac and never needs a commit.
 Actions > TestFlight > Run workflow ships main at once, changed or not.
 
-Signing: CI has no Apple ID, so `ASC_SIGN_WITH_KEY=1` makes `release.sh` sign the archive and export with the API key
-(cloud-managed certificates). That needs a team key with the **Admin** role; an App Manager key is refused.
+Signing: CI has no Apple ID, so `DW_SIGNING=manual` makes `release.sh` sign with a distribution identity from the
+keychain and the App Store profiles committed in `Config/profiles/`, and use the API key only to upload. Profiles hold
+no private key, so they can live in the repo; `Config/` is a protected path, so changing them needs you.
 
-The key lives in the `testflight` environment (Settings > Environments), whose deployment branches allow only `main`:
+| Thing | Where | Renew |
+|---|---|---|
+| Apple Distribution and Mac Installer Distribution certificates, exported together as one `.p12` | secrets `DIST_P12` (base64 of the file) and `DIST_P12_PASSWORD` | yearly |
+| Six App Store profiles: iOS for `com.tejaskale.deepwell`, `.MobileShare`, `.MobileSafari`; macOS for `com.tejaskale.deepwell`, `.SafariExtension`, `.ShareExtension` | `Config/profiles/*.mobileprovision`, `*.provisionprofile` | yearly, or when the certificate or a capability changes |
+| App Store Connect API key, App Manager role, made only for CI | secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` (the whole `.p8` file) | when revoked |
 
-| Secret | Value |
-|---|---|
-| `ASC_KEY_ID` | the key's 10-character id |
-| `ASC_ISSUER_ID` | the team's issuer id |
-| `ASC_KEY_P8` | the whole `AuthKey_<id>.p8` file, header lines included |
+The secrets live in the `testflight` environment (Settings > Environments), whose deployment branches allow only
+`main`. `release.sh` prints each profile's expiry date in the run log.
 
-Only code on main runs with the key, and the merge gate never auto-merges `.github/`, `scripts/`, `project.yml` or
-dependency changes, so an agent PR cannot change what the key-holding job runs. Use a key made only for CI, so it can
-be revoked without touching the Mac's key.
+Only code on main runs with these secrets, and the merge gate never auto-merges `.github/`, `scripts/`, `Config/`,
+`project.yml` or dependency changes, so an agent PR cannot change what the job holding them runs.
 
 Builds from the Mac: `project.yml` still says the Mac's last number. After the first nightly build, set
 `CURRENT_PROJECT_VERSION` above the latest CI number before running `scripts/ship.sh`, or App Store Connect rejects

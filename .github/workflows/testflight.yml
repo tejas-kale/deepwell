@@ -57,8 +57,10 @@ jobs:
         run: swift test
       - name: Install XcodeGen
         run: brew install xcodegen
-      - name: Write the API key and team
+      - name: Install the signing identities and API key
         env:
+          DIST_P12: ${{ secrets.DIST_P12 }}
+          DIST_P12_PASSWORD: ${{ secrets.DIST_P12_PASSWORD }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: |
@@ -66,12 +68,25 @@ jobs:
           mkdir -p "$RUNNER_TEMP/asc"
           printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
           echo "DEVELOPMENT_TEAM = NDMG62GXZA" > Config/Local.xcconfig
+          # A throwaway keychain holding the Apple Distribution and Mac Installer Distribution identities.
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kcpw=$(uuidgen)
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          printf '%s' "$DIST_P12" | base64 --decode > "$RUNNER_TEMP/asc/dist.p12"
+          security import "$RUNNER_TEMP/asc/dist.p12" -k "$kc" -P "$DIST_P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/productbuild -T /usr/bin/security
+          rm "$RUNNER_TEMP/asc/dist.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v "$kc"
       # One build number for both platforms, above every number shipped from the Mac (those started at 1).
       - name: Ship iOS
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_SIGN_WITH_KEY: "1"
+          DW_SIGNING: manual
         run: |
           ASC_KEY_PATH="$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
             scripts/release.sh --platform ios --build $((1000 + GITHUB_RUN_NUMBER))
@@ -79,10 +94,12 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_SIGN_WITH_KEY: "1"
+          DW_SIGNING: manual
         run: |
           ASC_KEY_PATH="$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
             scripts/release.sh --platform mac --build $((1000 + GITHUB_RUN_NUMBER))
-      - name: Remove the API key
+      - name: Remove the key and keychain
         if: always()
-        run: rm -rf "$RUNNER_TEMP/asc"
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/asc"
