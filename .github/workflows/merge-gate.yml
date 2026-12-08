@@ -1,12 +1,11 @@
 # Sets the required "merge-gate" status on every PR and lands agent-queue PRs whose review trail,
-# paths and CI check out. Runs the copy on main (pull_request_target), never code from the PR. See docs/ci.md.
+# paths and CI check out. Starts when "PR event" or CI finishes (workflow_run), which always runs the copy on main,
+# never code from the PR. See docs/ci.md.
 name: merge-gate
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, labeled, unlabeled]
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, PR event]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -21,7 +20,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: merge-gate-${{ github.event.pull_request.number || inputs.pr || github.event.workflow_run.head_branch }}
+  group: merge-gate-${{ inputs.pr || github.event.workflow_run.head_branch }}
 
 jobs:
   gate:
@@ -38,12 +37,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           ACTOR: ${{ github.actor }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           RUN_PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
           INPUT_PR: ${{ inputs.pr }}
         run: |
           case "$EVENT" in
-            pull_request_target) .github/scripts/merge-gate.sh "$PR_NUMBER" ;;
             workflow_run)
               for n in $(jq -r '.[].number' <<<"$RUN_PRS"); do .github/scripts/merge-gate.sh "$n"; done ;;
             workflow_dispatch)
