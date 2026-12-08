@@ -11,14 +11,20 @@ final class OpenRouterAccount {
     static let shared = OpenRouterAccount()
 
     let keys: APIKeyStore = MacKeys.openRouter
-    private(set) var hasKey: Bool
+    private(set) var hasKey = false
+    /// Masked form of the stored key for display, e.g. "sk-or-…abcd"; never the key itself.
+    private(set) var keyHint: String?
 
-    private init() { hasKey = keys.load() != nil }
+    private init() { reload() }
 
-    func save(_ s: String) throws { try keys.save(s); hasKey = keys.load() != nil }
-    func remove() throws { try keys.delete(); hasKey = false }
+    func save(_ s: String) throws { try keys.save(s); reload() }
+    func remove() throws { try keys.delete(); hasKey = false; keyHint = nil }
     /// iCloud Keychain may deliver a key entered on the phone while the app runs.
-    func reload() { hasKey = keys.load() != nil }
+    func reload() {
+        let key = keys.load()
+        hasKey = key != nil
+        keyHint = DeepwellKeys.mask(key)
+    }
 }
 
 /// The one Gemini (Google AI Studio) key in iCloud Keychain, shared with the phone, used by Gemini TTS models.
@@ -28,14 +34,20 @@ final class GeminiAccount {
     static let shared = GeminiAccount()
 
     let keys: APIKeyStore = MacKeys.gemini
-    private(set) var hasKey: Bool
+    private(set) var hasKey = false
+    /// Masked form of the stored key for display, e.g. "AIza…abcd"; never the key itself.
+    private(set) var keyHint: String?
 
-    private init() { hasKey = keys.load() != nil }
+    private init() { reload() }
 
-    func save(_ s: String) throws { try keys.save(s); hasKey = keys.load() != nil }
-    func remove() throws { try keys.delete(); hasKey = false }
+    func save(_ s: String) throws { try keys.save(s); reload() }
+    func remove() throws { try keys.delete(); hasKey = false; keyHint = nil }
     /// iCloud Keychain may deliver a key entered on the phone while the app runs.
-    func reload() { hasKey = keys.load() != nil }
+    func reload() {
+        let key = keys.load()
+        hasKey = key != nil
+        keyHint = DeepwellKeys.mask(key)
+    }
 }
 
 /// The Mac's synced keys (docs/tagging.md, "Keys"). `migrate()` runs once per launch, before anything reads a key.

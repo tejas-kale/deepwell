@@ -6,7 +6,9 @@ import DeepwellMenu
 import DeepwellNarration
 import DeepwellTagging
 
-/// The Mac's Settings window: General, AI (both API keys), Weekly Menu, Kindle, Listen.
+private let settingsTabWidth: CGFloat = 500
+
+/// The Mac's Settings window: General, Weekly Menu, Listen, Kindle, Accounts.
 struct SettingsView: View {
     let tagging: TaggingController
     let kindle: KindleController
@@ -17,10 +19,10 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             GeneralSettingsView(preferences: preferences).tabItem { Label("General", systemImage: "gearshape") }
-            AISettingsView(tagging: tagging, openRouter: OpenRouterAccount.shared, gemini: GeminiAccount.shared).tabItem { Label("AI", systemImage: "sparkles") }
             MenuSettingsView(preferences: preferences).tabItem { Label("Weekly Menu", systemImage: "square.stack") }
-            KindleSettingsView(kindle: kindle).tabItem { Label("Kindle", systemImage: "book") }
             ListenSettingsView(preferences: preferences, libraryFolder: libraryFolder).tabItem { Label("Listen", systemImage: "headphones") }
+            KindleSettingsView(kindle: kindle).tabItem { Label("Kindle", systemImage: "book") }
+            AccountsSettingsView(tagging: tagging, openRouter: OpenRouterAccount.shared, gemini: GeminiAccount.shared).tabItem { Label("Accounts", systemImage: "key") }
         }
         .ayuTheme()
     }
@@ -39,17 +41,37 @@ private struct GeneralSettingsView: View {
                 Text("Off: the item is saved in the background and you stay where you are.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
+            Section {
+                Toggle("Nudge me when I fall behind", isOn: $preferences.nudge.enabled)
+                DatePicker("Nudge time", selection: nudgeTime, displayedComponents: .hourAndMinute)
+                    .disabled(!preferences.nudge.enabled)
+            } header: {
+                Text("Nudges")
+            } footer: {
+                Text("One evening notification when your focus falls behind the week's pace, synced to your iPhone through iCloud.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
+        .frame(width: settingsTabWidth)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The nudge time (minutes after midnight) as a time of day today, for the picker.
+    private var nudgeTime: Binding<Date> {
+        Binding(
+            get: { preferences.nudge.time(on: Date(), calendar: .current) ?? Date() },
+            set: { preferences.nudge.minuteOfDay = NudgeSettings.minuteOfDay(of: $0, calendar: .current) })
     }
 }
 
-/// How Build Menu / Rebuild works: model, effort, prompt and sizing, which apply to the next build. Also the reading
-/// nudge switch and time, which apply at the next nudge check on the Mac and the iPhone.
+/// How Build Menu / Rebuild works: common model and sizing controls in the tab, with the prompt editor and advanced
+/// limits behind sheets.
 private struct MenuSettingsView: View {
     @Bindable var preferences: Preferences
+    @State private var showPromptSheet = false
+    @State private var showAdvancedSheet = false
     private static let models = [("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5")]
 
     var body: some View {
@@ -63,157 +85,316 @@ private struct MenuSettingsView: View {
                 Picker("Effort", selection: $preferences.menu.effort) {
                     ForEach(MenuSettings.efforts, id: \.self) { Text($0.capitalized).tag($0) }
                 }
-            } header: {
-                Text("Model")
-            } footer: {
-                Text("Thinking shares the 16k-token reply budget: high or max effort can run out before the answer.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section {
-                NumberRow("Longest bundle", value: $preferences.menu.maxBundleMinutes,
-                          in: max(15, z.minBundleMinutes)...1200, unit: "min")
-                NumberRow("Shortest bundle", value: $preferences.menu.minBundleMinutes,
-                          in: 15...z.maxBundleMinutes, unit: "min")
-                NumberRow("Fewest items per bundle", value: $preferences.menu.minItems, in: 1...50, unit: "items")
-                NumberRow("Most bundles to choose from", value: $preferences.menu.maxBundles, in: 1...10, unit: "bundles")
-            } header: {
-                Text("Bundle size")
-            } footer: {
-                Text("Bundles over the maximum lose their deepest items; bundles under either minimum are dropped.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section("Library") {
-                NumberRow("Reading speed", value: $preferences.menu.wordsPerMinute, in: 50...1000, unit: "words/min")
-                NumberRow("Items sent to the model", value: $preferences.menu.maxCandidates, in: 10...2000, unit: "newest")
-                NumberRow("Recent topics to avoid", value: $preferences.menu.recentPicks, in: 0...52, unit: "picks")
-            }
-
-            Section {
-                TextEditor(text: $preferences.menu.promptTemplate)
-                    .font(.body.monospaced())
-                    .frame(height: 180)
-                HStack {
-                    Spacer()
-                    Button("Restore Default Prompt") { preferences.menu.promptTemplate = MenuPrompt.defaultTemplate }
-                        .disabled(z.promptTemplate == MenuPrompt.defaultTemplate)
+                LabeledContent("Bundle length") {
+                    HStack(spacing: 6) {
+                        TextField("Shortest bundle",
+                                  value: Binding(
+                                      get: { z.minBundleMinutes },
+                                      set: { preferences.menu.minBundleMinutes = min(max($0, 15), preferences.menu.maxBundleMinutes) }),
+                                  format: .number.grouping(.never))
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 52)
+                        Text("to").foregroundStyle(.secondary)
+                        TextField("Longest bundle",
+                                  value: Binding(
+                                      get: { z.maxBundleMinutes },
+                                      set: { preferences.menu.maxBundleMinutes = min(max($0, max(15, preferences.menu.minBundleMinutes)), 1200) }),
+                                  format: .number.grouping(.never))
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 52)
+                        Text("min").foregroundStyle(.secondary).frame(width: 72, alignment: .leading)
+                    }
                 }
-            } header: {
-                Text("Prompt")
+                NumberRow("Bundles to choose from", value: $preferences.menu.maxBundles, in: 1...10, unit: "bundles")
+                NumberRow("Reading speed", value: $preferences.menu.wordsPerMinute, in: 50...1000, unit: "words/min")
             } footer: {
-                Text("{max_minutes}, {min_minutes}, {min_items} and {max_bundles} are filled in from the sizes above. "
-                     + "The item list and recently picked topics are sent after it. Replies are always JSON.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section {
-                Toggle("Nudge me when I fall behind", isOn: $preferences.nudge.enabled)
-                DatePicker("Nudge time", selection: nudgeTime, displayedComponents: .hourAndMinute)
-                    .disabled(!preferences.nudge.enabled)
-            } header: {
-                Text("Nudges")
-            } footer: {
-                Text("One evening notification when the current focus falls behind the week's pace. "
-                     + "Your iPhone follows these settings through iCloud.")
+                Text("Bundles longer than this lose their deepest items.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
             HStack {
+                Button("Edit Prompt…") { showPromptSheet = true }
                 Spacer()
-                Button("Restore All Defaults") {
-                    preferences.menu = MenuSettings()
-                    preferences.nudge = NudgeSettings()
-                }
-                .disabled(z == MenuSettings() && preferences.nudge == NudgeSettings())
+                Button("Advanced…") { showAdvancedSheet = true }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 640)
-    }
-
-    /// The nudge time (minutes after midnight) as a time of day today, for the picker.
-    private var nudgeTime: Binding<Date> {
-        Binding(
-            get: { preferences.nudge.time(on: Date(), calendar: .current) ?? Date() },
-            set: { preferences.nudge.minuteOfDay = NudgeSettings.minuteOfDay(of: $0, calendar: .current) })
+        .frame(width: settingsTabWidth)
+        .fixedSize(horizontal: false, vertical: true)
+        .sheet(isPresented: $showPromptSheet) { MenuPromptSheet(preferences: preferences) }
+        .sheet(isPresented: $showAdvancedSheet) { MenuAdvancedSheet(preferences: preferences) }
     }
 }
 
-/// The AI tab: the Anthropic, OpenRouter and Gemini keys, all synced iCloud Keychain items (docs/tagging.md, Keys).
-/// One tab since ticket 18; each key behaves exactly as it did in its own tab.
-private struct AISettingsView: View {
-    let tagging: TaggingController
-    let openRouter: OpenRouterAccount
-    let gemini: GeminiAccount
+private struct MenuPromptSheet: View {
+    @Bindable var preferences: Preferences
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        Form {
-            AnthropicKeySection(tagging: tagging)
-            OpenRouterKeySection(account: openRouter)
-            GeminiKeySection(account: gemini)
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    TextEditor(text: $preferences.menu.promptTemplate)
+                        .font(.body.monospaced())
+                        .frame(height: 220)
+                } header: {
+                    Text("Prompt")
+                } footer: {
+                    Text("{max_minutes}, {min_minutes}, {min_items} and {max_bundles} are filled in from the sizes above. "
+                         + "The item list and recently picked topics are sent after it. Replies are always JSON.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+            HStack {
+                Button("Restore Default Prompt") { preferences.menu.promptTemplate = MenuPrompt.defaultTemplate }
+                    .disabled(preferences.menu.promptTemplate == MenuPrompt.defaultTemplate)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding()
         }
-        .formStyle(.grouped)
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: settingsTabWidth)
         .ayuTheme()
     }
 }
 
-/// One Anthropic key: when one is stored it is shown masked with Replace and Remove; otherwise a field to add it.
-private struct AnthropicKeySection: View {
+private struct MenuAdvancedSheet: View {
+    @Bindable var preferences: Preferences
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    NumberRow("Fewest items per bundle", value: $preferences.menu.minItems, in: 1...50, unit: "items")
+                    NumberRow("Items sent to the model", value: $preferences.menu.maxCandidates, in: 10...2000, unit: "newest")
+                    NumberRow("Recent topics to avoid", value: $preferences.menu.recentPicks, in: 0...52, unit: "picks")
+                } header: {
+                    Text("Advanced")
+                } footer: {
+                    Text("Thinking shares the 16k-token reply budget: high or max effort can run out before the answer.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+            HStack {
+                Button("Restore All Defaults") {
+                    preferences.menu = MenuSettings()
+                    preferences.nudge = NudgeSettings()
+                }
+                .disabled(preferences.menu == MenuSettings() && preferences.nudge == NudgeSettings())
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+        .frame(width: settingsTabWidth)
+        .ayuTheme()
+    }
+}
+
+private enum AccountProvider: String, Identifiable {
+    case anthropic
+    case openRouter
+    case gemini
+
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .anthropic: "Anthropic"
+        case .openRouter: "OpenRouter"
+        case .gemini: "Google AI Studio"
+        }
+    }
+
+    var caption: String {
+        switch self {
+        case .anthropic: "Tagging, weekly menu"
+        case .openRouter: "Listen, Kindle covers"
+        case .gemini: "Listen with Gemini voices"
+        }
+    }
+
+    var prompt: String {
+        switch self {
+        case .anthropic: "sk-ant-…"
+        case .openRouter: "sk-or-…"
+        case .gemini: "AIza…"
+        }
+    }
+
+    var removeMessage: String {
+        switch self {
+        case .anthropic: "New captures stay untagged until you add a key again."
+        case .openRouter: "Listen (OpenRouter models) and Kindle cover art stop until you add a key again."
+        case .gemini: "Listen with Gemini voices stops until you add a key again."
+        }
+    }
+}
+
+/// The Accounts tab: the Anthropic, OpenRouter and Google AI Studio keys, all synced iCloud Keychain items (docs/tagging.md, Keys).
+private struct AccountsSettingsView: View {
     let tagging: TaggingController
+    let openRouter: OpenRouterAccount
+    let gemini: GeminiAccount
+    @State private var editingProvider: AccountProvider?
+
+    var body: some View {
+        Form {
+            Section {
+                accountRow(.anthropic, hasKey: tagging.hasKey, hint: tagging.keyHint)
+                accountRow(.openRouter, hasKey: openRouter.hasKey, hint: openRouter.keyHint)
+                accountRow(.gemini, hasKey: gemini.hasKey, hint: gemini.keyHint)
+            } footer: {
+                Text("Keys sync through iCloud Keychain.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: settingsTabWidth)
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear {
+            tagging.refreshKey()
+            openRouter.reload()
+            gemini.reload()
+        }
+        .sheet(item: $editingProvider) { provider in
+            AccountKeySheet(
+                provider: provider,
+                hasKey: hasKey(for: provider),
+                saveKey: { try save(key: $0, for: provider) },
+                removeKey: { try remove(for: provider) }
+            )
+        }
+    }
+
+    private func accountRow(_ provider: AccountProvider, hasKey: Bool, hint: String?) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(provider.name)
+                Text(provider.caption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if hasKey {
+                Text(hint ?? "Added")
+                    .font(.body.monospaced())
+                    .foregroundStyle(.secondary)
+                Button("Edit…") { editingProvider = provider }
+            } else {
+                Button("Add Key…") { editingProvider = provider }
+            }
+        }
+    }
+
+    private func hasKey(for provider: AccountProvider) -> Bool {
+        switch provider {
+        case .anthropic: tagging.hasKey
+        case .openRouter: openRouter.hasKey
+        case .gemini: gemini.hasKey
+        }
+    }
+
+    private func save(key: String, for provider: AccountProvider) throws {
+        switch provider {
+        case .anthropic: try tagging.saveKey(key)
+        case .openRouter: try openRouter.save(key)
+        case .gemini: try gemini.save(key)
+        }
+    }
+
+    private func remove(for provider: AccountProvider) throws {
+        switch provider {
+        case .anthropic: try tagging.removeKey()
+        case .openRouter: try openRouter.remove()
+        case .gemini: try gemini.remove()
+        }
+    }
+}
+
+private struct AccountKeySheet: View {
+    let provider: AccountProvider
+    let hasKey: Bool
+    let saveKey: (String) throws -> Void
+    let removeKey: () throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
-    @State private var replacing = false
     @State private var confirmRemove = false
     @State private var error: String?
 
-    private var editing: Bool { !tagging.hasKey || replacing }
+    private var draftIsEmpty: Bool { draft.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
-        Section {
-            if editing {
-                SecureField("API key", text: $draft, prompt: Text("sk-ant-…"))
-                    .onSubmit(save)
-                HStack {
-                    Spacer()
-                    if replacing { Button("Cancel") { replacing = false; draft = "" } }
-                    Button(replacing ? "Replace Key" : "Save Key", action: save)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            } else {
-                LabeledContent("API key") {
-                    Text(tagging.keyHint ?? "Stored").font(.body.monospaced()).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Spacer()
-                    Button("Remove…", role: .destructive) { confirmRemove = true }
-                    Button("Replace…") { replacing = true }
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    SecureField("API key", text: $draft, prompt: Text(provider.prompt))
+                        .onSubmit { if !draftIsEmpty { save() } }
+                    if let error { Text(error).foregroundStyle(Ayu.red) }
+                } header: {
+                    Text(provider.name)
+                } footer: {
+                    Text(provider.caption)
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if let error { Text(error).foregroundStyle(Ayu.red) }
-        } header: {
-            Text("Anthropic")
-        } footer: {
-            Text("Used for tagging, magazine splitting and the weekly menu. Stored in iCloud Keychain, so your iPhone and iPad have it too.")
-                .font(.caption).foregroundStyle(.secondary)
+            .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+            HStack {
+                if hasKey {
+                    Button("Remove Key…", role: .destructive) { confirmRemove = true }
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(draftIsEmpty)
+            }
+            .padding()
         }
-        .onAppear { tagging.refreshKey() }
-        .confirmationDialog("Remove the stored API key?", isPresented: $confirmRemove) {
+        .frame(width: 420)
+        .ayuTheme()
+        .confirmationDialog("Remove the \(provider.name) API key?", isPresented: $confirmRemove) {
             Button("Remove Key", role: .destructive) {
-                do { try tagging.removeKey(); error = nil } catch { self.error = "Keychain error: \(error.localizedDescription)" }
+                do {
+                    try removeKey()
+                    error = nil
+                    dismiss()
+                } catch {
+                    self.error = "Keychain error: \(error.localizedDescription)"
+                }
             }
         } message: {
-            Text("New captures stay untagged until you add a key again.")
+            Text(provider.removeMessage)
         }
     }
 
     private func save() {
-        guard !draft.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        guard !draftIsEmpty else { return }
         do {
-            try tagging.saveKey(draft)   // updates the one Keychain item in place
-            draft = ""; replacing = false; error = nil
+            try saveKey(draft)
+            error = nil
+            dismiss()
         } catch {
             self.error = "Keychain error: \(error.localizedDescription)"
         }
@@ -259,7 +440,7 @@ private struct KindleSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
+        .frame(width: settingsTabWidth)
         .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -331,40 +512,6 @@ private struct SecretRow: View {
     }
 }
 
-/// The one OpenRouter key: Kindle cover art and Listen.
-private struct OpenRouterKeySection: View {
-    let account: OpenRouterAccount
-
-    var body: some View {
-        Section {
-            SecretRow(label: "API key", prompt: "sk-or-…", stored: account.hasKey, save: account.save, remove: account.remove)
-        } header: {
-            Text("OpenRouter")
-        } footer: {
-            Text("Used for Listen (OpenRouter models) and Kindle cover art. Stored in iCloud Keychain, so your iPhone and iPad have it too.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .onAppear { account.reload() }
-    }
-}
-
-/// The Google AI Studio key: Gemini TTS models for Listen.
-private struct GeminiKeySection: View {
-    let account: GeminiAccount
-
-    var body: some View {
-        Section {
-            SecretRow(label: "API key", prompt: "AIza…", stored: account.hasKey, save: account.save, remove: account.remove)
-        } header: {
-            Text("Google AI Studio (Gemini)")
-        } footer: {
-            Text("Used for Listen with Gemini TTS models. Stored in iCloud Keychain, so your iPhone and iPad have it too.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .onAppear { account.reload() }
-    }
-}
-
 /// Listen: speech model and voice, and the pronunciation map.
 private struct ListenSettingsView: View {
     @Bindable var preferences: Preferences
@@ -412,7 +559,7 @@ private struct ListenSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 620)
+        .frame(width: settingsTabWidth, height: 620)
     }
 }
 

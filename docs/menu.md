@@ -47,13 +47,13 @@ candidate cap, and how many recent picks to deprioritise. The template's `{max_m
 next Build Menu / Rebuild (`MenuController` makes a fresh `MenuService` per use). Stored JSON missing a field
 decodes that field to its default.
 
-The **Nudges** section (ticket 11) holds the reading nudge (see Nudges below): an on/off switch (default on) and a
+The **Nudges** section lives in **Settings > General** (ticket 11): an on/off switch (default on) and a
 nudge time (default 19:00; the picker is greyed out while nudges are off). Both are `NudgeSettings`, stored as JSON in
 UserDefaults (`nudge.settings`) and mirrored by `Preferences` (`NudgeSettings.write(to:)`) to the iCloud key-value
 store keys `nudge.enabled` and `nudge.time` on every change and at launch, so this Mac's values win; the iPhone only
 reads them. A change restarts the Mac's nudge timer straight away, and switching nudges on asks for notification
-permission if it was never asked. Each device applies them at its next nudge check. Restore All Defaults resets
-these too.
+permission if it was never asked. Each device applies them at its next nudge check. Restore All Defaults (in Weekly
+Menu > Advanced…) resets these too.
 
 # Nudges (ticket 09, spec 08)
 
