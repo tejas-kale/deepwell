@@ -251,17 +251,33 @@ private struct FocusSheetButton: View {
     let action: () -> Void
 
     var body: some View {
-        Group {
-            if let symbol = button.symbolName {
-                Button(action: action) { Image(systemName: symbol) }
-                    .accessibilityLabel(button.title)
-            } else {
-                Button(button.title, action: action)
-            }
+        // keyboardShortcut on the Group is the Scene method on Mac, so the chrome
+        // is applied to the button through a ViewModifier.
+        labeled
+            .modifier(FocusSheetButtonChrome(shortcut: shortcut, prominent: prominent, enabled: button.isEnabled))
+    }
+
+    @ViewBuilder private var labeled: some View {
+        if let symbol = button.symbolName {
+            Button(action: action) { Image(systemName: symbol) }
+                .accessibilityLabel(button.title)
+        } else {
+            Button(button.title, action: action)
         }
-        .keyboardShortcut(shortcut)
-        .buttonStyle(prominent ? .borderedProminent : .automatic)
-        .disabled(!button.isEnabled)
+    }
+}
+
+/// Shortcut, style, and enabled state shared by the symbol and title forms of a sheet button.
+private struct FocusSheetButtonChrome: ViewModifier {
+    let shortcut: KeyboardShortcut
+    let prominent: Bool
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .keyboardShortcut(shortcut)
+            .buttonStyle(prominent ? .borderedProminent : .automatic)
+            .disabled(!enabled)
     }
 }
 
