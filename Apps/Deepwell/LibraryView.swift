@@ -78,15 +78,14 @@ struct LibraryView: View {
         }
         .ayuTheme()
         .task(id: model.index != nil) {
-            if menu == nil, let i = model.index { menu = MenuController(index: i, library: model.folder) }
-            // Reading nudge (docs/menu.md, Nudges): the launch check runs once the queue and the items are known.
-            if nudge == nil, let menu {
-                nudge = NudgeController {
-                    menu.refresh()
-                    return menu.currentFocus
-                }
-            }
+            if menu == nil, let i = model.index { menu = MenuController(index: i, location: model.location) }
             if let id = UserNotificationNudgeScheduler.pendingItemID { openNudgeItem(id) }
+        }
+        .task(id: menu?.state.queue != nil) {
+            // Wait for the first queue so the launch nudge can evaluate its actual pace.
+            if nudge == nil, let menu, menu.state.queue != nil {
+                nudge = NudgeController { menu.currentFocus }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenNudgeItem)) { n in
             if let id = n.object as? String { openNudgeItem(id) }
@@ -127,7 +126,7 @@ struct LibraryView: View {
 
     private func sendToKindle(force: Bool = false) {
         guard let q = menu?.state.queue else {
-            kindle.notify("Pick a focus bundle first (Library > Weekly Menu).")
+            kindle.notify("Choose a Current Focus first.")
             return
         }
         if !force, let sent = kindle.lastSent(q) { resendDate = sent; return }

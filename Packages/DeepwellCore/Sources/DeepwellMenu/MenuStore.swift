@@ -1,14 +1,11 @@
 import Foundation
 import DeepwellLibrary
 
-/// Everything persisted for the menu feature, as one JSON file at `<library>/.deepwell/menu.json` (ticket 13), so the
-/// iOS app can read it. The Mac is its only writer. Reads and writes are file-coordinated.
-/// Unlike the SQLite index this is NOT rebuildable from the Markdown files: losing it loses the current menu,
-/// the pick and the pick history, but nothing in the library; a new menu can be built at any time.
+/// The Weekly Menu and the pick history saved before Current Focus revisions were introduced.
 public struct MenuState: Codable, Equatable, Sendable {
     public var menu: WeeklyMenu?
     public var queue: WeekQueue?
-    /// One record per week picked, newest last (ticket 10 reads this for "recently picked topics").
+    /// Generated picks are grouped by week. Each manual list has its own record.
     public var history: [PickRecord] = []
     public init(menu: WeeklyMenu? = nil, queue: WeekQueue? = nil, history: [PickRecord] = []) {
         self.menu = menu; self.queue = queue; self.history = history
@@ -18,8 +15,13 @@ public struct MenuState: Codable, Equatable, Sendable {
 public final class MenuStore: @unchecked Sendable {
     public let url: URL
     private let lock = NSLock()
+    let revisions: FocusRevisions
 
-    public init(url: URL) { self.url = url }
+    /// A device cache lets Current Focus be read and saved without accessing iCloud.
+    public init(url: URL, cache: URL? = nil, device: UUID = UUID()) {
+        self.url = url
+        self.revisions = FocusRevisions(shared: url.deletingLastPathComponent(), local: cache, device: device)
+    }
 
     /// The shared-state folder inside the library. Hidden, so the indexer and the migration's item scan skip it.
     public static let sharedFolderName = ".deepwell"
@@ -30,10 +32,11 @@ public final class MenuStore: @unchecked Sendable {
     }
 
     /// The store for `library`, creating `.deepwell/` if needed.
-    public convenience init(libraryFolder library: URL, fileManager fm: FileManager = .default) throws {
+    public convenience init(libraryFolder library: URL, cache: URL? = nil, device: UUID = UUID(),
+                            fileManager fm: FileManager = .default) throws {
         let url = Self.url(inLibrary: library)
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        self.init(url: url)
+        self.init(url: url, cache: cache, device: device)
     }
 
     /// Where menu.json lived before ticket 13: `~/Library/Application Support/Deepwell/menu.json`.
@@ -58,20 +61,61 @@ public final class MenuStore: @unchecked Sendable {
         return .moved
     }
 
-    /// A missing or unreadable file yields an empty state (losing it loses no library data).
-    public func load() -> MenuState {
-        lock.lock(); defer { lock.unlock() }
-        guard let data = try? CoordinatedFile.read(url) else { return MenuState() }
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return (try? d.decode(MenuState.self, from: data)) ?? MenuState()
+    public func load(synchronize: Bool = true) -> MenuState {
+        lock.withLock {
+            let cache = revisions.local?.appendingPathComponent("menu.json")
+            if synchronize || cache == nil, let data = try? CoordinatedFile.read(url), let state = try? decode(data) {
+                if let cache {
+                    try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? CoordinatedFile.updateData(cache) { _ in data }
+                }
+                return state
+            }
+            if let cache, let data = try? CoordinatedFile.read(cache), let state = try? decode(data) { return state }
+            return MenuState()
+        }
     }
 
     public func save(_ state: MenuState) throws {
-        lock.lock(); defer { lock.unlock() }
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .iso8601
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try CoordinatedFile.write(try e.encode(state), to: url)
+        try lock.withLock { try CoordinatedFile.write(encode(state), to: url) }
+    }
+
+    /// Keep a legacy pick or any unrelated fields that were written while the builder was running.
+    func saveMenu(_ menu: WeeklyMenu) throws {
+        try lock.withLock {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try CoordinatedFile.updateData(url) { data in
+                var state = try data.map(decode) ?? MenuState()
+                state.menu = menu
+                return try encode(state)
+            }
+        }
+    }
+
+    func focus(synchronize: Bool) -> (state: MenuState, snapshot: FocusSnapshot, revisions: [UUID: FocusRevision]) {
+        var state = load(synchronize: synchronize)
+        let all = revisions.read(synchronize: synchronize)
+        let heads = revisions.heads(all)
+        if let active = heads.first {
+            state.queue = active.queue
+            state.history = FocusRevisions.history(from: active, revisions: all, legacy: state.history)
+        }
+        let choices = heads.count > 1 ? heads.map {
+            FocusVersion(id: $0.id, queue: $0.queue, savedOnThisDevice: $0.device == revisions.device)
+        } : []
+        return (state, FocusSnapshot(queue: state.queue, revision: heads.first?.id, choices: choices), all)
+    }
+
+    private func decode(_ data: Data) throws -> MenuState {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(MenuState.self, from: data)
+    }
+
+    private func encode(_ state: MenuState) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(state)
     }
 }

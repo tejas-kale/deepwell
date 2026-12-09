@@ -16,11 +16,24 @@ Code: `Packages/DeepwellCore/Sources/DeepwellMenu`. App glue: `Apps/Deepwell/Men
   with the problems fed back to the model, then throw. Less than one bundle of material (3 items, 2.5 h): no API
   call. Output budget 8000 tokens so a long reply is not cut mid-JSON. Minutes come from our
   data, never the model.
-- **Persistence:** `<library>/.deepwell/menu.json` (menu, picked queue, pick history), in iCloud so the iOS app can read it;
-  the Mac is the only writer. Moved from `~/Library/Application Support/Deepwell/menu.json` on first run (ticket 13, docs/storage.md).
-  Not rebuildable from Markdown like the index, but disposable: losing it loses only the menu/pick; rebuild any time.
-- **Queue:** frozen ordered ids at pick time; progress is derived from item status/progress in the index each time
-  (`QueueProgress`, time-weighted). Rebuilding the menu keeps the existing queue. Re-picking in a week replaces it.
+- **Persistence:** The Mac stores the generated menu in `<library>/.deepwell/menu.json`; existing picks and history
+  in that file still load. The first run imports the old Application Support file (ticket 13, docs/storage.md).
+- **Queue:** Progress is derived from the index (`QueueProgress`, time-weighted). Rebuilding the menu keeps the
+  active queue. Picking a generated bundle can replace a manual list and vice versa.
+
+## Manual Current Focus (issue 47)
+
+Choose **New Manual Focus** on Mac, iPhone or iPad. Enter a title, add eligible captures from the searchable picker
+and put them in reading order. The editor uses the inclusive **Shortest bundle** and **Longest bundle** bounds and
+the reading speed from Mac Settings. The three values sync through iCloud's key-value store. Completed captures
+remain visible at zero remaining minutes when you edit a manual list.
+
+Saving a new list starts a new reminder pace. Editing keeps the original start and updates the existing topic in
+recent history. Both origins use the same queue, reader, downloads and reminders.
+
+The shared app code is in `Apps/Nudge/CurrentFocus/`. Each save is an immutable revision in the shared iCloud
+library. An offline save takes effect from the device cache immediately and uploads on reconnect. Concurrent
+revisions remain available under **Resolve Focus Changes** until a chosen version reaches every device.
 
 ## Verified vs not
 Verified: `swift test` (stubbed model: sizing, eligibility, validation repair/drop, retry, persistence across a new
@@ -75,7 +88,7 @@ the permission request and the click or tap). Mac glue: `Apps/Deepwell/NudgeCont
 - **Article:** among queue rows whose item is in the library, the first `reading` one, else the first `unread` one.
   Minutes left = entry minutes × (1 − progress), rounded up, at least 1 (snapped to a millionth of a minute first, so
   floating-point noise such as 10 × (1 − 0.7) = 3.0000000000000004 gives 3, not 4). The payload is the item id.
-- **iPhone (ticket 10):** on launch (the first read of `menu.json`), every foreground and every index refresh (files
+- **iPhone (ticket 10):** on launch (when Current Focus loads), every foreground and every index refresh (files
   synced, or the reader changed an item) before tonight's nudge time: if eligible and behind, it schedules the
   notification for the nudge time (iOS delivers it without waking the app) and writes today's claim,
   `nudge.phoneClaimedOn`. Otherwise it cancels any pending nudge and clears the claim. A schedule the system did not

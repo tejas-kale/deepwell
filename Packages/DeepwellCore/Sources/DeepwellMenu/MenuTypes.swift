@@ -64,13 +64,17 @@ public enum MenuSizing {
     /// Minutes still needed for an item: `duration_minutes`, else `word_count / wpm` rounded up; nil if neither is
     /// known (such items are not eligible because they cannot be sized). Partly-read items count what is left.
     public static func remainingMinutes(_ item: Item, wordsPerMinute: Int = MenuSettings().wordsPerMinute) -> Int? {
-        let wpm = max(1, wordsPerMinute)
-        let full: Int
-        if let d = item.durationMinutes, d > 0 { full = d }
-        else if let w = item.wordCount, w > 0 { full = (w + wpm - 1) / wpm }
-        else { return nil }
-        let left = Double(full) * (1 - min(max(item.progress, 0), 1))
-        return max(1, Int(left.rounded(.up)))
+        guard let full = fullMinutes(item, wordsPerMinute: wordsPerMinute) else { return nil }
+        let progress = item.progress.isFinite ? min(max(item.progress, 0), 1) : 0
+        let left = (Double(full) * (1 - progress)).rounded(.up)
+        return left >= Double(full) ? full : max(1, Int(left))
+    }
+
+    static func fullMinutes(_ item: Item, wordsPerMinute: Int) -> Int? {
+        if let duration = item.durationMinutes, duration > 0 { return duration }
+        guard let words = item.wordCount, words > 0 else { return nil }
+        let speed = max(1, wordsPerMinute)
+        return (words - 1) / speed + 1
     }
 }
 
@@ -123,11 +127,13 @@ public struct WeekQueue: Codable, Equatable, Sendable {
     public var pickedAt: Date
     public var topic: String
     public var entries: [MenuEntry]
+    public var manualID: UUID? = nil
 }
 
 public struct PickRecord: Codable, Equatable, Sendable {
     public var weekStart: Date
     public var topic: String
+    public var manualID: UUID? = nil
 }
 
 public enum MenuError: Error, Equatable {
@@ -135,4 +141,5 @@ public enum MenuError: Error, Equatable {
     case notEnoughItems(eligible: Int, minutes: Int)
     case invalidModelOutput(String)
     case noSuchBundle
+    case builderUnavailable
 }

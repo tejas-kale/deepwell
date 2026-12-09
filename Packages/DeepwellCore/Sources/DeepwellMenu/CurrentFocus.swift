@@ -1,8 +1,7 @@
 import Foundation
 import DeepwellModel
 
-/// The week's picked queue as a reader sees it: the iOS app's read-only view of `<library>/.deepwell/menu.json`.
-/// Loading never writes the file and never creates `.deepwell/` (the Mac is the only writer, docs/menu.md).
+/// The active queue and its current progress on this device.
 public struct CurrentFocus: Equatable, Sendable {
     /// nil: nothing picked yet (no file, an unreadable one, or a menu without a pick). The phone says
     /// "Build a menu on your Mac".
@@ -21,7 +20,7 @@ public struct CurrentFocus: Equatable, Sendable {
     /// Reads `<library>/.deepwell/menu.json` (coordinated, so iCloud downloads an evicted copy first; blocking, call
     /// it off the main thread) and maps it onto `items`.
     public static func load(library: URL, items: [Item]) -> CurrentFocus {
-        let state = MenuStore(url: MenuStore.url(inLibrary: library)).load()
+        let state = MenuStore(url: MenuStore.url(inLibrary: library)).focus(synchronize: true).state
         return CurrentFocus(queue: state.queue, items: items)
     }
 
