@@ -151,8 +151,7 @@ struct FocusQueueList: View {
     }
 
     private var showsFocusStatus: Bool {
-        guard let snapshot = library.focusSession?.snapshot else { return false }
-        return snapshot.hasUnavailableVersions || snapshot.offersResolveFocusChanges
+        library.focusSession?.snapshot?.needsFocusAttention == true
     }
 
     @ViewBuilder private var focusBanner: some View {
@@ -162,13 +161,11 @@ struct FocusQueueList: View {
     }
 
     private func beginNewFocus() {
-        guard let snapshot = library.focusSession?.snapshot, snapshot.offersNewFocus else { return }
-        draft = snapshot.manualDraft(editing: false)
+        draft = library.focusSession?.snapshot?.newFocusDraft()
     }
 
     private func beginEdit() {
-        guard let snapshot = library.focusSession?.snapshot, snapshot.offersEditFocus else { return }
-        draft = snapshot.manualDraft(editing: true)
+        draft = library.focusSession?.snapshot?.editFocusDraft()
     }
 
     static func minutes(_ m: Int) -> String {

@@ -19,8 +19,7 @@ struct CurrentFocusView: View {
     var body: some View {
         VStack(spacing: 0) {
             columnHeader
-            if let snapshot = controller.focusSession.snapshot,
-               snapshot.hasUnavailableVersions || snapshot.offersResolveFocusChanges {
+            if controller.focusSession.snapshot?.needsFocusAttention == true {
                 ManualFocusBanner(session: controller.focusSession, reviewing: $reviewing)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 4)
@@ -53,7 +52,7 @@ struct CurrentFocusView: View {
             Spacer()
             if controller.focusSession.snapshot?.offersNewFocus == true {
                 NewFocusButton(enabled: !controller.focusSession.isSaving) {
-                    draft = controller.focusSession.snapshot?.manualDraft(editing: false)
+                    draft = controller.focusSession.snapshot?.newFocusDraft()
                 }
                 .buttonStyle(.borderless)
             }
@@ -63,8 +62,7 @@ struct CurrentFocusView: View {
     }
 
     private func editFocus() {
-        guard let snapshot = controller.focusSession.snapshot, snapshot.offersEditFocus else { return }
-        draft = snapshot.manualDraft(editing: true)
+        draft = controller.focusSession.snapshot?.editFocusDraft()
     }
 }
 

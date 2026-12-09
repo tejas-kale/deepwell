@@ -70,14 +70,14 @@ public struct ManualFocusSheetActions: Equatable, Sendable {
     public init(device: ManualFocusDevice, purpose: ManualFocusSheetPurpose, canConfirm: Bool) {
         let creating = purpose == .create
         let iconButtons = creating && device == .iPhone
-        title = creating ? Self.newFocusTitle : "Edit Focus"
+        title = creating ? Self.newFocusTitle : "Edit Current Focus"
         leading = Button(accessibilityLabel: "Cancel", symbolName: iconButtons ? "xmark" : nil, isEnabled: true)
         trailing = Button(
             accessibilityLabel: creating ? "Create Focus" : "Save",
             symbolName: iconButtons ? "checkmark" : nil,
             isEnabled: canConfirm
         )
-        usesBottomActionRow = device == .mac
+        usesBottomActionRow = creating && device == .mac
     }
 }
 
@@ -179,14 +179,15 @@ public struct ManualFocusPreview: Sendable {
             return overflow ? Int.max : minutes
         }
         if rows.isEmpty { reject("Add a capture.") }
-        if total < sizing.minimum { reject("Add time to reach \(sizing.minimum) min.", limitsBudget: true) }
-        if total > sizing.maximum { reject("Remove time to stay within \(sizing.maximum) min.", limitsBudget: true) }
-        let budget: ManualFocusBudget = if total < sizing.minimum {
-            .short(minutes: sizing.minimum - total)
+        let budget: ManualFocusBudget
+        if total < sizing.minimum {
+            budget = .short(minutes: sizing.minimum - total)
+            reject("Add time to reach \(sizing.minimum) min.", limitsBudget: true)
         } else if total > sizing.maximum {
-            .over(minutes: total - sizing.maximum)
+            budget = .over(minutes: total - sizing.maximum)
+            reject("Remove time to stay within \(sizing.maximum) min.", limitsBudget: true)
         } else {
-            .withinRange
+            budget = .withinRange
         }
         return Self(rows: rows, candidates: candidates, remainingMinutes: total, problems: problems,
                     guidance: guidance, budget: budget, entries: entries)
@@ -212,6 +213,20 @@ public struct FocusSnapshot: Equatable, Sendable {
     public var offersEditFocus: Bool { choices.isEmpty && queue?.manualID != nil }
     /// Resolve Focus Changes stays available when independently saved revisions compete.
     public var offersResolveFocusChanges: Bool { !choices.isEmpty }
+    /// Unavailable versions or a conflict, shown with the focus rather than in the New Focus row.
+    public var needsFocusAttention: Bool { hasUnavailableVersions || offersResolveFocusChanges }
+
+    /// A blank draft when New Focus is available. Nil while revisions conflict.
+    public func newFocusDraft() -> ManualFocusDraft? {
+        guard offersNewFocus else { return nil }
+        return manualDraft(editing: false)
+    }
+
+    /// The current manual list when Edit Focus is available.
+    public func editFocusDraft() -> ManualFocusDraft? {
+        guard offersEditFocus else { return nil }
+        return manualDraft(editing: true)
+    }
 
     public func manualDraft(editing: Bool) -> ManualFocusDraft {
         let original = editing && queue?.manualID != nil ? queue : nil

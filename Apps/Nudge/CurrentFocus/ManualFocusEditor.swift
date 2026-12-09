@@ -20,8 +20,7 @@ struct ManualFocusBanner: View {
     @Binding var reviewing: Bool
 
     var body: some View {
-        if let snapshot = session.snapshot,
-           snapshot.hasUnavailableVersions || snapshot.offersResolveFocusChanges {
+        if session.snapshot?.needsFocusAttention == true, let snapshot = session.snapshot {
             VStack(alignment: .leading, spacing: 4) {
                 if snapshot.hasUnavailableVersions {
                     Text("Some Current Focus versions are unavailable.")
@@ -241,9 +240,7 @@ private struct ManualFocusEditor: View {
 }
 
 private func manualFocusDevice() -> ManualFocusDevice {
-    #if os(macOS)
-    .mac
-    #elseif os(iOS)
+    #if os(iOS)
     UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone
     #else
     .mac

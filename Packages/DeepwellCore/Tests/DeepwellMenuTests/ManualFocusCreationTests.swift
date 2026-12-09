@@ -93,12 +93,13 @@ final class ManualFocusCreationTests: XCTestCase {
         XCTAssertTrue(mac.usesBottomActionRow)
 
         let editing = ManualFocusSheetActions(device: .iPhone, purpose: .edit, canConfirm: false)
-        XCTAssertEqual(editing.title, "Edit Focus")
+        XCTAssertEqual(editing.title, "Edit Current Focus")
         XCTAssertNil(editing.leading.symbolName)
         XCTAssertNil(editing.trailing.symbolName)
         XCTAssertEqual(editing.trailing.accessibilityLabel, "Save")
         XCTAssertFalse(editing.trailing.isEnabled)
-        XCTAssertTrue(ManualFocusSheetActions(device: .mac, purpose: .edit, canConfirm: true).usesBottomActionRow)
+        XCTAssertFalse(editing.usesBottomActionRow)
+        XCTAssertFalse(ManualFocusSheetActions(device: .mac, purpose: .edit, canConfirm: true).usesBottomActionRow)
     }
 
     func testCreationStaysDisabledUntilTitleSelectionAndLimitsAreValid() {
@@ -130,14 +131,21 @@ final class ManualFocusCreationTests: XCTestCase {
         XCTAssertTrue(clear.offersNewFocus)
         XCTAssertTrue(clear.offersEditFocus)
         XCTAssertFalse(clear.offersResolveFocusChanges)
+        XCTAssertFalse(clear.needsFocusAttention)
+        XCTAssertEqual(clear.newFocusDraft()?.isEditing, false)
+        XCTAssertEqual(clear.editFocusDraft()?.isEditing, true)
 
         let picked = FocusSnapshot(queue: generated, revision: UUID(), choices: [], hasUnavailableVersions: false)
         XCTAssertTrue(picked.offersNewFocus)
         XCTAssertFalse(picked.offersEditFocus)
+        XCTAssertNil(picked.editFocusDraft())
+        XCTAssertNotNil(picked.newFocusDraft())
 
         let empty = FocusSnapshot(queue: nil, revision: nil, choices: [], hasUnavailableVersions: false)
         XCTAssertTrue(empty.offersNewFocus)
         XCTAssertFalse(empty.offersEditFocus)
+        XCTAssertNotNil(empty.newFocusDraft())
+        XCTAssertNil(empty.editFocusDraft())
 
         let local = FocusVersion(id: UUID(), queue: manual, savedOnThisDevice: true)
         let other = FocusVersion(id: UUID(), queue: generated, savedOnThisDevice: false)
@@ -145,6 +153,12 @@ final class ManualFocusCreationTests: XCTestCase {
         XCTAssertFalse(conflict.offersNewFocus)
         XCTAssertFalse(conflict.offersEditFocus)
         XCTAssertTrue(conflict.offersResolveFocusChanges)
+        XCTAssertTrue(conflict.needsFocusAttention)
+        XCTAssertNil(conflict.newFocusDraft())
+        XCTAssertNil(conflict.editFocusDraft())
+
+        let unavailable = FocusSnapshot(queue: manual, revision: UUID(), choices: [], hasUnavailableVersions: true)
+        XCTAssertTrue(unavailable.needsFocusAttention)
     }
 
     private func draft(_ title: String, _ itemIDs: [String]) -> ManualFocusDraft {
