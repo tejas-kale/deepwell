@@ -68,8 +68,7 @@ private struct ManualFocusEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var adding = false
     @State private var search = ""
-    @State private var saving = false
-    @State private var saveError: String?
+    @State private var saveState = ManualFocusSaveState()
 
     var body: some View {
         let limits = sizing()
@@ -77,7 +76,8 @@ private struct ManualFocusEditor: View {
         let actions = ManualFocusSheetActions(
             device: manualFocusDevice(),
             purpose: draft.isEditing ? .edit : .create,
-            canConfirm: preview.problems.isEmpty && !saving
+            problems: preview.problems,
+            saving: saveState.saving
         )
         NavigationStack {
             List {
@@ -118,7 +118,7 @@ private struct ManualFocusEditor: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("Add \(capture.title)")
+                            .accessibilityLabel(ManualFocusSearch.addLabel(for: capture))
                         }
                     }
                 }
@@ -129,22 +129,17 @@ private struct ManualFocusEditor: View {
             #endif
             .toolbar {
                 if !actions.usesBottomActionRow {
-                    ToolbarItem(placement: .cancellationAction) {
-                        actionButton(actions.leading) { dismiss() }
-                            .keyboardShortcut(.cancelAction)
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        actionButton(actions.trailing) { commit() }
-                            .keyboardShortcut(.defaultAction)
-                    }
+                    let buttons = actionButtons(actions)
+                    ToolbarItem(placement: .cancellationAction) { buttons.cancel }
+                    ToolbarItem(placement: .confirmationAction) { buttons.confirm }
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 budgetBar(preview, limits: limits, actions: actions)
             }
-            .disabled(saving)
+            .disabled(saveState.saving)
         }
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saveState.saving)
         #if os(macOS)
         .frame(minWidth: 520, minHeight: 470)
         #endif
@@ -188,17 +183,15 @@ private struct ManualFocusEditor: View {
             .font(.callout)
             .foregroundStyle(.secondary)
             .accessibilityElement(children: .combine)
-            if let saveError {
+            if let saveError = saveState.error {
                 Text(saveError).font(.callout).foregroundStyle(.red)
             }
             if actions.usesBottomActionRow {
+                let buttons = actionButtons(actions, prominentConfirm: true)
                 HStack {
                     Spacer()
-                    actionButton(actions.leading) { dismiss() }
-                        .keyboardShortcut(.cancelAction)
-                    actionButton(actions.trailing) { commit() }
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.borderedProminent)
+                    buttons.cancel
+                    buttons.confirm
                 }
             }
         }
@@ -207,35 +200,68 @@ private struct ManualFocusEditor: View {
         .background(.thinMaterial)
     }
 
-    private func actionButton(_ button: ManualFocusSheetActions.Button, action: @escaping () -> Void) -> some View {
-        Group {
-            if let symbol = button.symbolName {
-                Button(action: action) { Image(systemName: symbol) }
-                    .accessibilityLabel(button.accessibilityLabel)
-            } else {
-                Button(button.accessibilityLabel, action: action)
-            }
-        }
-        .disabled(!button.isEnabled || saving)
+    private func actionButtons(_ actions: ManualFocusSheetActions, prominentConfirm: Bool = false) -> FocusSheetActionPair {
+        FocusSheetActionPair(actions: actions, prominentConfirm: prominentConfirm, onCancel: cancel, onConfirm: commit)
+    }
+
+    private func cancel() {
+        saveState.cancel()
+        if saveState.dismissed { dismiss() }
     }
 
     private func commit() {
-        saving = true
-        saveError = nil
+        saveState.beginSave()
         Task {
-            defer { saving = false }
             do {
                 try await save(draft)
-                dismiss()
+                saveState.endSave(error: nil)
             } catch {
-                saveError = error.localizedDescription
+                saveState.endSave(error: error.localizedDescription)
             }
+            if saveState.dismissed { dismiss() }
         }
     }
 
     private func move(_ id: String, by offset: Int) {
         guard let index = draft.itemIDs.firstIndex(of: id), draft.itemIDs.indices.contains(index + offset) else { return }
         draft.itemIDs.swapAt(index, index + offset)
+    }
+}
+
+/// The same Cancel and confirm controls, placed in the toolbar or the Mac bottom row.
+private struct FocusSheetActionPair {
+    let actions: ManualFocusSheetActions
+    var prominentConfirm = false
+    let onCancel: () -> Void
+    let onConfirm: () -> Void
+
+    var cancel: FocusSheetButton {
+        FocusSheetButton(button: actions.leading, shortcut: .cancelAction, action: onCancel)
+    }
+
+    var confirm: FocusSheetButton {
+        FocusSheetButton(button: actions.trailing, shortcut: .defaultAction, prominent: prominentConfirm, action: onConfirm)
+    }
+}
+
+private struct FocusSheetButton: View {
+    let button: ManualFocusSheetActions.Button
+    let shortcut: KeyboardShortcut
+    var prominent = false
+    let action: () -> Void
+
+    var body: some View {
+        Group {
+            if let symbol = button.symbolName {
+                Button(action: action) { Image(systemName: symbol) }
+                    .accessibilityLabel(button.title)
+            } else {
+                Button(button.title, action: action)
+            }
+        }
+        .keyboardShortcut(shortcut)
+        .buttonStyle(prominent ? .borderedProminent : .automatic)
+        .disabled(!button.isEnabled)
     }
 }
 

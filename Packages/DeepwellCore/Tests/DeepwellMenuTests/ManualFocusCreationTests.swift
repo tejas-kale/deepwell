@@ -51,6 +51,7 @@ final class ManualFocusCreationTests: XCTestCase {
         XCTAssertEqual(ManualFocusSearch.matching(captures, query: "").map(\.id), ["1", "2", "3"])
         XCTAssertEqual(ManualFocusSearch.matching(captures, query: "   ").map(\.id), ["1", "2", "3"])
         XCTAssertEqual(ManualFocusSearch.matching(captures, query: "bread").map(\.id), [])
+        XCTAssertEqual(ManualFocusSearch.addLabel(for: captures[0]), "Add Rust ownership, 20 min left")
     }
 
     func testCreationSheetExplainsWhenItReplacesTheActiveFocus() {
@@ -63,43 +64,84 @@ final class ManualFocusCreationTests: XCTestCase {
     }
 
     func testCreationSheetActionsMatchEachPlatform() {
-        let phone = ManualFocusSheetActions(device: .iPhone, purpose: .create, canConfirm: false)
+        let phone = ManualFocusSheetActions(device: .iPhone, purpose: .create, problems: ["Enter a title."])
         XCTAssertEqual(phone.title, "New Focus")
-        XCTAssertEqual(phone.leading.accessibilityLabel, "Cancel")
+        XCTAssertEqual(phone.leading.title, "Cancel")
         XCTAssertEqual(phone.leading.symbolName, "xmark")
         XCTAssertTrue(phone.leading.isEnabled)
-        XCTAssertEqual(phone.trailing.accessibilityLabel, "Create Focus")
+        XCTAssertEqual(phone.trailing.title, "Create Focus")
         XCTAssertEqual(phone.trailing.symbolName, "checkmark")
         XCTAssertFalse(phone.trailing.isEnabled)
         XCTAssertFalse(phone.usesBottomActionRow)
         XCTAssertEqual(ManualFocusSheetActions.newFocusTitle, "New Focus")
         XCTAssertEqual(ManualFocusSheetActions.newFocusSymbol, "plus")
+        XCTAssertEqual(ManualFocusSheetActions.editFocusTitle, "Edit Focus")
 
-        XCTAssertTrue(ManualFocusSheetActions(device: .iPhone, purpose: .create, canConfirm: true).trailing.isEnabled)
+        XCTAssertTrue(ManualFocusSheetActions(device: .iPhone, purpose: .create, problems: []).trailing.isEnabled)
 
-        let pad = ManualFocusSheetActions(device: .iPad, purpose: .create, canConfirm: true)
+        let pad = ManualFocusSheetActions(device: .iPad, purpose: .create, problems: [])
         XCTAssertNil(pad.leading.symbolName)
-        XCTAssertEqual(pad.leading.accessibilityLabel, "Cancel")
+        XCTAssertEqual(pad.leading.title, "Cancel")
         XCTAssertNil(pad.trailing.symbolName)
-        XCTAssertEqual(pad.trailing.accessibilityLabel, "Create Focus")
+        XCTAssertEqual(pad.trailing.title, "Create Focus")
         XCTAssertTrue(pad.trailing.isEnabled)
         XCTAssertFalse(pad.usesBottomActionRow)
 
-        let mac = ManualFocusSheetActions(device: .mac, purpose: .create, canConfirm: false)
-        XCTAssertEqual(mac.leading.accessibilityLabel, "Cancel")
+        let mac = ManualFocusSheetActions(device: .mac, purpose: .create, problems: ["Enter a title."])
+        XCTAssertEqual(mac.leading.title, "Cancel")
         XCTAssertNil(mac.leading.symbolName)
-        XCTAssertEqual(mac.trailing.accessibilityLabel, "Create Focus")
+        XCTAssertEqual(mac.trailing.title, "Create Focus")
         XCTAssertFalse(mac.trailing.isEnabled)
         XCTAssertTrue(mac.usesBottomActionRow)
 
-        let editing = ManualFocusSheetActions(device: .iPhone, purpose: .edit, canConfirm: false)
+        let editing = ManualFocusSheetActions(device: .iPhone, purpose: .edit, problems: ["Enter a title."])
         XCTAssertEqual(editing.title, "Edit Current Focus")
         XCTAssertNil(editing.leading.symbolName)
         XCTAssertNil(editing.trailing.symbolName)
-        XCTAssertEqual(editing.trailing.accessibilityLabel, "Save")
+        XCTAssertEqual(editing.trailing.title, "Save")
         XCTAssertFalse(editing.trailing.isEnabled)
         XCTAssertFalse(editing.usesBottomActionRow)
-        XCTAssertFalse(ManualFocusSheetActions(device: .mac, purpose: .edit, canConfirm: true).usesBottomActionRow)
+        XCTAssertFalse(ManualFocusSheetActions(device: .mac, purpose: .edit, problems: []).usesBottomActionRow)
+    }
+
+    func testInvalidDraftDisablesTheiPhoneCreateTick() {
+        let piece = Item(id: "piece", type: .article, title: "Piece", durationMinutes: 30)
+        let invalid = ManualFocusPreview.evaluate(draft("  \n", []), items: [piece], sizing: sizing)
+        let blocked = ManualFocusSheetActions(device: .iPhone, purpose: .create, problems: invalid.problems)
+        XCTAssertEqual(blocked.leading.symbolName, "xmark")
+        XCTAssertEqual(blocked.leading.title, "Cancel")
+        XCTAssertTrue(blocked.leading.isEnabled)
+        XCTAssertEqual(blocked.trailing.symbolName, "checkmark")
+        XCTAssertEqual(blocked.trailing.title, "Create Focus")
+        XCTAssertFalse(blocked.trailing.isEnabled)
+
+        let ready = ManualFocusPreview.evaluate(draft("Rail", ["piece"]), items: [piece], sizing: sizing)
+        XCTAssertTrue(ready.problems.isEmpty)
+        XCTAssertTrue(ManualFocusSheetActions(device: .iPhone, purpose: .create, problems: ready.problems).trailing.isEnabled)
+        XCTAssertFalse(ManualFocusSheetActions(device: .iPhone, purpose: .create, problems: ready.problems, saving: true).trailing.isEnabled)
+        XCTAssertFalse(ManualFocusSheetActions(device: .iPhone, purpose: .create, problems: ready.problems, saving: true).leading.isEnabled)
+    }
+
+    func testCancelDiscardsAndASaveErrorKeepsTheDraft() {
+        var discarded = ManualFocusSaveState()
+        discarded.cancel()
+        XCTAssertTrue(discarded.dismissed)
+        XCTAssertNil(discarded.error)
+
+        var failed = ManualFocusSaveState()
+        failed.beginSave()
+        failed.cancel()
+        XCTAssertFalse(failed.dismissed)
+        failed.endSave(error: "Current Focus changed again. Review the latest versions.")
+        XCTAssertFalse(failed.dismissed)
+        XCTAssertFalse(failed.saving)
+        XCTAssertEqual(failed.error, "Current Focus changed again. Review the latest versions.")
+
+        var saved = ManualFocusSaveState()
+        saved.beginSave()
+        saved.endSave(error: nil)
+        XCTAssertTrue(saved.dismissed)
+        XCTAssertNil(saved.error)
     }
 
     func testCreationStaysDisabledUntilTitleSelectionAndLimitsAreValid() {
@@ -115,7 +157,8 @@ final class ManualFocusCreationTests: XCTestCase {
         let short = Item(id: "piece", type: .article, title: "Piece", durationMinutes: 29)
         let under = ManualFocusPreview.evaluate(draft("Rail", ["piece"]), items: [short], sizing: sizing)
         XCTAssertEqual(under.guidance, [])
-        XCTAssertFalse(under.problems.isEmpty)
+        XCTAssertEqual(under.problems, ["1 more min needed"])
+        XCTAssertEqual(under.budget.note, "1 more min needed")
         XCTAssertEqual(under.budget, .short(minutes: 1))
 
         let long = Item(id: "piece", type: .article, title: "Piece", durationMinutes: 46)

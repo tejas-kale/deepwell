@@ -46,8 +46,9 @@ revisions remain available under **Resolve Focus Changes** until a chosen versio
 
 The shared service tests simulate independent devices, offline relaunch, competing saves and resolution.
 `ManualFocusCreationTests` covers the budget, title and tag search, the replacement explanation, the creation
-actions each platform's sheet reads, and that Edit Focus stays with the manual list while Resolve stays available
-in a conflict. VoiceOver and the sheet layout on a device are still unchecked.
+actions each platform's sheet reads (an invalid draft disables the iPhone tick), cancel and a failed save, and
+that Edit Focus stays with the manual list while Resolve stays available in a conflict. VoiceOver on an iPhone
+and the sheet layout on a device are still unchecked.
 Fixture-based iPhone and iPad UI runs create a list, rename it and open a queued article. Live iCloud delivery
 across physical devices is still unverified.
 

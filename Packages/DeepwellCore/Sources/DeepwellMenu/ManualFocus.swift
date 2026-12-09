@@ -54,30 +54,61 @@ public enum ManualFocusSheetPurpose: Equatable, Sendable {
 /// iPad uses titles; Mac keeps both in the bottom action row.
 public struct ManualFocusSheetActions: Equatable, Sendable {
     public struct Button: Equatable, Sendable {
-        public let accessibilityLabel: String
+        /// Visible title, and the VoiceOver label when the control is a symbol.
+        public let title: String
         public let symbolName: String?
         public let isEnabled: Bool
     }
 
     public static let newFocusTitle = "New Focus"
     public static let newFocusSymbol = "plus"
+    public static let editFocusTitle = "Edit Focus"
 
     public let title: String
     public let leading: Button
     public let trailing: Button
     public let usesBottomActionRow: Bool
 
-    public init(device: ManualFocusDevice, purpose: ManualFocusSheetPurpose, canConfirm: Bool) {
+    /// `problems` is the preview's full list, so an invalid draft disables confirm without a separate flag.
+    public init(device: ManualFocusDevice, purpose: ManualFocusSheetPurpose, problems: [String], saving: Bool = false) {
         let creating = purpose == .create
         let iconButtons = creating && device == .iPhone
         title = creating ? Self.newFocusTitle : "Edit Current Focus"
-        leading = Button(accessibilityLabel: "Cancel", symbolName: iconButtons ? "xmark" : nil, isEnabled: true)
+        leading = Button(title: "Cancel", symbolName: iconButtons ? "xmark" : nil, isEnabled: !saving)
         trailing = Button(
-            accessibilityLabel: creating ? "Create Focus" : "Save",
+            title: creating ? "Create Focus" : "Save",
             symbolName: iconButtons ? "checkmark" : nil,
-            isEnabled: canConfirm
+            isEnabled: problems.isEmpty && !saving
         )
         usesBottomActionRow = creating && device == .mac
+    }
+}
+
+/// Whether the sheet is still showing the draft. Cancel and a successful save dismiss it; a save error does not.
+public struct ManualFocusSaveState: Equatable, Sendable {
+    public var saving = false
+    public var error: String?
+    public private(set) var dismissed = false
+
+    public init() {}
+
+    public mutating func cancel() {
+        guard !saving else { return }
+        dismissed = true
+    }
+
+    public mutating func beginSave() {
+        saving = true
+        error = nil
+    }
+
+    public mutating func endSave(error message: String?) {
+        saving = false
+        if let message {
+            error = message
+        } else {
+            dismissed = true
+        }
     }
 }
 
@@ -98,6 +129,11 @@ public enum ManualFocusSearch {
             candidate.title.localizedStandardContains(trimmed)
                 || candidate.tags.contains { $0.localizedStandardContains(trimmed) }
         }
+    }
+
+    /// VoiceOver label for a row that adds a capture, including the minutes the sheet is budgeting.
+    public static func addLabel(for capture: MenuCandidate) -> String {
+        "Add \(capture.title), \(capture.minutes) min left"
     }
 }
 
@@ -144,9 +180,9 @@ public struct ManualFocusPreview: Sendable {
         var seen = Set<String>()
         var problems: [String] = []
         var guidance: [String] = []
-        func reject(_ message: String, limitsBudget: Bool = false) {
+        func reject(_ message: String) {
             problems.append(message)
-            if !limitsBudget { guidance.append(message) }
+            guidance.append(message)
         }
         if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             reject("Enter a title.")
@@ -182,13 +218,12 @@ public struct ManualFocusPreview: Sendable {
         let budget: ManualFocusBudget
         if total < sizing.minimum {
             budget = .short(minutes: sizing.minimum - total)
-            reject("Add time to reach \(sizing.minimum) min.", limitsBudget: true)
         } else if total > sizing.maximum {
             budget = .over(minutes: total - sizing.maximum)
-            reject("Remove time to stay within \(sizing.maximum) min.", limitsBudget: true)
         } else {
             budget = .withinRange
         }
+        if let note = budget.note { problems.append(note) }
         return Self(rows: rows, candidates: candidates, remainingMinutes: total, problems: problems,
                     guidance: guidance, budget: budget, entries: entries)
     }

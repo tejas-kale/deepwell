@@ -92,7 +92,7 @@ private struct QueueView: View {
                             Text("\(p.doneCount) of \(p.rows.count) done · \(formatMinutes(remaining(p))) left")
                             Spacer()
                             if let onEdit {
-                                Button("Edit Focus", action: onEdit)
+                                Button(ManualFocusSheetActions.editFocusTitle, action: onEdit)
                                     .buttonStyle(.borderless)
                             }
                             Button("Weekly Menu", action: browseMenu)

@@ -107,7 +107,7 @@ struct FocusQueueList: View {
                     Text(queue.topic).font(.title3.weight(.semibold))
                     Spacer()
                     if library.focusSession?.snapshot?.offersEditFocus == true {
-                        Button("Edit Focus", action: beginEdit)
+                        Button(ManualFocusSheetActions.editFocusTitle, action: beginEdit)
                             .buttonStyle(.borderless)
                     }
                 }
