@@ -62,18 +62,17 @@ public final class MenuStore: @unchecked Sendable {
     }
 
     public func load(synchronize: Bool = true) -> MenuState {
-        lock.withLock {
-            let cache = revisions.local?.appendingPathComponent("menu.json")
-            if synchronize || cache == nil, let data = try? CoordinatedFile.read(url), let state = try? decode(data) {
-                if let cache {
-                    try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try? CoordinatedFile.updateData(cache) { _ in data }
-                }
-                return state
+        let cache = revisions.local?.appendingPathComponent("menu.json")
+        if synchronize || cache == nil, let data = try? CoordinatedFile.read(url), let state = try? decode(data) {
+            if let cache {
+                try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? CoordinatedFile.updateData(cache) { _ in data }
             }
-            if let cache, let data = try? CoordinatedFile.read(cache), let state = try? decode(data) { return state }
-            return MenuState()
+            return state
         }
+        // The atomic cache write leaves the previous copy readable while a shared read waits for a download.
+        if let cache, let data = try? Data(contentsOf: cache), let state = try? decode(data) { return state }
+        return MenuState()
     }
 
     public func save(_ state: MenuState) throws {
@@ -94,8 +93,8 @@ public final class MenuStore: @unchecked Sendable {
 
     func focus(synchronize: Bool) -> (state: MenuState, snapshot: FocusSnapshot, revisions: [UUID: FocusRevision]) {
         var state = load(synchronize: synchronize)
-        let all = revisions.read(synchronize: synchronize)
-        let heads = revisions.heads(all)
+        let (all, waiting) = revisions.read(synchronize: synchronize)
+        let (heads, hasMissingParents) = revisions.heads(all)
         if let active = heads.first {
             state.queue = active.queue
             state.history = FocusRevisions.history(from: active, revisions: all, legacy: state.history)
@@ -103,7 +102,9 @@ public final class MenuStore: @unchecked Sendable {
         let choices = heads.count > 1 ? heads.map {
             FocusVersion(id: $0.id, queue: $0.queue, savedOnThisDevice: $0.device == revisions.device)
         } : []
-        return (state, FocusSnapshot(queue: state.queue, revision: heads.first?.id, choices: choices), all)
+        let snapshot = FocusSnapshot(queue: state.queue, revision: heads.first?.id, choices: choices,
+                                     hasUnavailableVersions: waiting || hasMissingParents)
+        return (state, snapshot, all)
     }
 
     private func decode(_ data: Data) throws -> MenuState {

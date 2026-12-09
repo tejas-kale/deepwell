@@ -84,13 +84,14 @@ struct LibraryView: View {
         .task(id: menu?.state.queue != nil) {
             // Wait for the first queue so the launch nudge can evaluate its actual pace.
             if nudge == nil, let menu, menu.state.queue != nil {
-                nudge = NudgeController { menu.currentFocus }
+                nudge = NudgeController { await menu.focusForNudge() }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenNudgeItem)) { n in
             if let id = n.object as? String { openNudgeItem(id) }
         }
-        .onChange(of: model.revision) { menu?.refresh() }   // the week's progress follows item status
+        .onChange(of: model.revision) { menu?.refreshItems() }
+        .onChange(of: model.focusRevision) { menu?.focusSession.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenMenu)) { _ in openMenu() }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellBuildFocus)) { _ in
             openMenu()

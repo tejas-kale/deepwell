@@ -115,6 +115,7 @@ public final class MenuService: @unchecked Sendable {
     @discardableResult
     public func resolveFocus(keeping choice: UUID, observed: Set<UUID>) throws -> FocusSnapshot {
         let current = store.focus(synchronize: true)
+        guard !current.snapshot.hasUnavailableVersions else { throw ManualFocusError.unavailableVersions }
         guard observed.count > 1, observed.contains(choice), let selected = current.revisions[choice] else {
             throw ManualFocusError.versionsChanged
         }

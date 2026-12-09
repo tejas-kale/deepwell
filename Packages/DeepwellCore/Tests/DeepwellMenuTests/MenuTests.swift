@@ -248,6 +248,40 @@ final class ServiceTests: XCTestCase {
         return index
     }
 
+    func testPreviouslySavedGeneratedFocusLoadsAndRemainsInRecentHistory() throws {
+        let url = tmp.appendingPathComponent("menu.json")
+        let legacyJSON = """
+        {
+          "queue": {
+            "weekStart": "2025-11-03T00:00:00Z",
+            "pickedAt": "2025-11-05T12:00:00Z",
+            "topic": "Previously picked",
+            "entries": [
+              {"itemID":"c00","title":"T0","minutes":45,"reason":"Start here"},
+              {"itemID":"c01","title":"T1","minutes":45,"reason":"Read next"}
+            ]
+          },
+          "history": [{"weekStart":"2025-11-03T00:00:00Z","topic":"Previously picked"}]
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: url)
+        let index = try makeIndex()
+        let service = MenuService(index: index, store: MenuStore(url: url, cache: tmp.appendingPathComponent("cache")))
+        let saved = service.currentFocus().snapshot
+        XCTAssertEqual(saved.queue?.topic, "Previously picked")
+        XCTAssertEqual(saved.queue?.entries.map(\.itemID), ["c00", "c01"])
+        XCTAssertTrue(saved.choices.isEmpty)
+        XCTAssertEqual(try service.progress()?.next?.entry.reason, "Start here")
+        XCTAssertEqual(service.recentTopics(), ["Previously picked"])
+
+        var draft = saved.manualDraft(editing: false)
+        draft.title = "My reading"
+        draft.itemIDs = ["c02"]
+        let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+        XCTAssertEqual(try service.saveManual(draft, sizing: sizing).queue?.topic, "My reading")
+        XCTAssertEqual(service.recentTopics(), ["Previously picked", "My reading"])
+    }
+
     func testManualFocusUsesRemainingTimeAndAllowsOneItemAtEitherBound() throws {
         let index = try makeIndex()
         let item = Item(id: "long", type: .article, title: "Long read", wordCount: 6_000,
@@ -428,6 +462,36 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(mac.state.queue?.topic, "B")
         XCTAssertEqual(mac.recentTopics(), ["B"])
         XCTAssertEqual(mac.state.menu?.bundles.count, 3)
+    }
+
+    func testAnEvictedRevisionUsesTheCacheAndTellsNewDevicesItIsUnavailable() throws {
+        let index = try makeIndex()
+        let cloud = tmp.appendingPathComponent("cloud")
+        let shared = cloud.appendingPathComponent("menu.json")
+        let cache = tmp.appendingPathComponent("cache")
+        let first = MenuService(index: index, store: MenuStore(url: shared, cache: cache))
+        let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+        var draft = first.manualDraft(editing: false)
+        draft.title = "My reading"
+        draft.itemIDs = ["c00"]
+        try first.saveManual(draft, sizing: sizing)
+
+        let files = try FileManager.default.contentsOfDirectory(at: cloud, includingPropertiesForKeys: nil)
+        let file = try XCTUnwrap(files.first)
+        let stub = ICloudPlaceholder.placeholderURL(forReal: file)
+        try FileManager.default.moveItem(at: file, to: stub)
+        let cached = first.currentFocus().snapshot
+        XCTAssertEqual(cached.queue?.topic, "My reading")
+        XCTAssertFalse(cached.hasUnavailableVersions)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "an evicted revision should not be uploaded again")
+
+        let newDeviceCache = tmp.appendingPathComponent("new-device")
+        let second = MenuService(index: index, store: MenuStore(url: shared, cache: newDeviceCache))
+        XCTAssertTrue(second.currentFocus().snapshot.hasUnavailableVersions)
+        try FileManager.default.moveItem(at: stub, to: file)
+        let downloaded = second.currentFocus().snapshot
+        XCTAssertEqual(downloaded.queue?.topic, "My reading")
+        XCTAssertFalse(downloaded.hasUnavailableVersions)
     }
 
     func testTheSameChoiceMadeBeforeSyncConvergesAcrossDevices() throws {

@@ -41,8 +41,18 @@ final class MenuController {
     }
 
     func refresh() {
-        if let list = try? index.list() { items = list.map(\.item) }
+        refreshItems()
         focusSession.refresh()
+    }
+
+    func refreshItems() {
+        if let list = try? index.list() { items = list.map(\.item) }
+    }
+
+    func focusForNudge() async -> CurrentFocus {
+        let snapshot = await focusSession.readLatestFocus()
+        refreshItems()
+        return CurrentFocus(queue: snapshot.queue, items: items)
     }
 
     func rebuild() {

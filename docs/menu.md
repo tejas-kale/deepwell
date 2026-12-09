@@ -35,7 +35,11 @@ The shared app code is in `Apps/Nudge/CurrentFocus/`. Each save is an immutable 
 library. An offline save takes effect from the device cache immediately and uploads on reconnect. Concurrent
 revisions remain available under **Resolve Focus Changes** until a chosen version reaches every device.
 
-## Verified vs not
+The shared service tests simulate independent devices, offline relaunch, competing saves and resolution.
+Fixture-based iPhone and iPad UI runs create a list, rename it and open a queued article. Live iCloud delivery
+across physical devices is still unverified.
+
+## Original Weekly Menu verification (ticket 09)
 Verified: `swift test` (stubbed model: sizing, eligibility, validation repair/drop, retry, persistence across a new
 service instance, progress); `xcodegen` + unsigned `xcodebuild build`.
 Not verified: any real Anthropic call or whether Sonnet follows the sizing instructions often enough (the retry

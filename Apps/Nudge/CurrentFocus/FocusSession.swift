@@ -22,7 +22,7 @@ final class FocusSession {
     private var refreshTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var refreshAgain = false
-    private var generation = 0
+    private var refreshGeneration = 0
     private var stopped = false
     private let onChange: @MainActor () -> Void
 
@@ -76,15 +76,15 @@ final class FocusSession {
         let service = service
         let synchronize = !usesCloud || online
         let needsInitialState = snapshot == nil && usesCloud
-        let generation = generation
+        let refreshGeneration = refreshGeneration
         refreshTask = Task { [weak self] in
             if needsInitialState {
                 let local = await Task.detached { service.currentFocus(synchronize: false) }.value
-                if let self, !Task.isCancelled, self.generation == generation { self.apply(local) }
+                if let self, !Task.isCancelled, self.refreshGeneration == refreshGeneration { self.apply(local) }
             }
             if synchronize || !needsInitialState {
                 let latest = await Task.detached { service.currentFocus(synchronize: synchronize) }.value
-                if let self, !Task.isCancelled, self.generation == generation { self.apply(latest) }
+                if let self, !Task.isCancelled, self.refreshGeneration == refreshGeneration { self.apply(latest) }
             }
             guard let self, !Task.isCancelled else { return }
             self.refreshTask = nil
@@ -95,27 +95,33 @@ final class FocusSession {
         }
     }
 
+    func readLatestFocus() async -> FocusSnapshot {
+        let service = service
+        let synchronize = !usesCloud || online
+        return await Task.detached { service.currentFocus(synchronize: synchronize).snapshot }.value
+    }
+
     func save(_ draft: ManualFocusDraft, sizing: FocusSizing) async throws {
-        try await change { service in
+        try await saveAndRefresh { service in
             _ = try service.saveManual(draft, sizing: sizing, synchronize: false)
         }
     }
 
     func pick(_ index: Int) async throws {
-        try await change { service in
+        try await saveAndRefresh { service in
             _ = try service.pick(bundleIndex: index)
         }
     }
 
     func resolve(_ choice: FocusVersion, observed: Set<UUID>) async throws {
-        try await change { service in
+        try await saveAndRefresh { service in
             _ = try service.resolveFocus(keeping: choice.id, observed: observed)
         }
     }
 
-    private func change(_ operation: @escaping @Sendable (MenuService) throws -> Void) async throws {
+    private func saveAndRefresh(_ operation: @escaping @Sendable (MenuService) throws -> Void) async throws {
         isSaving = true
-        generation += 1
+        refreshGeneration += 1
         let service = service
         defer {
             isSaving = false

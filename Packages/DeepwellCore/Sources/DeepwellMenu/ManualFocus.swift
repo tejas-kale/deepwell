@@ -108,6 +108,7 @@ public struct FocusSnapshot: Equatable, Sendable {
     public let revision: UUID?
     /// The available versions when independently saved changes compete.
     public let choices: [FocusVersion]
+    public let hasUnavailableVersions: Bool
 
     public func manualDraft(editing: Bool) -> ManualFocusDraft {
         let original = editing && queue?.manualID != nil ? queue : nil
@@ -119,11 +120,13 @@ public struct FocusSnapshot: Equatable, Sendable {
 public enum ManualFocusError: LocalizedError {
     case invalidDraft([String])
     case versionsChanged
+    case unavailableVersions
 
     public var errorDescription: String? {
         switch self {
         case .invalidDraft(let problems): problems.joined(separator: " ")
         case .versionsChanged: "Current Focus changed again. Review the latest versions."
+        case .unavailableVersions: "Some versions of Current Focus are unavailable. Try again after syncing."
         }
     }
 }

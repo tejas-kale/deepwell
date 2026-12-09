@@ -69,9 +69,12 @@ temp folders.
 
 ## `.deepwell/`: shared state
 
-- `<library>/.deepwell/menu.json` holds the menu, the pick and the pick history (`MenuStore(libraryFolder:)`). The Mac
-  is the only writer. The iOS app reads it through `CurrentFocus.load` (docs/ios.md), which never saves and never
-  creates `.deepwell/`. Reads and writes are coordinated.
+- The Mac writes the generated Weekly Menu to `<library>/.deepwell/menu.json`. Both apps can still read older picks
+  and topic history from this file.
+- Both apps save Current Focus revisions in `<library>/.deepwell/focus-revision-<id>.json`. Each revision has its own
+  file and identifies the version it replaced, so iCloud can deliver competing saves without overwriting either.
+  A device caches its saves in Application Support and publishes them when it reconnects. A conflict resolution
+  records the version the reader chose and the alternatives they saw.
 - First run: `MenuStore.adoptLegacy(from:)` moves `~/Library/Application Support/Deepwell/menu.json` there. It copies
   (coordinated), verifies, then deletes. If `.deepwell/menu.json` already exists it wins, and the old file is left untouched.
 - `<library>/.deepwell/tag-ops.jsonl` (ticket 19) is the tag curation log: one JSON op per line, append-only,

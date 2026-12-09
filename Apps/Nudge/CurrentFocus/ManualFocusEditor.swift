@@ -12,14 +12,20 @@ struct ManualFocusActions: View {
 
     var body: some View {
         if let snapshot = session.snapshot {
-            HStack(spacing: 12) {
-                if snapshot.choices.isEmpty {
-                    if snapshot.queue?.manualID != nil {
-                        Button("Edit Focus") { draft = snapshot.manualDraft(editing: true) }
+            VStack(spacing: 4) {
+                if snapshot.hasUnavailableVersions {
+                    Text("Some Current Focus versions are unavailable.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 12) {
+                    if snapshot.choices.isEmpty {
+                        if snapshot.queue?.manualID != nil {
+                            Button("Edit Focus") { draft = snapshot.manualDraft(editing: true) }
+                        }
+                        Button("New Manual Focus") { draft = snapshot.manualDraft(editing: false) }
+                    } else {
+                        Button("Resolve Focus Changes", systemImage: "exclamationmark.circle") { reviewing = true }
                     }
-                    Button("New Manual Focus") { draft = snapshot.manualDraft(editing: false) }
-                } else {
-                    Button("Resolve Focus Changes", systemImage: "exclamationmark.circle") { reviewing = true }
                 }
             }
             .disabled(session.isSaving)
