@@ -273,11 +273,12 @@ private struct FocusSheetButtonChrome: ViewModifier {
     let prominent: Bool
     let enabled: Bool
 
-    func body(content: Content) -> some View {
-        content
-            .keyboardShortcut(shortcut)
-            .buttonStyle(prominent ? .borderedProminent : .automatic)
-            .disabled(!enabled)
+    @ViewBuilder func body(content: Content) -> some View {
+        if prominent {
+            content.keyboardShortcut(shortcut).buttonStyle(.borderedProminent).disabled(!enabled)
+        } else {
+            content.keyboardShortcut(shortcut).disabled(!enabled)
+        }
     }
 }
 
