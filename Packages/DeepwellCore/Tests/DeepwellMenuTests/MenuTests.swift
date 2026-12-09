@@ -248,6 +248,326 @@ final class ServiceTests: XCTestCase {
         return index
     }
 
+    func testPreviouslySavedGeneratedFocusLoadsAndRemainsInRecentHistory() throws {
+        let url = tmp.appendingPathComponent("menu.json")
+        let legacyJSON = """
+        {
+          "queue": {
+            "weekStart": "2025-11-03T00:00:00Z",
+            "pickedAt": "2025-11-05T12:00:00Z",
+            "topic": "Previously picked",
+            "entries": [
+              {"itemID":"c00","title":"T0","minutes":45,"reason":"Start here"},
+              {"itemID":"c01","title":"T1","minutes":45,"reason":"Read next"}
+            ]
+          },
+          "history": [{"weekStart":"2025-11-03T00:00:00Z","topic":"Previously picked"}]
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: url)
+        let index = try makeIndex()
+        let service = MenuService(index: index, store: MenuStore(url: url, cache: tmp.appendingPathComponent("cache")))
+        let saved = service.currentFocus().snapshot
+        XCTAssertEqual(saved.queue?.topic, "Previously picked")
+        XCTAssertEqual(saved.queue?.entries.map(\.itemID), ["c00", "c01"])
+        XCTAssertTrue(saved.choices.isEmpty)
+        XCTAssertEqual(try service.progress()?.next?.entry.reason, "Start here")
+        XCTAssertEqual(service.recentTopics(), ["Previously picked"])
+
+        var draft = saved.manualDraft(editing: false)
+        draft.title = "My reading"
+        draft.itemIDs = ["c02"]
+        let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+        XCTAssertEqual(try service.saveManual(draft, sizing: sizing).queue?.topic, "My reading")
+        XCTAssertEqual(service.recentTopics(), ["Previously picked", "My reading"])
+    }
+
+    func testManualFocusUsesRemainingTimeAndAllowsOneItemAtEitherBound() throws {
+        let index = try makeIndex()
+        let item = Item(id: "long", type: .article, title: "Long read", wordCount: 6_000,
+                        status: .reading, progress: 0.5)
+        try index.upsert(path: "long.md", document: ItemDocument(item: item, body: ""), modified: Date())
+        let svc = MenuService(index: index, store: MenuStore(url: tmp.appendingPathComponent("menu.json")))
+        let sizing = FocusSizing(minimum: 30, maximum: 45, wordsPerMinute: 100)
+        var draft = svc.manualDraft(editing: false)
+        XCTAssertTrue(draft.itemIDs.isEmpty)
+        draft.title = "  Long reads  "
+        draft.itemIDs = ["long"]
+        XCTAssertEqual(try svc.preview(draft, sizing: sizing).remainingMinutes, 30)
+        let saved = try svc.saveManual(draft, sizing: sizing)
+        XCTAssertEqual(saved.queue?.topic, "Long reads")
+        XCTAssertEqual(saved.queue?.entries.map(\.itemID), ["long"])
+        XCTAssertEqual(try svc.progress()?.fraction, 0.5)
+        XCTAssertEqual(svc.recentTopics(), ["Long reads"])
+
+        draft = svc.manualDraft(editing: false)
+        draft.title = "Fully sized"
+        draft.itemIDs = ["c00"]
+        XCTAssertEqual(try svc.saveManual(draft, sizing: sizing).queue?.topic, "Fully sized")
+        XCTAssertEqual(svc.recentTopics(), ["Long reads", "Fully sized"])
+    }
+
+    func testManualEditKeepsCompletedRowsAndUpdatesTheExistingTopic() throws {
+        let index = try makeIndex()
+        let store = MenuStore(url: tmp.appendingPathComponent("menu.json"))
+        let start = Date(timeIntervalSince1970: 1_762_560_000)
+        let nextDay = start.addingTimeInterval(86_400)
+        let first = MenuService(index: index, store: store, now: { start })
+        let second = MenuService(index: index, store: store, now: { nextDay })
+        let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+        let unknown = Item(id: "unknown", type: .article, title: "Unknown", durationMinutes: 0)
+        try index.upsert(path: "unknown.md", document: ItemDocument(item: unknown, body: ""), modified: start)
+        var draft = first.manualDraft(editing: false)
+        XCTAssertFalse(try first.preview(draft, sizing: sizing).candidates.contains { ["unknown", "done"].contains($0.id) })
+        draft.title = "Original"
+        draft.itemIDs = ["c00", "c01"]
+        try first.saveManual(draft, sizing: sizing)
+
+        let done = Item(id: "c00", type: .youtube, title: "Finished", durationMinutes: 45, status: .done, progress: 1)
+        try index.upsert(path: "c00.md", document: ItemDocument(item: done, body: ""), modified: nextDay)
+        draft = second.manualDraft(editing: true)
+        draft.title = "Renamed"
+        draft.itemIDs = ["c02", "c00", "c01"]
+        let preview = try second.preview(draft, sizing: sizing)
+        XCTAssertEqual(preview.rows.map(\.remainingMinutes), [45, 0, 45])
+        XCTAssertEqual(preview.remainingMinutes, 90)
+        let edit = try second.saveManual(draft, sizing: sizing)
+        XCTAssertEqual(edit.queue?.pickedAt, start)
+        XCTAssertEqual(edit.queue?.entries.map(\.itemID), ["c02", "c00", "c01"])
+        XCTAssertEqual(try second.progress()?.doneCount, 1)
+        XCTAssertEqual(second.recentTopics(), ["Renamed"])
+
+        var replacement = second.manualDraft(editing: false)
+        replacement.title = "Replacement"
+        replacement.itemIDs = ["c03"]
+        XCTAssertEqual(second.state.queue?.topic, "Renamed")
+        XCTAssertEqual(try second.saveManual(replacement, sizing: sizing).queue?.pickedAt, nextDay)
+        XCTAssertEqual(second.recentTopics(), ["Renamed", "Replacement"])
+    }
+
+    func testInvalidOrFailedSaveLeavesCurrentFocusAndTheDraftIntact() throws {
+        let index = try makeIndex()
+        let store = MenuStore(url: tmp.appendingPathComponent("menu.json"))
+        let svc = MenuService(index: index, store: store)
+        let sizing = FocusSizing(minimum: 45, maximum: 45, wordsPerMinute: 100)
+        var draft = svc.manualDraft(editing: false)
+        draft.title = "Original"
+        draft.itemIDs = ["c00"]
+        try svc.saveManual(draft, sizing: sizing)
+
+        draft = svc.manualDraft(editing: false)
+        draft.title = "  \n"
+        draft.itemIDs = ["c01"]
+        XCTAssertThrowsError(try svc.saveManual(draft, sizing: sizing))
+        draft.title = "Candidate"
+        draft.itemIDs = ["c01", "c02"]
+        XCTAssertThrowsError(try svc.saveManual(draft, sizing: sizing))
+        draft.itemIDs = ["c01", "c01"]
+        XCTAssertThrowsError(try svc.saveManual(draft, sizing: sizing))
+        draft.itemIDs = ["c01"]
+        let badCache = tmp.appendingPathComponent("file")
+        try Data().write(to: badCache)
+        let device = MenuService(index: index, store: MenuStore(url: store.url, cache: badCache))
+        XCTAssertThrowsError(try device.saveManual(draft, sizing: sizing, synchronize: false))
+        XCTAssertEqual(svc.state.queue?.topic, "Original")
+        XCTAssertEqual(try svc.saveManual(draft, sizing: sizing).queue?.topic, "Candidate")
+    }
+
+    func testOfflineSaveSurvivesRelaunchAndReplaysOnce() throws {
+        let index = try makeIndex()
+        let shared = tmp.appendingPathComponent("shared/menu.json")
+        let cache = tmp.appendingPathComponent("phone")
+        let phone = MenuService(index: index, store: MenuStore(url: shared, cache: cache))
+        let mac = MenuService(index: index, store: MenuStore(url: shared))
+        let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+        var draft = phone.currentFocus(synchronize: false).snapshot.manualDraft(editing: false)
+        draft.title = "Offline reading"
+        draft.itemIDs = ["c00"]
+        XCTAssertEqual(try phone.saveManual(draft, sizing: sizing, synchronize: false).queue?.topic, "Offline reading")
+        XCTAssertNil(mac.state.queue)
+
+        let reopened = MenuService(index: index, store: MenuStore(url: shared, cache: cache))
+        XCTAssertEqual(reopened.currentFocus(synchronize: false).snapshot.queue?.topic, "Offline reading")
+        XCTAssertTrue(reopened.currentFocus().snapshot.choices.isEmpty)
+        XCTAssertEqual(mac.state.queue?.topic, "Offline reading")
+        try reopened.saveManual(draft, sizing: sizing)
+        XCTAssertEqual(mac.recentTopics(), ["Offline reading"])
+    }
+
+    func testCompetingEditsCanKeepEitherVersionAndDiscardItsCompetitor() throws {
+        for keepPhone in [true, false] {
+            let folder = tmp.appendingPathComponent(UUID().uuidString)
+            let shared = folder.appendingPathComponent("library/menu.json")
+            let index = try makeIndex()
+            let phone = MenuService(index: index, store: MenuStore(url: shared, cache: folder.appendingPathComponent("phone")))
+            let mac = MenuService(index: index, store: MenuStore(url: shared, cache: folder.appendingPathComponent("mac")))
+            let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+            var initial = mac.manualDraft(editing: false)
+            initial.title = "Shared"
+            initial.itemIDs = ["c00"]
+            try mac.saveManual(initial, sizing: sizing)
+
+            var phoneDraft = phone.manualDraft(editing: true)
+            var macDraft = mac.manualDraft(editing: true)
+            phoneDraft.title = "Phone edit"
+            phoneDraft.itemIDs = ["c01", "c00"]
+            macDraft.title = "Mac edit"
+            try phone.saveManual(phoneDraft, sizing: sizing, synchronize: false)
+            try mac.saveManual(macDraft, sizing: sizing, synchronize: false)
+            _ = phone.currentFocus()
+            let macConflict = mac.currentFocus().snapshot
+            let phoneConflict = phone.currentFocus().snapshot
+            XCTAssertEqual(Set(macConflict.choices.map { $0.queue.topic }), ["Phone edit", "Mac edit"])
+            XCTAssertEqual(macConflict.queue?.topic, "Mac edit")
+            XCTAssertEqual(phoneConflict.queue?.topic, "Phone edit")
+
+            let title = keepPhone ? "Phone edit" : "Mac edit"
+            let keep = try XCTUnwrap(phoneConflict.choices.first { $0.queue.topic == title })
+            let observed = Set(phoneConflict.choices.map(\.id))
+            XCTAssertEqual(try phone.resolveFocus(keeping: keep.id, observed: observed).queue?.topic, title)
+            XCTAssertTrue(try phone.resolveFocus(keeping: keep.id, observed: observed).choices.isEmpty)
+            XCTAssertEqual(mac.state.queue?.topic, title)
+            XCTAssertEqual(mac.recentTopics(), [title])
+        }
+    }
+
+    func testGeneratedPickCompetesWithOfflineReplacementAndResolutionRechecksChoices() async throws {
+        let index = try makeIndex()
+        let shared = tmp.appendingPathComponent("shared/menu.json")
+        let mac = MenuService(index: index, builder: MenuBuilder(model: ScriptedModel([good])),
+                              store: MenuStore(url: shared))
+        let phone = MenuService(index: index, store: MenuStore(url: shared, cache: tmp.appendingPathComponent("phone")))
+        let pad = MenuService(index: index, store: MenuStore(url: shared, cache: tmp.appendingPathComponent("pad")))
+        let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+        try await mac.rebuild()
+        try mac.pick(bundleIndex: 0)
+        var draft = phone.manualDraft(editing: false)
+        var padDraft = pad.manualDraft(editing: false)
+        draft.title = "Phone list"
+        draft.itemIDs = ["c00"]
+        padDraft.title = "iPad list"
+        padDraft.itemIDs = ["c01"]
+        try phone.saveManual(draft, sizing: sizing, synchronize: false)
+        try pad.saveManual(padDraft, sizing: sizing, synchronize: false)
+        try mac.pick(bundleIndex: 1)
+        let conflict = phone.currentFocus().snapshot
+        let generated = try XCTUnwrap(conflict.choices.first { $0.queue.topic == "B" })
+        XCTAssertEqual(Set(conflict.choices.map { $0.queue.topic }), ["B", "Phone list"])
+
+        _ = pad.currentFocus()
+        XCTAssertThrowsError(try phone.resolveFocus(keeping: generated.id, observed: Set(conflict.choices.map(\.id))))
+        let updated = phone.currentFocus().snapshot
+        XCTAssertEqual(Set(updated.choices.map { $0.queue.topic }), ["B", "Phone list", "iPad list"])
+        try phone.resolveFocus(keeping: generated.id, observed: Set(updated.choices.map(\.id)))
+        XCTAssertEqual(mac.state.queue?.topic, "B")
+        XCTAssertEqual(mac.recentTopics(), ["B"])
+        XCTAssertEqual(mac.state.menu?.bundles.count, 3)
+    }
+
+    func testAnEvictedRevisionUsesTheCacheAndTellsNewDevicesItIsUnavailable() throws {
+        let index = try makeIndex()
+        let cloud = tmp.appendingPathComponent("cloud")
+        let shared = cloud.appendingPathComponent("menu.json")
+        let cache = tmp.appendingPathComponent("cache")
+        let first = MenuService(index: index, store: MenuStore(url: shared, cache: cache))
+        let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+        var draft = first.manualDraft(editing: false)
+        draft.title = "My reading"
+        draft.itemIDs = ["c00"]
+        try first.saveManual(draft, sizing: sizing)
+
+        let files = try FileManager.default.contentsOfDirectory(at: cloud, includingPropertiesForKeys: nil)
+        let file = try XCTUnwrap(files.first)
+        let stub = ICloudPlaceholder.placeholderURL(forReal: file)
+        try FileManager.default.moveItem(at: file, to: stub)
+        let cached = first.currentFocus().snapshot
+        XCTAssertEqual(cached.queue?.topic, "My reading")
+        XCTAssertFalse(cached.hasUnavailableVersions)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "an evicted revision should not be uploaded again")
+
+        let newDeviceCache = tmp.appendingPathComponent("new-device")
+        let second = MenuService(index: index, store: MenuStore(url: shared, cache: newDeviceCache))
+        XCTAssertTrue(second.currentFocus().snapshot.hasUnavailableVersions)
+        try FileManager.default.moveItem(at: stub, to: file)
+        let downloaded = second.currentFocus().snapshot
+        XCTAssertEqual(downloaded.queue?.topic, "My reading")
+        XCTAssertFalse(downloaded.hasUnavailableVersions)
+    }
+
+    func testTheSameChoiceMadeBeforeSyncConvergesAcrossDevices() throws {
+        let index = try makeIndex()
+        let cloud = tmp.appendingPathComponent("cloud")
+        let shared = cloud.appendingPathComponent("menu.json")
+        let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+        let first = MenuService(index: index, store: MenuStore(url: shared))
+        let second = MenuService(index: index, store: MenuStore(url: shared))
+        var firstDraft = first.manualDraft(editing: false)
+        var secondDraft = second.manualDraft(editing: false)
+        firstDraft.title = "First"
+        secondDraft.title = "Second"
+        firstDraft.itemIDs = ["c00"]
+        secondDraft.itemIDs = ["c01"]
+        try first.saveManual(firstDraft, sizing: sizing)
+        let conflict = try second.saveManual(secondDraft, sizing: sizing)
+        let keep = try XCTUnwrap(conflict.choices.first { $0.queue.topic == "First" })
+        let observed = Set(conflict.choices.map(\.id))
+
+        // The second device sees the same cloud files but its decision has not reached the first one.
+        let otherCloud = tmp.appendingPathComponent("other-cloud")
+        try FileManager.default.copyItem(at: cloud, to: otherCloud)
+        let cache = tmp.appendingPathComponent("second-cache")
+        let independent = MenuService(index: index, store: MenuStore(url: otherCloud.appendingPathComponent("menu.json"), cache: cache))
+        try independent.resolveFocus(keeping: keep.id, observed: observed)
+        try first.resolveFocus(keeping: keep.id, observed: observed)
+
+        let reconnected = MenuService(index: index, store: MenuStore(url: shared, cache: cache))
+        XCTAssertTrue(reconnected.currentFocus().snapshot.choices.isEmpty)
+        XCTAssertEqual(first.state.queue?.topic, "First")
+        XCTAssertEqual(first.recentTopics(), ["First"])
+    }
+
+    func testRebuildKeepsAQueueSavedWhileTheBuilderWasRunning() async throws {
+        actor PausedModel: MenuModel {
+            var response: CheckedContinuation<String, Never>?
+            var started: CheckedContinuation<Void, Never>?
+
+            func complete(system: String, user: String) async throws -> String {
+                await withCheckedContinuation {
+                    response = $0
+                    started?.resume()
+                    started = nil
+                }
+            }
+
+            func waitUntilStarted() async {
+                if response == nil { await withCheckedContinuation { started = $0 } }
+            }
+
+            func finish(with reply: String) {
+                response?.resume(returning: reply)
+                response = nil
+            }
+        }
+
+        let model = PausedModel()
+        let index = try makeIndex()
+        let shared = tmp.appendingPathComponent("shared/menu.json")
+        let mac = MenuService(index: index, builder: MenuBuilder(model: model), store: MenuStore(url: shared))
+        let phone = MenuService(index: index, store: MenuStore(url: shared))
+        let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+        async let rebuilding = mac.rebuild()
+        await model.waitUntilStarted()
+        var draft = phone.manualDraft(editing: false)
+        draft.title = "Manual during rebuild"
+        draft.itemIDs = ["c00"]
+        try phone.saveManual(draft, sizing: sizing)
+        await model.finish(with: good)
+        let menu = try await rebuilding
+        XCTAssertEqual(mac.state.menu?.bundles, menu.bundles)
+        XCTAssertEqual(mac.state.queue?.topic, "Manual during rebuild")
+        XCTAssertEqual(mac.recentTopics(), ["Manual during rebuild"])
+    }
+
     func testRebuildPickPersistAndProgress() async throws {
         let index = try makeIndex()
         let store = MenuStore(url: tmp.appendingPathComponent("menu.json"))

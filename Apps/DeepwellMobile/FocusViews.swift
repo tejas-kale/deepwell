@@ -27,6 +27,7 @@ struct FocusQueueList: View {
     let library: FocusLibrary
     /// iPad: the selected row drives the reader column. iPhone: nil, rows push with NavigationLink.
     var selection: Binding<String?>?
+    @State private var sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
 
     var body: some View {
         Group {
@@ -35,16 +36,29 @@ struct FocusQueueList: View {
                     list(queue: queue, progress: progress)
                 } else {
                     ContentUnavailableView {
-                        Label("Build a menu on your Mac", systemImage: "menucard")
+                        Label("No Current Focus", systemImage: "scope")
                     } description: {
-                        Text("Open Deepwell on your Mac, build this week's menu and pick a bundle. It appears here.")
+                        Text("Create a manual focus here or pick a bundle from the Weekly Menu on your Mac.")
                     }
                 }
             } else {
-                ProgressView("Reading this week's pick…")
+                ProgressView("Loading Current Focus…")
             }
         }
         .navigationTitle("Current Focus")
+        .safeAreaInset(edge: .top) {
+            if let session = library.focusSession {
+                ManualFocusActions(session: session, items: { library.allItems }, sizing: { sizing })
+                    .padding(8)
+            }
+        }
+        .task {
+            NSUbiquitousKeyValueStore.default.synchronize()
+            sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSUbiquitousKeyValueStore.didChangeExternallyNotification)) { _ in
+            sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
+        }
         .refreshable { library.refresh() }
     }
 
@@ -162,6 +176,7 @@ struct PinBadge: View {
                 .accessibilityLabel("Downloaded")
         case .downloading:
             Image(systemName: "arrow.down.circle.dotted").foregroundStyle(Ayu.accent)
+                // ui-smells: allow pulse — indicates an active iCloud download
                 .symbolEffect(.pulse)
                 .accessibilityLabel("Downloading")
         case .notDownloaded:

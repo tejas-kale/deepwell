@@ -40,6 +40,7 @@ final class LibraryModel {
     private var byPath: [String: IndexedItem] = [:]
     /// Bumped on every reload, so views can refresh things derived from item status (the week's progress).
     private(set) var revision = 0
+    private(set) var focusRevision = 0
 
     let folder: URL
     let location: LibraryLocation
@@ -81,6 +82,8 @@ final class LibraryModel {
                 if !failures.isEmpty { self?.errorMessage = "Could not merge iCloud conflicts in: \(failures.joined(separator: ", "))" }
                 self?.scheduleSync()
             }
+        }, onSharedStateChange: { [weak self] in
+            Task { @MainActor in self?.focusRevision += 1 }
         })
     }
 

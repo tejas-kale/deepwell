@@ -15,15 +15,25 @@ struct CurrentFocusView: View {
     var pane: FocusState<Pane?>.Binding
 
     var body: some View {
-        if browsingMenu || controller.state.queue == nil {
-            MenuView(controller: controller,
-                     back: controller.state.queue == nil ? nil : { browsingMenu = false },
-                     onPicked: { browsingMenu = false })
-                .focusable()
-                .focusEffectDisabled()
-                .focused(pane, equals: .list)
-        } else {
-            QueueView(controller: controller, library: library, selection: $selection, browseMenu: { browsingMenu = true }, pane: pane)
+        Group {
+            if browsingMenu || controller.state.queue == nil {
+                MenuView(controller: controller,
+                         back: controller.state.queue == nil ? nil : { browsingMenu = false },
+                         onPicked: { browsingMenu = false })
+                    .focusable()
+                    .focusEffectDisabled()
+                    .focused(pane, equals: .list)
+            } else {
+                QueueView(controller: controller, library: library, selection: $selection,
+                          browseMenu: { browsingMenu = true }, pane: pane)
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            ManualFocusActions(session: controller.focusSession, items: { controller.items },
+                               sizing: { FocusSizing(Preferences.shared.menu) }) {
+                browsingMenu = false
+            }
+            .padding(8)
         }
     }
 }
@@ -88,8 +98,10 @@ private struct QueueRow: View {
                     .foregroundStyle(row.status == .done ? AnyShapeStyle(.secondary) : AnyShapeStyle(Ayu.text))
                     .strikethrough(row.status == .done, color: .secondary)
                     .lineLimit(2)
-                Text(row.status == nil ? "No longer in the library" : row.entry.reason)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                if row.status == nil || !row.entry.reason.isEmpty {
+                    Text(row.status == nil ? "No longer in the library" : row.entry.reason)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                }
                 HStack(spacing: 6) {
                     if let type { Image(systemName: type.symbol) }
                     Text(formatMinutes(row.entry.minutes))
@@ -119,6 +131,7 @@ struct MenuView: View {
     /// Back to this week's bundle; nil when nothing is picked yet.
     let back: (() -> Void)?
     let onPicked: () -> Void
+    @State private var picking = false
 
     var body: some View {
         ScrollView {
@@ -139,9 +152,16 @@ struct MenuView: View {
                 if let e = controller.errorMessage { Text(e).foregroundStyle(Ayu.red) }
                 if let menu = controller.state.menu {
                     ForEach(Array(menu.bundles.enumerated()), id: \.offset) { n, bundle in
-                        BundleCard(bundle: bundle, isCurrent: controller.state.queue?.topic == bundle.topic) {
-                            controller.pick(n); onPicked()
+                        BundleCard(bundle: bundle, isCurrent: controller.state.queue?.manualID == nil
+                                   && controller.state.queue?.topic == bundle.topic) {
+                            picking = true
+                            Task {
+                                defer { picking = false }
+                                if await controller.pick(n) { onPicked() }
+                            }
                         }
+                        .disabled(picking || controller.focusSession.isSaving
+                                  || controller.focusSession.snapshot?.choices.isEmpty == false)
                     }
                 } else if !controller.isBuilding {
                     Text("No menu yet. Build one to get up to 5 topic bundles of at most 4 hours each, made from your unread captures.")

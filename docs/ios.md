@@ -1,7 +1,7 @@
 # iPhone/iPad app (ticket 15)
 
 `Apps/DeepwellMobile`, one iOS 26 target for iPhone and iPad. It opens the same iCloud container library as the Mac,
-shows this week's Current Focus from the Mac's pick, opens items in the shared reader, and writes status and progress
+shows the active Current Focus, creates and edits manual lists, opens items in the shared reader, and writes status and progress
 back to the item files. It is a companion, not a port: it never builds or picks menus (docs/menu.md).
 
 ## Identity and signing
@@ -43,8 +43,8 @@ FocusLibrary
   ├─ LibraryIndex  (Application Support/Deepwell/index.sqlite, per device, rebuilt from the .md files)
   ├─ LibrarySync   (scan; evicted files: download requested, row kept)
   ├─ LibraryWatcher (NSMetadataQuery): .md changes → sync; conflicts → ConflictResolver;
-  │                 .deepwell/ changes → re-read menu.json (tag-ops.jsonl changes → a sync that heals files)
-  ├─ SharedFilePresenter on menu.json (NSFilePresenter): a second "the Mac wrote a new pick" signal
+  │                 .deepwell/ changes → refresh Current Focus (tag-ops.jsonl changes → a sync that heals files)
+  ├─ SharedFilePresenter on menu.json (NSFilePresenter): also sees legacy picks
   └─ CurrentFocus.load (DeepwellMenu): MenuStore.load() only, then QueueProgress over the index's items
 MobileRootView
   ├─ compact width (iPhone, iPad Slide Over/narrow Split View): TabView, Current Focus, Library and Settings,
@@ -63,16 +63,10 @@ MobileReaderView ── DeepwellUI: ScrollProgressView, ArticleHeader, MarkdownB
 - **Index.** The same `LibraryIndex` and `LibrarySync` as the Mac, in the app's own Application Support. The watcher
   requests the download of every evicted `.md` (small files) so the index fills in. Narration folders and `issues/`
   are not downloaded, except for the Current Focus queue's (offline pinning, ticket 17). Until the first sync finishes, queue rows for items not indexed yet say "Loading from iCloud…".
-- **Current Focus.** `CurrentFocus` (DeepwellMenu) reads `<library>/.deepwell/menu.json` through `MenuStore.load()`.
-  The read is coordinated, so iCloud downloads an evicted copy first. It never calls `save`, never creates `.deepwell/`,
-  and has no `MenuService`/`MenuBuilder`. The queue keeps the Mac's pick order. Each row shows the title, type, length
-  (`MenuEntry.minutes`), the model's reason and the status. The header shows the topic, "n of m done", the
-  time-weighted `QueueProgress.fraction` and the minutes left. With no queue: "Build a menu on your Mac". It refreshes
-  when:
-  1. the watcher sees a `.deepwell/` file change (`LibraryWatcher(onSharedStateChange:)`, new);
-  2. the menu.json presenter gets `presentedItemDidChange`;
-  3. the app returns to the foreground, or on pull to refresh.
-  Progress re-derives on every index reload, without re-reading the file.
+- **Current Focus.** Generated picks and manual lists share the ordered queue, reader, progress and offline pinning.
+  The editor uses the time bounds and reading speed synced from Mac Settings. A local save is ready to use offline.
+  Updates from iCloud refresh the queue on `.deepwell/` changes, on reconnect, on foreground and on pull to refresh.
+  The per-device index supplies current status and time-weighted progress. See [Current Focus](menu.md#manual-current-focus-issue-47).
 - **Reader.** Articles and magazine articles (article text only; the PDF/EPUB issue view is Mac-only), YouTube (the
   embed, with link-out as the fallback, plus the transcript) and podcasts (`AVPlayer` plus the timestamped transcript;
   audio session `.playback`, foreground only). Articles and magazine articles can be listened to (ticket 17, below). The progress debounce is the Mac's, now shared as
@@ -176,7 +170,7 @@ iCloud ────────────────────────�
 - **"Splitting on Mac".** `FocusLibrary.pendingIssues` (after each index sync): markers in `issues/` whose issue id is
   on no indexed article. They show as a "Magazine issues" section at the top of the Library (it was at the top of Reading until that tab was removed). When the Mac's articles arrive
   the row disappears; they're ordinary `magazine-article` items from then on.
-- **The phone never splits, transcribes or writes `menu.json`.** The iOS app links DeepwellMagazines only for
+- **The phone hands splitting and transcription to the Mac.** The iOS app links DeepwellMagazines only for
   `IssueHandOff` / `PendingIssue` (and so PDFKit, which needs no purpose string). It never downloads evicted originals
   (`downloadsIssues` is off), only reads a marker when listing it.
 - **Device names** (`SharedConfig.deviceName`): "iPhone (3fa2c1)" / "<Mac name> (ab12cd)"; the short id is kept in each
@@ -220,7 +214,7 @@ iCloud ────────────────────────�
 - **Mac ↔ phone.** Chunks are shared by key, and the position syncs through `manifest.json` (coordinated
   read-merge-write, newer position wins). Stop on the Mac, open the article on the phone, press Listen, and it carries on
   from there. The same works the other way, and also on resume after a pause.
-- **Offline pinning.** Whenever menu.json or the index changes (and on foreground or pull to refresh),
+- **Offline pinning.** Whenever Current Focus or the index changes (and on foreground or pull to refresh),
   `FocusLibrary.pinFocus()` asks iCloud to download each queue item's `.md` and `.narration/` folder. Each Current Focus
   row shows a small badge: a green arrow when downloaded, a pulsing dotted arrow while downloading, a cloud when not
   downloaded yet.

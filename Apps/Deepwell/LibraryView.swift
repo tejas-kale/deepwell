@@ -78,20 +78,20 @@ struct LibraryView: View {
         }
         .ayuTheme()
         .task(id: model.index != nil) {
-            if menu == nil, let i = model.index { menu = MenuController(index: i, library: model.folder) }
-            // Reading nudge (docs/menu.md, Nudges): the launch check runs once the queue and the items are known.
-            if nudge == nil, let menu {
-                nudge = NudgeController {
-                    menu.refresh()
-                    return menu.currentFocus
-                }
-            }
+            if menu == nil, let i = model.index { menu = MenuController(index: i, location: model.location) }
             if let id = UserNotificationNudgeScheduler.pendingItemID { openNudgeItem(id) }
+        }
+        .task(id: menu?.state.queue != nil) {
+            // Wait for the first queue so the launch nudge can evaluate its actual pace.
+            if nudge == nil, let menu, menu.state.queue != nil {
+                nudge = NudgeController { await menu.focusForNudge() }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenNudgeItem)) { n in
             if let id = n.object as? String { openNudgeItem(id) }
         }
-        .onChange(of: model.revision) { menu?.refresh() }   // the week's progress follows item status
+        .onChange(of: model.revision) { menu?.refreshItems() }
+        .onChange(of: model.focusRevision) { menu?.focusSession.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenMenu)) { _ in openMenu() }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellBuildFocus)) { _ in
             openMenu()
@@ -127,7 +127,7 @@ struct LibraryView: View {
 
     private func sendToKindle(force: Bool = false) {
         guard let q = menu?.state.queue else {
-            kindle.notify("Pick a focus bundle first (Library > Weekly Menu).")
+            kindle.notify("Choose a Current Focus first.")
             return
         }
         if !force, let sent = kindle.lastSent(q) { resendDate = sent; return }

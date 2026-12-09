@@ -48,6 +48,7 @@ final class Preferences {
         menu = d.data(forKey: Self.menuKey).flatMap { try? JSONDecoder().decode(MenuSettings.self, from: $0) } ?? MenuSettings()
         narration = d.data(forKey: Self.narrationKey).flatMap { try? JSONDecoder().decode(NarrationSettings.self, from: $0) } ?? NarrationSettings()
         nudge = d.data(forKey: Self.nudgeKey).flatMap { try? JSONDecoder().decode(NudgeSettings.self, from: $0) } ?? NudgeSettings()
+        mirrorFocusSizing()
         mirrorNudge()   // the Mac is the only writer of the nudge settings: its values win over the store's
     }
 
@@ -63,7 +64,14 @@ final class Preferences {
     }
 
     private func saveMenu() {
-        if let data = try? JSONEncoder().encode(menu) { UserDefaults.standard.set(data, forKey: Self.menuKey) }
+        save(menu, Self.menuKey)
+        mirrorFocusSizing()
+    }
+
+    private func mirrorFocusSizing() {
+        let store = NSUbiquitousKeyValueStore.default
+        FocusSizing(menu).write(to: store)
+        store.synchronize()
     }
 
     /// Called for a deepwell://inbox wake-up.
