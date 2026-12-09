@@ -45,8 +45,9 @@ library. An offline save takes effect from the device cache immediately and uplo
 revisions remain available under **Resolve Focus Changes** until a chosen version reaches every device.
 
 The shared service tests simulate independent devices, offline relaunch, competing saves and resolution.
-`ManualFocusCreationTests` covers the live budget, title and tag search, the replacement explanation, the sheet
-actions on each platform, and that Edit Focus stays with the manual list while Resolve stays available in a conflict.
+`ManualFocusCreationTests` covers the budget, title and tag search, the replacement explanation, the creation
+actions each platform's sheet reads, and that Edit Focus stays with the manual list while Resolve stays available
+in a conflict. VoiceOver and the sheet layout on a device are still unchecked.
 Fixture-based iPhone and iPad UI runs create a list, rename it and open a queued article. Live iCloud delivery
 across physical devices is still unverified.
 
