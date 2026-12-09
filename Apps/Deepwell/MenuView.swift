@@ -13,28 +13,58 @@ struct CurrentFocusView: View {
     @Binding var selection: String?
     @Binding var browsingMenu: Bool
     var pane: FocusState<Pane?>.Binding
+    @State private var draft: ManualFocusDraft?
+    @State private var reviewing = false
 
     var body: some View {
-        Group {
-            if browsingMenu || controller.state.queue == nil {
-                MenuView(controller: controller,
-                         back: controller.state.queue == nil ? nil : { browsingMenu = false },
-                         onPicked: { browsingMenu = false })
-                    .focusable()
-                    .focusEffectDisabled()
-                    .focused(pane, equals: .list)
-            } else {
-                QueueView(controller: controller, library: library, selection: $selection,
-                          browseMenu: { browsingMenu = true }, pane: pane)
+        VStack(spacing: 0) {
+            columnHeader
+            if let snapshot = controller.focusSession.snapshot,
+               snapshot.hasUnavailableVersions || snapshot.offersResolveFocusChanges {
+                ManualFocusBanner(session: controller.focusSession, reviewing: $reviewing)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 4)
+            }
+            Group {
+                if browsingMenu || controller.state.queue == nil {
+                    MenuView(controller: controller,
+                             back: controller.state.queue == nil ? nil : { browsingMenu = false },
+                             onPicked: { browsingMenu = false })
+                        .focusable()
+                        .focusEffectDisabled()
+                        .focused(pane, equals: .list)
+                } else {
+                    QueueView(controller: controller, library: library, selection: $selection,
+                              browseMenu: { browsingMenu = true },
+                              onEdit: controller.focusSession.snapshot?.offersEditFocus == true ? editFocus : nil,
+                              pane: pane)
+                }
             }
         }
-        .safeAreaInset(edge: .top) {
-            ManualFocusActions(session: controller.focusSession, items: { controller.items },
-                               sizing: { FocusSizing(Preferences.shared.menu) }) {
-                browsingMenu = false
-            }
-            .padding(8)
+        .manualFocusSheets(draft: $draft, reviewing: $reviewing, session: controller.focusSession,
+                           items: { controller.items }, sizing: { FocusSizing(Preferences.shared.menu) }) {
+            browsingMenu = false
         }
+    }
+
+    private var columnHeader: some View {
+        HStack {
+            Text("Current Focus").font(.headline).foregroundStyle(Ayu.text)
+            Spacer()
+            if controller.focusSession.snapshot?.offersNewFocus == true {
+                NewFocusButton(enabled: !controller.focusSession.isSaving) {
+                    draft = controller.focusSession.snapshot?.manualDraft(editing: false)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func editFocus() {
+        guard let snapshot = controller.focusSession.snapshot, snapshot.offersEditFocus else { return }
+        draft = snapshot.manualDraft(editing: true)
     }
 }
 
@@ -44,6 +74,7 @@ private struct QueueView: View {
     let library: LibraryModel
     @Binding var selection: String?
     let browseMenu: () -> Void
+    var onEdit: (() -> Void)?
     var pane: FocusState<Pane?>.Binding
 
     var body: some View {
@@ -62,6 +93,10 @@ private struct QueueView: View {
                         HStack {
                             Text("\(p.doneCount) of \(p.rows.count) done · \(formatMinutes(remaining(p))) left")
                             Spacer()
+                            if let onEdit {
+                                Button("Edit Focus", action: onEdit)
+                                    .buttonStyle(.borderless)
+                            }
                             Button("Weekly Menu", action: browseMenu)
                                 .buttonStyle(.borderless)
                                 .help("See this week's menu, rebuild it or pick a different bundle")

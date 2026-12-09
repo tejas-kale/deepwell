@@ -28,6 +28,8 @@ struct FocusQueueList: View {
     /// iPad: the selected row drives the reader column. iPhone: nil, rows push with NavigationLink.
     var selection: Binding<String?>?
     @State private var sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
+    @State private var draft: ManualFocusDraft?
+    @State private var reviewing = false
 
     var body: some View {
         Group {
@@ -35,23 +37,31 @@ struct FocusQueueList: View {
                 if let queue = focus.queue, let progress = focus.progress {
                     list(queue: queue, progress: progress)
                 } else {
-                    ContentUnavailableView {
-                        Label("No Current Focus", systemImage: "scope")
-                    } description: {
-                        Text("Create a manual focus here or pick a bundle from the Weekly Menu on your Mac.")
+                    VStack(spacing: 12) {
+                        if showsFocusStatus { focusBanner }
+                        ContentUnavailableView {
+                            Label("No Current Focus", systemImage: "scope")
+                        } description: {
+                            Text("Create a manual focus here or pick a bundle from the Weekly Menu on your Mac.")
+                        }
                     }
                 }
             } else {
-                ProgressView("Loading Current Focus…")
+                VStack(spacing: 12) {
+                    if showsFocusStatus { focusBanner }
+                    ProgressView("Loading Current Focus…")
+                }
             }
         }
         .navigationTitle("Current Focus")
-        .safeAreaInset(edge: .top) {
-            if let session = library.focusSession {
-                ManualFocusActions(session: session, items: { library.allItems }, sizing: { sizing })
-                    .padding(8)
+        .toolbar {
+            if library.focusSession?.snapshot?.offersNewFocus == true {
+                ToolbarItem(placement: .primaryAction) {
+                    NewFocusButton(enabled: library.focusSession?.isSaving != true, action: beginNewFocus)
+                }
             }
         }
+        .modifier(FocusSheets(library: library, sizing: sizing, draft: $draft, reviewing: $reviewing))
         .task {
             NSUbiquitousKeyValueStore.default.synchronize()
             sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
@@ -92,7 +102,15 @@ struct FocusQueueList: View {
         let left = progress.rows.reduce(0.0) { $0 + Double($1.entry.minutes) * (1 - $1.progress) }
         return Section {
             VStack(alignment: .leading, spacing: 8) {
-                Text(queue.topic).font(.title3.weight(.semibold))
+                if showsFocusStatus { focusBanner }
+                HStack {
+                    Text(queue.topic).font(.title3.weight(.semibold))
+                    Spacer()
+                    if library.focusSession?.snapshot?.offersEditFocus == true {
+                        Button("Edit Focus", action: beginEdit)
+                            .buttonStyle(.borderless)
+                    }
+                }
                 ProgressView(value: progress.fraction).tint(Ayu.accent)
                 Text("\(progress.doneCount) of \(progress.rows.count) done · \(Int(progress.fraction * 100))% · \(Self.minutes(Int(left.rounded()))) left of \(Self.minutes(total))")
                     .font(.caption).foregroundStyle(.secondary)
@@ -132,8 +150,45 @@ struct FocusQueueList: View {
         .accessibilityLabel("\(n + 1). \(row.entry.title)")
     }
 
+    private var showsFocusStatus: Bool {
+        guard let snapshot = library.focusSession?.snapshot else { return false }
+        return snapshot.hasUnavailableVersions || snapshot.offersResolveFocusChanges
+    }
+
+    @ViewBuilder private var focusBanner: some View {
+        if let session = library.focusSession {
+            ManualFocusBanner(session: session, reviewing: $reviewing)
+        }
+    }
+
+    private func beginNewFocus() {
+        guard let snapshot = library.focusSession?.snapshot, snapshot.offersNewFocus else { return }
+        draft = snapshot.manualDraft(editing: false)
+    }
+
+    private func beginEdit() {
+        guard let snapshot = library.focusSession?.snapshot, snapshot.offersEditFocus else { return }
+        draft = snapshot.manualDraft(editing: true)
+    }
+
     static func minutes(_ m: Int) -> String {
         m < 60 ? "\(m) min" : (m % 60 == 0 ? "\(m / 60) h" : "\(m / 60) h \(m % 60) min")
+    }
+}
+
+private struct FocusSheets: ViewModifier {
+    let library: FocusLibrary
+    let sizing: FocusSizing
+    @Binding var draft: ManualFocusDraft?
+    @Binding var reviewing: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let session = library.focusSession {
+            content.manualFocusSheets(draft: $draft, reviewing: $reviewing, session: session,
+                                      items: { library.allItems }, sizing: { sizing })
+        } else {
+            content
+        }
     }
 }
 
