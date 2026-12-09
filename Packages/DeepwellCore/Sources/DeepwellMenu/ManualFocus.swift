@@ -39,6 +39,120 @@ public struct ManualFocusDraft: Identifiable, Sendable {
     let original: WeekQueue?
 }
 
+public enum ManualFocusDevice: Equatable, Sendable {
+    case iPhone
+    case iPad
+    case mac
+}
+
+public enum ManualFocusSheetPurpose: Equatable, Sendable {
+    case create
+    case edit
+}
+
+/// Cancel and confirm controls for the manual focus sheet. iPhone creation uses symbols;
+/// iPad uses titles; Mac keeps both in the bottom action row.
+public struct ManualFocusSheetActions: Equatable, Sendable {
+    public struct Button: Equatable, Sendable {
+        /// Visible title, and the VoiceOver label when the control is a symbol.
+        public let title: String
+        public let symbolName: String?
+        public let isEnabled: Bool
+    }
+
+    public static let newFocusTitle = "New Focus"
+    public static let newFocusSymbol = "plus"
+    public static let editFocusTitle = "Edit Focus"
+
+    public let title: String
+    public let leading: Button
+    public let trailing: Button
+    public let usesBottomActionRow: Bool
+
+    /// `problems` is the preview's full list, so an invalid draft disables confirm without a separate flag.
+    public init(device: ManualFocusDevice, purpose: ManualFocusSheetPurpose, problems: [String], saving: Bool = false) {
+        let creating = purpose == .create
+        let iconButtons = creating && device == .iPhone
+        title = creating ? Self.newFocusTitle : "Edit Current Focus"
+        leading = Button(title: "Cancel", symbolName: iconButtons ? "xmark" : nil, isEnabled: !saving)
+        trailing = Button(
+            title: creating ? "Create Focus" : "Save",
+            symbolName: iconButtons ? "checkmark" : nil,
+            isEnabled: problems.isEmpty && !saving
+        )
+        usesBottomActionRow = creating && device == .mac
+    }
+}
+
+/// Whether the sheet is still showing the draft. Cancel and a successful save dismiss it; a save error does not.
+public struct ManualFocusSaveState: Equatable, Sendable {
+    public var saving = false
+    public var error: String?
+    public private(set) var dismissed = false
+
+    public init() {}
+
+    public mutating func cancel() {
+        guard !saving else { return }
+        dismissed = true
+    }
+
+    public mutating func beginSave() {
+        saving = true
+        error = nil
+    }
+
+    public mutating func endSave(error message: String?) {
+        saving = false
+        if let message {
+            error = message
+        } else {
+            dismissed = true
+        }
+    }
+}
+
+public enum ManualFocusCopy {
+    /// Shown on a new sheet while another focus is already active. Editing keeps the same list.
+    public static func replacementNotice(hasActiveFocus: Bool, isEditing: Bool) -> String? {
+        guard hasActiveFocus, !isEditing else { return nil }
+        return "This replaces the active focus as Current Focus."
+    }
+}
+
+/// Title and tag search for the captures offered inside the focus sheet.
+public enum ManualFocusSearch {
+    public static func matching(_ candidates: [MenuCandidate], query: String) -> [MenuCandidate] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return candidates }
+        return candidates.filter { candidate in
+            candidate.title.localizedStandardContains(trimmed)
+                || candidate.tags.contains { $0.localizedStandardContains(trimmed) }
+        }
+    }
+
+    /// VoiceOver label for a row that adds a capture, including the minutes the sheet is budgeting.
+    public static func addLabel(for capture: MenuCandidate) -> String {
+        "Add \(capture.title), \(capture.minutes) min left"
+    }
+}
+
+/// Where a draft's remaining time sits against the inclusive shortest and longest bundle.
+public enum ManualFocusBudget: Equatable, Sendable {
+    case short(minutes: Int)
+    case withinRange
+    case over(minutes: Int)
+
+    /// Shown beside the capture controls while someone is still choosing.
+    public var note: String? {
+        switch self {
+        case .short(let minutes): "\(minutes) more min needed"
+        case .withinRange: nil
+        case .over(let minutes): "\(minutes) min over the limit"
+        }
+    }
+}
+
 public struct ManualFocusPreview: Sendable {
     public struct Row: Identifiable, Sendable {
         public let id: String
@@ -51,6 +165,9 @@ public struct ManualFocusPreview: Sendable {
     public let candidates: [MenuCandidate]
     public let remainingMinutes: Int
     public let problems: [String]
+    /// Problems other than the time budget. The sheet shows `budget.note` for the limits.
+    public let guidance: [String]
+    public let budget: ManualFocusBudget
     let entries: [MenuEntry]
 
     public static func evaluate(_ draft: ManualFocusDraft, items: [Item], sizing: FocusSizing) -> Self {
@@ -62,12 +179,17 @@ public struct ManualFocusPreview: Sendable {
         var entries: [MenuEntry] = []
         var seen = Set<String>()
         var problems: [String] = []
+        var guidance: [String] = []
+        func reject(_ message: String) {
+            problems.append(message)
+            guidance.append(message)
+        }
         if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            problems.append("Enter a title.")
+            reject("Enter a title.")
         }
         for id in draft.itemIDs {
             guard seen.insert(id).inserted else {
-                problems.append("Each capture can appear once.")
+                reject("Each capture can appear once.")
                 continue
             }
             let item = byID[id]
@@ -85,15 +207,25 @@ public struct ManualFocusPreview: Sendable {
                 entries.append(MenuEntry(itemID: id, title: title, minutes: minutes ?? 0, reason: ""))
             }
         }
-        if entries.count != rows.count { problems.append("Remove captures that are unavailable, completed outside this list or missing a duration.") }
+        if entries.count != rows.count {
+            reject("Remove captures that are unavailable, completed outside this list or missing a duration.")
+        }
         let total = rows.reduce(0) { total, row in
             let (minutes, overflow) = total.addingReportingOverflow(row.remainingMinutes ?? 0)
             return overflow ? Int.max : minutes
         }
-        if rows.isEmpty { problems.append("Add a capture.") }
-        if total < sizing.minimum { problems.append("Add time to reach \(sizing.minimum) min.") }
-        if total > sizing.maximum { problems.append("Remove time to stay within \(sizing.maximum) min.") }
-        return Self(rows: rows, candidates: candidates, remainingMinutes: total, problems: problems, entries: entries)
+        if rows.isEmpty { reject("Add a capture.") }
+        let budget: ManualFocusBudget
+        if total < sizing.minimum {
+            budget = .short(minutes: sizing.minimum - total)
+        } else if total > sizing.maximum {
+            budget = .over(minutes: total - sizing.maximum)
+        } else {
+            budget = .withinRange
+        }
+        if let note = budget.note { problems.append(note) }
+        return Self(rows: rows, candidates: candidates, remainingMinutes: total, problems: problems,
+                    guidance: guidance, budget: budget, entries: entries)
     }
 }
 
@@ -109,6 +241,27 @@ public struct FocusSnapshot: Equatable, Sendable {
     /// The available versions when independently saved changes compete.
     public let choices: [FocusVersion]
     public let hasUnavailableVersions: Bool
+
+    /// + New Focus stays in the column header or navigation toolbar, except while revisions conflict.
+    public var offersNewFocus: Bool { choices.isEmpty }
+    /// Edit Focus sits with the active manual list, and only when that list is not in conflict.
+    public var offersEditFocus: Bool { choices.isEmpty && queue?.manualID != nil }
+    /// Resolve Focus Changes stays available when independently saved revisions compete.
+    public var offersResolveFocusChanges: Bool { !choices.isEmpty }
+    /// Unavailable versions or a conflict, shown with the focus rather than in the New Focus row.
+    public var needsFocusAttention: Bool { hasUnavailableVersions || offersResolveFocusChanges }
+
+    /// A blank draft when New Focus is available. Nil while revisions conflict.
+    public func newFocusDraft() -> ManualFocusDraft? {
+        guard offersNewFocus else { return nil }
+        return manualDraft(editing: false)
+    }
+
+    /// The current manual list when Edit Focus is available.
+    public func editFocusDraft() -> ManualFocusDraft? {
+        guard offersEditFocus else { return nil }
+        return manualDraft(editing: true)
+    }
 
     public func manualDraft(editing: Bool) -> ManualFocusDraft {
         let original = editing && queue?.manualID != nil ? queue : nil

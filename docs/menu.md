@@ -21,12 +21,21 @@ Code: `Packages/DeepwellCore/Sources/DeepwellMenu`. App glue: `Apps/Deepwell/Men
 - **Queue:** Progress is derived from the index (`QueueProgress`, time-weighted). Rebuilding the menu keeps the
   active queue. Picking a generated bundle can replace a manual list and vice versa.
 
-## Manual Current Focus (issue 47)
+## Manual Current Focus (issue 47, simplified in issue 49)
 
-Choose **New Manual Focus** on Mac, iPhone or iPad. Enter a title, add eligible captures from the searchable picker
-and put them in reading order. The editor uses the inclusive **Shortest bundle** and **Longest bundle** bounds and
-the reading speed from Mac Settings. The three values sync through iCloud's key-value store. Completed captures
-remain visible at zero remaining minutes when you edit a manual list.
+Choose **+ New Focus** at the trailing edge of the Current Focus column header on Mac, or of the Current Focus
+navigation toolbar on iPhone and iPad. One sheet asks for a title, lists the captures in reading order, and searches
+eligible captures by title or tag in that same sheet. The remaining time and the inclusive **Shortest bundle** and
+**Longest bundle** stay beside those controls, including how many minutes are still needed or how far over the limit
+the draft is. **Create Focus** stays off until the title, the captures and those limits are valid. On iPhone the
+sheet's leading and trailing actions are the `xmark` and `checkmark` symbols, labelled Cancel and Create Focus. iPad
+uses those words in the toolbar. Mac presents a window-modal sheet with Cancel and Create Focus in the bottom action
+row.
+
+When a focus is already active, the sheet says that creating one replaces it as Current Focus. Cancel discards the
+draft. A save error leaves the draft open. **Edit Focus** stays with the active manual list. The editor uses the
+reading speed from Mac Settings. The three values sync through iCloud's key-value store. Completed captures remain
+visible at zero remaining minutes when you edit a manual list.
 
 Saving a new list starts a new reminder pace. Editing keeps the original start and updates the existing topic in
 recent history. Both origins use the same queue, reader, downloads and reminders.
@@ -36,6 +45,10 @@ library. An offline save takes effect from the device cache immediately and uplo
 revisions remain available under **Resolve Focus Changes** until a chosen version reaches every device.
 
 The shared service tests simulate independent devices, offline relaunch, competing saves and resolution.
+`ManualFocusCreationTests` covers the budget, title and tag search, the replacement explanation, the creation
+actions each platform's sheet reads (an invalid draft disables the iPhone tick), cancel and a failed save, and
+that Edit Focus stays with the manual list while Resolve stays available in a conflict. VoiceOver on an iPhone
+and the sheet layout on a device are still unchecked.
 Fixture-based iPhone and iPad UI runs create a list, rename it and open a queued article. Live iCloud delivery
 across physical devices is still unverified.
 

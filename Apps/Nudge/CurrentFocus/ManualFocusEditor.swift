@@ -1,43 +1,59 @@
 import DeepwellMenu
 import DeepwellModel
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
-struct ManualFocusActions: View {
-    let session: FocusSession
-    let items: () -> [Item]
-    let sizing: () -> FocusSizing
-    var onSaved: () -> Void = {}
-    @State private var draft: ManualFocusDraft?
-    @State private var reviewing = false
+struct NewFocusButton: View {
+    let enabled: Bool
+    let action: () -> Void
 
     var body: some View {
-        if let snapshot = session.snapshot {
-            VStack(spacing: 4) {
+        Button(ManualFocusSheetActions.newFocusTitle, systemImage: ManualFocusSheetActions.newFocusSymbol, action: action)
+            .disabled(!enabled)
+    }
+}
+
+struct ManualFocusBanner: View {
+    let session: FocusSession
+    @Binding var reviewing: Bool
+
+    var body: some View {
+        if session.snapshot?.needsFocusAttention == true, let snapshot = session.snapshot {
+            VStack(alignment: .leading, spacing: 4) {
                 if snapshot.hasUnavailableVersions {
                     Text("Some Current Focus versions are unavailable.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                HStack(spacing: 12) {
-                    if snapshot.choices.isEmpty {
-                        if snapshot.queue?.manualID != nil {
-                            Button("Edit Focus") { draft = snapshot.manualDraft(editing: true) }
-                        }
-                        Button("New Manual Focus") { draft = snapshot.manualDraft(editing: false) }
-                    } else {
-                        Button("Resolve Focus Changes", systemImage: "exclamationmark.circle") { reviewing = true }
-                    }
+                if snapshot.offersResolveFocusChanges {
+                    Button("Resolve Focus Changes", systemImage: "exclamationmark.circle") { reviewing = true }
                 }
             }
             .disabled(session.isSaving)
-            .sheet(item: $draft) { draft in
-                ManualFocusEditor(draft: draft, items: items, sizing: sizing) { draft in
-                    try await session.save(draft, sizing: sizing())
-                    onSaved()
-                }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+extension View {
+    func manualFocusSheets(
+        draft: Binding<ManualFocusDraft?>,
+        reviewing: Binding<Bool>,
+        session: FocusSession,
+        items: @escaping () -> [Item],
+        sizing: @escaping () -> FocusSizing,
+        onSaved: @escaping () -> Void = {}
+    ) -> some View {
+        sheet(item: draft) { draft in
+            ManualFocusEditor(draft: draft, items: items, sizing: sizing,
+                              hasActiveFocus: session.snapshot?.queue != nil) { draft in
+                try await session.save(draft, sizing: sizing())
+                onSaved()
             }
-            .sheet(isPresented: $reviewing) {
-                FocusConflictView(session: session, onSaved: onSaved)
-            }
+        }
+        .sheet(isPresented: reviewing) {
+            FocusConflictView(session: session, onSaved: onSaved)
         }
     }
 }
@@ -46,86 +62,164 @@ private struct ManualFocusEditor: View {
     @State var draft: ManualFocusDraft
     let items: () -> [Item]
     let sizing: () -> FocusSizing
+    let hasActiveFocus: Bool
     let save: (ManualFocusDraft) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var picking = false
-    @State private var saving = false
-    @State private var saveError: String?
+    @State private var adding = false
+    @State private var search = ""
+    @State private var saveState = ManualFocusSaveState()
 
     var body: some View {
         let limits = sizing()
         let preview = ManualFocusPreview.evaluate(draft, items: items(), sizing: limits)
+        let actions = ManualFocusSheetActions(
+            device: manualFocusDevice(),
+            purpose: draft.isEditing ? .edit : .create,
+            problems: preview.problems,
+            saving: saveState.saving
+        )
         NavigationStack {
             List {
                 Section("Title") {
-                    TextField("Focus title", text: $draft.title)
+                    TextField("Title", text: $draft.title)
+                        .accessibilityLabel("Title")
                 }
-                Section("Reading order") {
-                    ForEach(preview.rows) { row in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(row.title)
-                                if let minutes = row.remainingMinutes {
-                                    Text(row.status == .done ? "Completed" : "\(minutes) min left")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                } else {
-                                    Text("Unavailable").font(.caption).foregroundStyle(.secondary)
+                if let notice = ManualFocusCopy.replacementNotice(hasActiveFocus: hasActiveFocus, isEditing: draft.isEditing) {
+                    Section {
+                        Text(notice).font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                Section("Captures") {
+                    ForEach(preview.rows) { row in captureRow(row) }
+                    Button { adding.toggle() } label: {
+                        Label("Add Captures", systemImage: adding ? "chevron.down" : "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityAddTraits(adding ? .isSelected : [])
+                    if adding {
+                        TextField("Search titles and tags", text: $search)
+                            .accessibilityLabel("Search titles and tags")
+                        let matches = ManualFocusSearch.matching(preview.candidates, query: search)
+                            .filter { !draft.itemIDs.contains($0.id) }
+                        if matches.isEmpty {
+                            Text("No eligible captures").foregroundStyle(.secondary)
+                        }
+                        ForEach(matches, id: \.id) { capture in
+                            Button { draft.itemIDs.append(capture.id) } label: {
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(capture.title)
+                                        Text("\(capture.minutes) min left").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "plus.circle")
                                 }
+                                .contentShape(Rectangle())
                             }
-                            Spacer()
-                            Button { move(row.id, by: -1) } label: { Image(systemName: "arrow.up") }
-                                .accessibilityLabel("Move \(row.title) up")
-                                .disabled(row.id == draft.itemIDs.first)
-                            Button { move(row.id, by: 1) } label: { Image(systemName: "arrow.down") }
-                                .accessibilityLabel("Move \(row.title) down")
-                                .disabled(row.id == draft.itemIDs.last)
-                            Button(role: .destructive) { draft.itemIDs.removeAll { $0 == row.id } } label: {
-                                Image(systemName: "minus.circle")
-                            }
-                            .accessibilityLabel("Remove \(row.title)")
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(ManualFocusSearch.addLabel(for: capture))
                         }
-                        .buttonStyle(.borderless)
                     }
-                    Button("Add Captures", systemImage: "plus") { picking = true }
-                }
-                Section("Weekly time") {
-                    Text("\(preview.remainingMinutes) min left · \(limits.minimum)–\(limits.maximum) min allowed")
-                    ForEach(preview.problems, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
-                    if let saveError { Text(saveError).foregroundStyle(.red) }
                 }
             }
-            .navigationTitle(draft.isEditing ? "Edit Current Focus" : "New Manual Focus")
+            .navigationTitle(actions.title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        saving = true
-                        saveError = nil
-                        Task {
-                            defer { saving = false }
-                            do {
-                                try await save(draft)
-                                dismiss()
-                            } catch {
-                                saveError = error.localizedDescription
-                            }
-                        }
-                    }
-                    .disabled(!preview.problems.isEmpty || saving)
+                if !actions.usesBottomActionRow {
+                    let buttons = actionButtons(actions)
+                    ToolbarItem(placement: .cancellationAction) { buttons.cancel }
+                    ToolbarItem(placement: .confirmationAction) { buttons.confirm }
                 }
             }
-            .disabled(saving)
-            .sheet(isPresented: $picking) {
-                FocusCapturePicker(candidates: preview.candidates.filter { !draft.itemIDs.contains($0.id) }) {
-                    draft.itemIDs.append(contentsOf: $0)
-                }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                budgetBar(preview, limits: limits, actions: actions)
             }
+            .disabled(saveState.saving)
         }
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saveState.saving)
         #if os(macOS)
         .frame(minWidth: 520, minHeight: 470)
         #endif
+    }
+
+    private func captureRow(_ row: ManualFocusPreview.Row) -> some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text(row.title)
+                if let minutes = row.remainingMinutes {
+                    Text(row.status == .done ? "Completed" : "\(minutes) min left")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Unavailable").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Button { move(row.id, by: -1) } label: { Image(systemName: "arrow.up") }
+                .accessibilityLabel("Move \(row.title) up")
+                .disabled(row.id == draft.itemIDs.first)
+            Button { move(row.id, by: 1) } label: { Image(systemName: "arrow.down") }
+                .accessibilityLabel("Move \(row.title) down")
+                .disabled(row.id == draft.itemIDs.last)
+            Button(role: .destructive) { draft.itemIDs.removeAll { $0 == row.id } } label: {
+                Image(systemName: "minus.circle")
+            }
+            .accessibilityLabel("Remove \(row.title)")
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func budgetBar(_ preview: ManualFocusPreview, limits: FocusSizing, actions: ManualFocusSheetActions) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(preview.remainingMinutes) min left · \(limits.minimum)–\(limits.maximum) min allowed")
+                if let note = preview.budget.note { Text(note) }
+                ForEach(Array(preview.guidance.enumerated()), id: \.offset) { _, message in
+                    Text(message)
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+            if let saveError = saveState.error {
+                Text(saveError).font(.callout).foregroundStyle(.red)
+            }
+            if actions.usesBottomActionRow {
+                let buttons = actionButtons(actions, prominentConfirm: true)
+                HStack {
+                    Spacer()
+                    buttons.cancel
+                    buttons.confirm
+                }
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.thinMaterial)
+    }
+
+    private func actionButtons(_ actions: ManualFocusSheetActions, prominentConfirm: Bool = false) -> FocusSheetActionPair {
+        FocusSheetActionPair(actions: actions, prominentConfirm: prominentConfirm, onCancel: cancel, onConfirm: commit)
+    }
+
+    private func cancel() {
+        saveState.cancel()
+        if saveState.dismissed { dismiss() }
+    }
+
+    private func commit() {
+        saveState.beginSave()
+        Task {
+            do {
+                try await save(draft)
+                saveState.endSave(error: nil)
+            } catch {
+                saveState.endSave(error: error.localizedDescription)
+            }
+            if saveState.dismissed { dismiss() }
+        }
     }
 
     private func move(_ id: String, by offset: Int) {
@@ -134,58 +228,66 @@ private struct ManualFocusEditor: View {
     }
 }
 
-private struct FocusCapturePicker: View {
-    let candidates: [MenuCandidate]
-    let add: ([String]) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var search = ""
-    @State private var selected: [String] = []
+/// The same Cancel and confirm controls, placed in the toolbar or the Mac bottom row.
+private struct FocusSheetActionPair {
+    let actions: ManualFocusSheetActions
+    var prominentConfirm = false
+    let onCancel: () -> Void
+    let onConfirm: () -> Void
+
+    var cancel: FocusSheetButton {
+        FocusSheetButton(button: actions.leading, shortcut: .cancelAction, action: onCancel)
+    }
+
+    var confirm: FocusSheetButton {
+        FocusSheetButton(button: actions.trailing, shortcut: .defaultAction, prominent: prominentConfirm, action: onConfirm)
+    }
+}
+
+private struct FocusSheetButton: View {
+    let button: ManualFocusSheetActions.Button
+    let shortcut: KeyboardShortcut
+    var prominent = false
+    let action: () -> Void
 
     var body: some View {
-        let filtered = candidates.filter { candidate in
-            search.isEmpty || candidate.title.localizedStandardContains(search)
-                || candidate.tags.contains { $0.localizedStandardContains(search) }
-        }
-        NavigationStack {
-            List(filtered, id: \.id) { capture in
-                let checked = selected.contains(capture.id)
-                Button {
-                    if checked { selected.removeAll { $0 == capture.id } }
-                    else { selected.append(capture.id) }
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(capture.title)
-                            Text("\(capture.minutes) min left").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(checked ? .isSelected : [])
-            }
-            .overlay {
-                if filtered.isEmpty { ContentUnavailableView("No eligible captures", systemImage: "magnifyingglass") }
-            }
-            .navigationTitle("Add Captures")
-            .searchable(text: $search, prompt: "Search titles and tags")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(selected.isEmpty ? "Add" : "Add (\(selected.count))") {
-                        add(selected)
-                        dismiss()
-                    }
-                    .disabled(selected.isEmpty)
-                }
-            }
-        }
-        #if os(macOS)
-        .frame(minWidth: 410, minHeight: 400)
-        #endif
+        // keyboardShortcut on the Group is the Scene method on Mac, so the chrome
+        // is applied to the button through a ViewModifier.
+        labeled
+            .modifier(FocusSheetButtonChrome(shortcut: shortcut, prominent: prominent, enabled: button.isEnabled))
     }
+
+    @ViewBuilder private var labeled: some View {
+        if let symbol = button.symbolName {
+            Button(action: action) { Image(systemName: symbol) }
+                .accessibilityLabel(button.title)
+        } else {
+            Button(button.title, action: action)
+        }
+    }
+}
+
+/// Shortcut, style, and enabled state shared by the symbol and title forms of a sheet button.
+private struct FocusSheetButtonChrome: ViewModifier {
+    let shortcut: KeyboardShortcut
+    let prominent: Bool
+    let enabled: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if prominent {
+            content.keyboardShortcut(shortcut).buttonStyle(.borderedProminent).disabled(!enabled)
+        } else {
+            content.keyboardShortcut(shortcut).disabled(!enabled)
+        }
+    }
+}
+
+private func manualFocusDevice() -> ManualFocusDevice {
+    #if os(iOS)
+    UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone
+    #else
+    .mac
+    #endif
 }
 
 private struct FocusConflictView: View {
