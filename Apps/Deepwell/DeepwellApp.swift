@@ -28,8 +28,11 @@ struct DeepwellApp: App {
                 Button("Focus Reader") { focus(.reader) }.keyboardShortcut("3", modifiers: .command)
             }
             CommandMenu("Library") {
-                Button("Build New Focus") { NotificationCenter.default.post(name: .deepwellBuildFocus, object: nil) }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                Menu("Build New Focus") {
+                    Button("Automatic") { NotificationCenter.default.post(name: .deepwellBuildFocus, object: nil) }
+                        .keyboardShortcut("n", modifiers: [.command, .shift])
+                    Button("Manual") { NotificationCenter.default.post(name: .deepwellNewManualFocus, object: nil) }
+                }
                 Button("Weekly Menu") { NotificationCenter.default.post(name: .deepwellOpenMenu, object: nil) }
                     .keyboardShortcut("m", modifiers: [.command, .shift])
                 Button("Manage Tags…") { NotificationCenter.default.post(name: .deepwellManageTags, object: nil) }

@@ -68,6 +68,7 @@ private struct ManualFocusEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var adding = false
     @State private var search = ""
+    @State private var picker = ManualFocusCapturePicker()
     @State private var saveState = ManualFocusSaveState()
 
     var body: some View {
@@ -79,6 +80,108 @@ private struct ManualFocusEditor: View {
             problems: preview.problems,
             saving: saveState.saving
         )
+        Group {
+            #if os(macOS)
+            if actions.usesBottomActionRow {
+                macCreateBody(preview: preview, limits: limits, actions: actions)
+            } else {
+                standardBody(preview: preview, limits: limits, actions: actions)
+            }
+            #else
+            standardBody(preview: preview, limits: limits, actions: actions)
+            #endif
+        }
+        .interactiveDismissDisabled(saveState.saving)
+        #if os(macOS)
+        .frame(minWidth: 520, minHeight: 470)
+        #endif
+    }
+
+    #if os(macOS)
+    private func macCreateBody(
+        preview: ManualFocusPreview,
+        limits: FocusSizing,
+        actions: ManualFocusSheetActions
+    ) -> some View {
+        let buttons = actionButtons(actions, prominentConfirm: true)
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(actions.title)
+                .font(.headline)
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 12)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    TextField("", text: $draft.title, prompt: Text("Focus title"))
+                        .textFieldStyle(.plain)
+                        .font(.title3)
+                        .accessibilityLabel("Focus title")
+                    if !preview.rows.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(preview.rows) { row in
+                                captureRow(row)
+                            }
+                        }
+                    }
+                    Button {
+                        adding = true
+                    } label: {
+                        Label("Add Captures", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .popover(isPresented: $adding, arrowEdge: .bottom) {
+                        MacCapturePickerPopover(
+                            candidates: preview.candidates,
+                            confirmedIDs: draft.itemIDs,
+                            picker: $picker,
+                            onCancel: {
+                                picker.cancel()
+                                adding = false
+                            },
+                            onFinish: {
+                                picker.finish(into: &draft)
+                                adding = false
+                            }
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                if let saveError = saveState.error {
+                    Text(saveError)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                }
+                HStack {
+                    Text(ManualFocusCopy.timeIndicator(remainingMinutes: preview.remainingMinutes, limits: limits))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Spacer()
+                    buttons.cancel
+                    buttons.confirm
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+        }
+        .disabled(saveState.saving)
+        .onChange(of: adding) { _, isPresented in
+            if !isPresented { picker.cancel() }
+        }
+    }
+    #endif
+
+    private func standardBody(
+        preview: ManualFocusPreview,
+        limits: FocusSizing,
+        actions: ManualFocusSheetActions
+    ) -> some View {
         NavigationStack {
             List {
                 Section("Title") {
@@ -128,21 +231,15 @@ private struct ManualFocusEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                if !actions.usesBottomActionRow {
-                    let buttons = actionButtons(actions)
-                    ToolbarItem(placement: .cancellationAction) { buttons.cancel }
-                    ToolbarItem(placement: .confirmationAction) { buttons.confirm }
-                }
+                let buttons = actionButtons(actions)
+                ToolbarItem(placement: .cancellationAction) { buttons.cancel }
+                ToolbarItem(placement: .confirmationAction) { buttons.confirm }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                budgetBar(preview, limits: limits, actions: actions)
+                budgetBar(preview, limits: limits)
             }
             .disabled(saveState.saving)
         }
-        .interactiveDismissDisabled(saveState.saving)
-        #if os(macOS)
-        .frame(minWidth: 520, minHeight: 470)
-        #endif
     }
 
     private func captureRow(_ row: ManualFocusPreview.Row) -> some View {
@@ -157,13 +254,13 @@ private struct ManualFocusEditor: View {
                 }
             }
             Spacer()
-            Button { move(row.id, by: -1) } label: { Image(systemName: "arrow.up") }
+            Button { draft.moveItem(row.id, by: -1) } label: { Image(systemName: "arrow.up") }
                 .accessibilityLabel("Move \(row.title) up")
                 .disabled(row.id == draft.itemIDs.first)
-            Button { move(row.id, by: 1) } label: { Image(systemName: "arrow.down") }
+            Button { draft.moveItem(row.id, by: 1) } label: { Image(systemName: "arrow.down") }
                 .accessibilityLabel("Move \(row.title) down")
                 .disabled(row.id == draft.itemIDs.last)
-            Button(role: .destructive) { draft.itemIDs.removeAll { $0 == row.id } } label: {
+            Button(role: .destructive) { draft.removeItem(row.id) } label: {
                 Image(systemName: "minus.circle")
             }
             .accessibilityLabel("Remove \(row.title)")
@@ -171,7 +268,7 @@ private struct ManualFocusEditor: View {
         .buttonStyle(.borderless)
     }
 
-    private func budgetBar(_ preview: ManualFocusPreview, limits: FocusSizing, actions: ManualFocusSheetActions) -> some View {
+    private func budgetBar(_ preview: ManualFocusPreview, limits: FocusSizing) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(preview.remainingMinutes) min left · \(limits.minimum)–\(limits.maximum) min allowed")
@@ -185,14 +282,6 @@ private struct ManualFocusEditor: View {
             .accessibilityElement(children: .combine)
             if let saveError = saveState.error {
                 Text(saveError).font(.callout).foregroundStyle(.red)
-            }
-            if actions.usesBottomActionRow {
-                let buttons = actionButtons(actions, prominentConfirm: true)
-                HStack {
-                    Spacer()
-                    buttons.cancel
-                    buttons.confirm
-                }
             }
         }
         .padding()
@@ -221,12 +310,66 @@ private struct ManualFocusEditor: View {
             if saveState.dismissed { dismiss() }
         }
     }
+}
 
-    private func move(_ id: String, by offset: Int) {
-        guard let index = draft.itemIDs.firstIndex(of: id), draft.itemIDs.indices.contains(index + offset) else { return }
-        draft.itemIDs.swapAt(index, index + offset)
+#if os(macOS)
+private struct MacCapturePickerPopover: View {
+    let candidates: [MenuCandidate]
+    let confirmedIDs: [String]
+    @Binding var picker: ManualFocusCapturePicker
+    let onCancel: () -> Void
+    let onFinish: () -> Void
+
+    var body: some View {
+        let matches = picker.available(from: candidates, excluding: confirmedIDs)
+        VStack(alignment: .leading, spacing: 0) {
+            TextField("Search titles and tags", text: $picker.query)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Search titles and tags")
+                .padding(12)
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if matches.isEmpty {
+                        Text("No eligible captures")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        ForEach(matches, id: \.id) { capture in
+                            Toggle(isOn: Binding(
+                                get: { picker.isSelected(capture.id) },
+                                set: { _ in picker.toggle(capture.id) }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(capture.title)
+                                        .lineLimit(2)
+                                    Text("\(capture.minutes) min left")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .toggleStyle(.checkbox)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(12)
+            }
+            Divider()
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("Finish", action: onFinish)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(12)
+        }
+        .frame(width: 340, height: 320)
     }
 }
+#endif
 
 /// The same Cancel and confirm controls, placed in the toolbar or the Mac bottom row.
 private struct FocusSheetActionPair {

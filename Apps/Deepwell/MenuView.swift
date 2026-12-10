@@ -12,17 +12,16 @@ struct CurrentFocusView: View {
     let library: LibraryModel
     @Binding var selection: String?
     @Binding var browsingMenu: Bool
+    @Binding var draft: ManualFocusDraft?
+    @Binding var reviewing: Bool
     var pane: FocusState<Pane?>.Binding
-    @State private var draft: ManualFocusDraft?
-    @State private var reviewing = false
 
     var body: some View {
         VStack(spacing: 0) {
-            columnHeader
             if controller.focusSession.snapshot?.needsFocusAttention == true {
                 ManualFocusBanner(session: controller.focusSession, reviewing: $reviewing)
                     .padding(.horizontal, 12)
-                    .padding(.bottom, 4)
+                    .padding(.vertical, 8)
             }
             Group {
                 if browsingMenu || controller.state.queue == nil {
@@ -40,25 +39,6 @@ struct CurrentFocusView: View {
                 }
             }
         }
-        .manualFocusSheets(draft: $draft, reviewing: $reviewing, session: controller.focusSession,
-                           items: { controller.items }, sizing: { FocusSizing(Preferences.shared.menu) }) {
-            browsingMenu = false
-        }
-    }
-
-    private var columnHeader: some View {
-        HStack {
-            Text("Current Focus").font(.headline).foregroundStyle(Ayu.text)
-            Spacer()
-            if controller.focusSession.snapshot?.offersNewFocus == true {
-                NewFocusButton(enabled: !controller.focusSession.isSaving) {
-                    draft = controller.focusSession.snapshot?.newFocusDraft()
-                }
-                .buttonStyle(.borderless)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
     }
 
     private func editFocus() {
