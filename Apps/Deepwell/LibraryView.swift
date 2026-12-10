@@ -24,8 +24,7 @@ struct LibraryView: View {
     @State private var selection: String?
     @State private var menu: MenuController?
     @State private var nudge: NudgeController?
-    @State private var browsingMenu = false
-    @State private var manualDraft: ManualFocusDraft?
+    @State private var focusFlow = MacBuildFocusState()
     @State private var reviewingFocus = false
     @State private var showTags = false
     @State private var columns = NavigationSplitViewVisibility.all
@@ -56,7 +55,7 @@ struct LibraryView: View {
             Group {
                 if showsFocus, let menu {
                     CurrentFocusView(controller: menu, library: model, selection: $selection,
-                                     browsingMenu: $browsingMenu, draft: $manualDraft,
+                                     browsingMenu: $focusFlow.browsingMenu, draft: $focusFlow.manualDraft,
                                      reviewing: $reviewingFocus, pane: $pane)
                 } else {
                     ItemList(model: model, selection: $selection, pane: $pane)
@@ -85,7 +84,20 @@ struct LibraryView: View {
         .ayuTheme()
         .task(id: model.index != nil) {
             if menu == nil, let i = model.index { menu = MenuController(index: i, location: model.location) }
+            if focusFlow.flushPendingAutomatic(isReady: menu != nil) {
+                openMenu()
+                menu?.rebuild()
+            }
+            if focusFlow.flushPendingManual(snapshot: menu?.focusSession.snapshot, isSaving: menu?.focusSession.isSaving ?? false) {
+                showCurrentFocus(browsingMenu: false)
+            }
             if let id = UserNotificationNudgeScheduler.pendingItemID { openNudgeItem(id) }
+        }
+        .onChange(of: menu?.focusSession.snapshot != nil) { _, ready in
+            guard ready else { return }
+            if focusFlow.flushPendingManual(snapshot: menu?.focusSession.snapshot, isSaving: menu?.focusSession.isSaving ?? false) {
+                showCurrentFocus(browsingMenu: false)
+            }
         }
         .task(id: menu?.state.queue != nil) {
             // Wait for the first queue so the launch nudge can evaluate its actual pace.
@@ -101,7 +113,9 @@ struct LibraryView: View {
         .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenMenu)) { _ in openMenu() }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellBuildFocus)) { _ in
             openMenu()
-            menu?.rebuild()   // no-op while a build is already running
+            if focusFlow.triggerAutomatic(isReady: menu != nil) {
+                menu?.rebuild()   // no-op while a build is already running
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellNewManualFocus)) { _ in
             openManualFocus()
@@ -121,7 +135,8 @@ struct LibraryView: View {
             Text("It was already sent on \(resendDate?.formatted(date: .abbreviated, time: .shortened) ?? "").")
         }
         .sheet(isPresented: $showTags) { TagsView(model: model).ayuTheme() }
-        .modifier(MacFocusSheets(menu: menu, draft: $manualDraft, reviewing: $reviewingFocus) {
+        .modifier(MacFocusSheets(menu: menu, draft: $focusFlow.manualDraft, reviewing: $reviewingFocus) {
+            focusFlow.didSaveFocus()
             showCurrentFocus(browsingMenu: false)
         })
         .safeAreaInset(edge: .bottom) {
@@ -159,11 +174,12 @@ struct LibraryView: View {
     private func openMenu() { showCurrentFocus(browsingMenu: true) }
 
     private func openManualFocus() {
-        guard let menu, !menu.focusSession.isSaving else { return }
-        menu.refresh()
-        if let draft = menu.focusSession.snapshot?.newFocusDraft() {
-            manualDraft = draft
-        } else if menu.focusSession.snapshot?.offersResolveFocusChanges == true {
+        let shouldRevealConflict = focusFlow.triggerManual(
+            snapshot: menu?.focusSession.snapshot,
+            isSaving: menu?.focusSession.isSaving ?? false
+        )
+        menu?.refresh()
+        if shouldRevealConflict {
             showCurrentFocus(browsingMenu: false)
         }
     }
@@ -173,7 +189,7 @@ struct LibraryView: View {
         menu?.refresh()
         model.searchText = ""
         model.section = .focus
-        self.browsingMenu = browsingMenu
+        focusFlow.browsingMenu = browsingMenu
     }
 }
 

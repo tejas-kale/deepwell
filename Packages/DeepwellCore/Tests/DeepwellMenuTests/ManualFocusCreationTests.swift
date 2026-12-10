@@ -120,6 +120,49 @@ final class ManualFocusCreationTests: XCTestCase {
         XCTAssertEqual(focusDraft.itemIDs, ["3", "2"])
     }
 
+    func testMacLibraryMenuAutomaticOpensWeeklyMenuAndManualOpensNewFocus() {
+        var flow = MacBuildFocusState()
+        XCTAssertFalse(ManualFocusSheetActions.showsNewFocusInCurrentFocus(device: .mac))
+        XCTAssertTrue(ManualFocusSheetActions.showsNewFocusInCurrentFocus(device: .iPhone))
+        XCTAssertTrue(ManualFocusSheetActions.showsNewFocusInCurrentFocus(device: .iPad))
+
+        // Automatic before menu is ready defers rebuild and opens Weekly Menu once ready.
+        XCTAssertFalse(flow.triggerAutomatic(isReady: false))
+        XCTAssertTrue(flow.browsingMenu)
+        XCTAssertTrue(flow.pendingAutomatic)
+        XCTAssertTrue(flow.flushPendingAutomatic(isReady: true))
+        XCTAssertFalse(flow.pendingAutomatic)
+        XCTAssertTrue(flow.browsingMenu)
+
+        // Manual before the first focus snapshot arrives defers until snapshot is available.
+        let clear = FocusSnapshot(queue: nil, revision: nil, choices: [], hasUnavailableVersions: false)
+        XCTAssertFalse(flow.triggerManual(snapshot: nil, isSaving: false))
+        XCTAssertNil(flow.manualDraft)
+        XCTAssertTrue(flow.pendingManual)
+
+        XCTAssertFalse(flow.flushPendingManual(snapshot: clear, isSaving: false))
+        XCTAssertFalse(flow.pendingManual)
+        XCTAssertEqual(flow.manualDraft?.isEditing, false)
+
+        // Saving returns to Current Focus (exits Weekly Menu).
+        flow.didSaveFocus()
+        XCTAssertFalse(flow.browsingMenu)
+
+        // Manual during a conflict reveals Current Focus so conflict resolution is visible.
+        let when = Date(timeIntervalSince1970: 1_700_000_000)
+        let manual = WeekQueue(weekStart: when, pickedAt: when, topic: "Manual", entries: [], manualID: UUID())
+        let generated = WeekQueue(weekStart: when, pickedAt: when, topic: "Generated", entries: [], manualID: nil)
+        let local = FocusVersion(id: UUID(), queue: manual, savedOnThisDevice: true)
+        let other = FocusVersion(id: UUID(), queue: generated, savedOnThisDevice: false)
+        let conflict = FocusSnapshot(queue: manual, revision: local.id, choices: [local, other], hasUnavailableVersions: false)
+
+        flow.manualDraft = nil
+        flow.browsingMenu = true
+        XCTAssertTrue(flow.triggerManual(snapshot: conflict, isSaving: false))
+        XCTAssertNil(flow.manualDraft)
+        XCTAssertFalse(flow.browsingMenu)
+    }
+
     func testCreationSheetActionsMatchEachPlatform() {
         let phone = ManualFocusSheetActions(device: .iPhone, purpose: .create, problems: ["Enter a title."])
         XCTAssertEqual(phone.title, "New Focus")

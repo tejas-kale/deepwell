@@ -231,14 +231,12 @@ private struct ManualFocusEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                if !actions.usesBottomActionRow {
-                    let buttons = actionButtons(actions)
-                    ToolbarItem(placement: .cancellationAction) { buttons.cancel }
-                    ToolbarItem(placement: .confirmationAction) { buttons.confirm }
-                }
+                let buttons = actionButtons(actions)
+                ToolbarItem(placement: .cancellationAction) { buttons.cancel }
+                ToolbarItem(placement: .confirmationAction) { buttons.confirm }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                budgetBar(preview, limits: limits, actions: actions)
+                budgetBar(preview, limits: limits)
             }
             .disabled(saveState.saving)
         }
@@ -270,7 +268,7 @@ private struct ManualFocusEditor: View {
         .buttonStyle(.borderless)
     }
 
-    private func budgetBar(_ preview: ManualFocusPreview, limits: FocusSizing, actions: ManualFocusSheetActions) -> some View {
+    private func budgetBar(_ preview: ManualFocusPreview, limits: FocusSizing) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(preview.remainingMinutes) min left · \(limits.minimum)–\(limits.maximum) min allowed")
@@ -284,14 +282,6 @@ private struct ManualFocusEditor: View {
             .accessibilityElement(children: .combine)
             if let saveError = saveState.error {
                 Text(saveError).font(.callout).foregroundStyle(.red)
-            }
-            if actions.usesBottomActionRow {
-                let buttons = actionButtons(actions, prominentConfirm: true)
-                HStack {
-                    Spacer()
-                    buttons.cancel
-                    buttons.confirm
-                }
             }
         }
         .padding()

@@ -73,6 +73,11 @@ public struct ManualFocusSheetActions: Equatable, Sendable {
     public static let newFocusSymbol = "plus"
     public static let editFocusTitle = "Edit Focus"
 
+    /// Current Focus shows New Focus on iPhone and iPad; Mac moves creation to Library → Build New Focus.
+    public static func showsNewFocusInCurrentFocus(device: ManualFocusDevice) -> Bool {
+        device != .mac
+    }
+
     public let title: String
     public let leading: Button
     public let trailing: Button
@@ -187,6 +192,65 @@ public struct ManualFocusCapturePicker: Equatable, Sendable {
     public mutating func cancel() {
         pendingIDs.removeAll()
         query = ""
+    }
+}
+
+/// Mac Library → Build New Focus command routing (Automatic vs Manual) and startup deferral.
+public struct MacBuildFocusState: Sendable {
+    public var browsingMenu = false
+    public var manualDraft: ManualFocusDraft?
+    public private(set) var pendingManual = false
+    public private(set) var pendingAutomatic = false
+
+    public init() {}
+
+    /// Opens the Weekly Menu and returns `true` when the menu controller is ready to start a rebuild.
+    public mutating func triggerAutomatic(isReady: Bool) -> Bool {
+        browsingMenu = true
+        guard isReady else {
+            pendingAutomatic = true
+            return false
+        }
+        pendingAutomatic = false
+        return true
+    }
+
+    /// Opens the New Focus sheet once the focus snapshot is ready. Returns `true` when Current Focus
+    /// should be revealed to show conflict resolution instead of opening a new draft.
+    public mutating func triggerManual(snapshot: FocusSnapshot?, isSaving: Bool) -> Bool {
+        guard !isSaving else { return false }
+        guard let snapshot else {
+            pendingManual = true
+            return false
+        }
+        pendingManual = false
+        if let draft = snapshot.newFocusDraft() {
+            manualDraft = draft
+            return false
+        }
+        if snapshot.offersResolveFocusChanges {
+            browsingMenu = false
+            return true
+        }
+        return false
+    }
+
+    /// Runs a deferred Automatic rebuild once the menu controller is ready.
+    public mutating func flushPendingAutomatic(isReady: Bool) -> Bool {
+        guard pendingAutomatic, isReady else { return false }
+        pendingAutomatic = false
+        browsingMenu = true
+        return true
+    }
+
+    /// Runs a deferred Manual request once the first focus snapshot arrives.
+    public mutating func flushPendingManual(snapshot: FocusSnapshot?, isSaving: Bool) -> Bool {
+        guard pendingManual else { return false }
+        return triggerManual(snapshot: snapshot, isSaving: isSaving)
+    }
+
+    public mutating func didSaveFocus() {
+        browsingMenu = false
     }
 }
 
