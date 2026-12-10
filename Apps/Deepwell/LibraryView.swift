@@ -8,8 +8,10 @@ import DeepwellMenu
 extension Notification.Name {
     /// Library > Weekly Menu: show the menu in the Current Focus column.
     static let deepwellOpenMenu = Notification.Name("deepwell.openMenu")
-    /// Library > Build New Focus: rebuild the menu and show it, ready to pick the new focus.
+    /// Library > Build New Focus > Automatic: rebuild the menu and show it, ready to pick the new focus.
     static let deepwellBuildFocus = Notification.Name("deepwell.buildFocus")
+    /// Library > Build New Focus > Manual: open the New Focus sheet.
+    static let deepwellNewManualFocus = Notification.Name("deepwell.newManualFocus")
     static let deepwellManageTags = Notification.Name("deepwell.manageTags")
     static let deepwellRebuildIndex = Notification.Name("deepwell.rebuildIndex")
     /// Library > Send Focus to Kindle.
@@ -23,6 +25,8 @@ struct LibraryView: View {
     @State private var menu: MenuController?
     @State private var nudge: NudgeController?
     @State private var browsingMenu = false
+    @State private var manualDraft: ManualFocusDraft?
+    @State private var reviewingFocus = false
     @State private var showTags = false
     @State private var columns = NavigationSplitViewVisibility.all
     @FocusState private var pane: Pane?
@@ -51,7 +55,9 @@ struct LibraryView: View {
         } content: {
             Group {
                 if showsFocus, let menu {
-                    CurrentFocusView(controller: menu, library: model, selection: $selection, browsingMenu: $browsingMenu, pane: $pane)
+                    CurrentFocusView(controller: menu, library: model, selection: $selection,
+                                     browsingMenu: $browsingMenu, draft: $manualDraft,
+                                     reviewing: $reviewingFocus, pane: $pane)
                 } else {
                     ItemList(model: model, selection: $selection, pane: $pane)
                 }
@@ -97,6 +103,9 @@ struct LibraryView: View {
             openMenu()
             menu?.rebuild()   // no-op while a build is already running
         }
+        .onReceive(NotificationCenter.default.publisher(for: .deepwellNewManualFocus)) { _ in
+            openManualFocus()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellManageTags)) { _ in showTags = true }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellRebuildIndex)) { _ in model.rebuildIndex() }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellFocusPane)) { n in
@@ -112,6 +121,9 @@ struct LibraryView: View {
             Text("It was already sent on \(resendDate?.formatted(date: .abbreviated, time: .shortened) ?? "").")
         }
         .sheet(isPresented: $showTags) { TagsView(model: model).ayuTheme() }
+        .modifier(MacFocusSheets(menu: menu, draft: $manualDraft, reviewing: $reviewingFocus) {
+            showCurrentFocus(browsingMenu: false)
+        })
         .safeAreaInset(edge: .bottom) {
             if let msg = model.errorMessage { Text(msg).font(.caption).foregroundStyle(Ayu.red).padding(4) }
             else if let s = kindle.status {
@@ -146,12 +158,39 @@ struct LibraryView: View {
 
     private func openMenu() { showCurrentFocus(browsingMenu: true) }
 
+    private func openManualFocus() {
+        guard let menu, !menu.focusSession.isSaving else { return }
+        menu.refresh()
+        if let draft = menu.focusSession.snapshot?.newFocusDraft() {
+            manualDraft = draft
+        } else if menu.focusSession.snapshot?.offersResolveFocusChanges == true {
+            showCurrentFocus(browsingMenu: false)
+        }
+    }
+
     /// The Current Focus column, freshly refreshed and out of any search; `browsingMenu` shows the menu in it.
     private func showCurrentFocus(browsingMenu: Bool) {
         menu?.refresh()
         model.searchText = ""
         model.section = .focus
         self.browsingMenu = browsingMenu
+    }
+}
+
+private struct MacFocusSheets: ViewModifier {
+    let menu: MenuController?
+    @Binding var draft: ManualFocusDraft?
+    @Binding var reviewing: Bool
+    let onSaved: () -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let menu {
+            content.manualFocusSheets(draft: $draft, reviewing: $reviewing, session: menu.focusSession,
+                                      items: { menu.items }, sizing: { FocusSizing(Preferences.shared.menu) },
+                                      onSaved: onSaved)
+        } else {
+            content
+        }
     }
 }
 

@@ -21,21 +21,13 @@ Code: `Packages/DeepwellCore/Sources/DeepwellMenu`. App glue: `Apps/Deepwell/Men
 - **Queue:** Progress is derived from the index (`QueueProgress`, time-weighted). Rebuilding the menu keeps the
   active queue. Picking a generated bundle can replace a manual list and vice versa.
 
-## Manual Current Focus (issue 47, simplified in issue 49)
+## Manual Current Focus (issue 47, simplified in issues 49 and 51)
 
-Choose **+ New Focus** at the trailing edge of the Current Focus column header on Mac, or of the Current Focus
-navigation toolbar on iPhone and iPad. One sheet asks for a title, lists the captures in reading order, and searches
-eligible captures by title or tag in that same sheet. The remaining time and the inclusive **Shortest bundle** and
-**Longest bundle** stay beside those controls, including how many minutes are still needed or how far over the limit
-the draft is. **Create Focus** stays off until the title, the captures and those limits are valid. On iPhone the
-sheet's leading and trailing actions are the `xmark` and `checkmark` symbols, labelled Cancel and Create Focus. iPad
-uses those words in the toolbar. Mac presents a window-modal sheet with Cancel and Create Focus in the bottom action
-row.
+On Mac, **Library → Build New Focus** is a submenu with **Automatic** (rebuilds and opens the Weekly Menu) and **Manual** (opens the **New Focus** sheet); Current Focus no longer shows a New Focus button. The Mac sheet aligns **New Focus**, the **Focus title** field and **+ Add Captures** on one left edge, lists selected captures above **Add Captures** in reading order with reorder and remove controls, picks multiple captures in selection order from a searchable checkbox pop-up (**Finish** confirms, **Cancel** discards only pending picks), and shows one subtle live time indicator (for example `0 / 300–360 min`) beside **Cancel** and **Create Focus** in the footer.
 
-When a focus is already active, the sheet says that creating one replaces it as Current Focus. Cancel discards the
-draft. A save error leaves the draft open. **Edit Focus** stays with the active manual list. The editor uses the
-reading speed from Mac Settings. The three values sync through iCloud's key-value store. Completed captures remain
-visible at zero remaining minutes when you edit a manual list.
+On iPhone and iPad, choose **+ New Focus** at the trailing edge of the Current Focus navigation toolbar. One sheet asks for a title, lists the captures in reading order, and searches eligible captures by title or tag in that same sheet. The remaining time and the inclusive **Shortest bundle** and **Longest bundle** stay beside those controls, including how many minutes are still needed or how far over the limit the draft is. **Create Focus** stays off until the title, the captures and those limits are valid. On iPhone the sheet's leading and trailing actions are the `xmark` and `checkmark` symbols, labelled Cancel and Create Focus; iPad uses those words in the toolbar.
+
+On mobile, when a focus is already active, the sheet says that creating one replaces it as Current Focus. Cancel discards the draft, successful creation returns to Current Focus, and a save error leaves the draft open. **Edit Focus** stays with the active manual list. The editor uses the reading speed from Mac Settings. The three values sync through iCloud's key-value store. Completed captures remain visible at zero remaining minutes when you edit a manual list.
 
 Saving a new list starts a new reminder pace. Editing keeps the original start and updates the existing topic in
 recent history. Both origins use the same queue, reader, downloads and reminders.

@@ -37,6 +37,15 @@ public struct ManualFocusDraft: Identifiable, Sendable {
     public var isEditing: Bool { original != nil }
     let base: UUID?
     let original: WeekQueue?
+
+    public mutating func moveItem(_ id: String, by offset: Int) {
+        guard let index = itemIDs.firstIndex(of: id), itemIDs.indices.contains(index + offset) else { return }
+        itemIDs.swapAt(index, index + offset)
+    }
+
+    public mutating func removeItem(_ id: String) {
+        itemIDs.removeAll { $0 == id }
+    }
 }
 
 public enum ManualFocusDevice: Equatable, Sendable {
@@ -118,6 +127,11 @@ public enum ManualFocusCopy {
         guard hasActiveFocus, !isEditing else { return nil }
         return "This replaces the active focus as Current Focus."
     }
+
+    /// Subtle footer indicator for the Mac manual creation sheet, using the configured inclusive limits.
+    public static func timeIndicator(remainingMinutes: Int, limits: FocusSizing) -> String {
+        "\(remainingMinutes) / \(limits.minimum)–\(limits.maximum) min"
+    }
 }
 
 /// Title and tag search for the captures offered inside the focus sheet.
@@ -134,6 +148,45 @@ public enum ManualFocusSearch {
     /// VoiceOver label for a row that adds a capture, including the minutes the sheet is budgeting.
     public static func addLabel(for capture: MenuCandidate) -> String {
         "Add \(capture.title), \(capture.minutes) min left"
+    }
+}
+
+/// Pending multi-selection state for the Mac Add Captures pop-up.
+public struct ManualFocusCapturePicker: Equatable, Sendable {
+    public var query = ""
+    public private(set) var pendingIDs: [String] = []
+
+    public init() {}
+
+    public func available(from candidates: [MenuCandidate], excluding confirmedIDs: [String]) -> [MenuCandidate] {
+        let excluded = Set(confirmedIDs)
+        return ManualFocusSearch.matching(candidates, query: query)
+            .filter { !excluded.contains($0.id) }
+    }
+
+    public func isSelected(_ id: String) -> Bool {
+        pendingIDs.contains(id)
+    }
+
+    public mutating func toggle(_ id: String) {
+        if let index = pendingIDs.firstIndex(of: id) {
+            pendingIDs.remove(at: index)
+        } else {
+            pendingIDs.append(id)
+        }
+    }
+
+    public mutating func finish(into draft: inout ManualFocusDraft) {
+        let existing = Set(draft.itemIDs)
+        for id in pendingIDs where !existing.contains(id) {
+            draft.itemIDs.append(id)
+        }
+        cancel()
+    }
+
+    public mutating func cancel() {
+        pendingIDs.removeAll()
+        query = ""
     }
 }
 

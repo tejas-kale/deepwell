@@ -63,6 +63,63 @@ final class ManualFocusCreationTests: XCTestCase {
         XCTAssertNil(ManualFocusCopy.replacementNotice(hasActiveFocus: true, isEditing: true))
     }
 
+    func testTimeIndicatorUsesConfiguredLimits() {
+        let configured = FocusSizing(minimum: 300, maximum: 360, wordsPerMinute: 230)
+        XCTAssertEqual(ManualFocusCopy.timeIndicator(remainingMinutes: 0, limits: configured), "0 / 300–360 min")
+        XCTAssertEqual(ManualFocusCopy.timeIndicator(remainingMinutes: 315, limits: configured), "315 / 300–360 min")
+    }
+
+    func testCapturePickerSelectsInOrderAndCancelsOnlyPendingPicks() {
+        let captures = [
+            MenuCandidate(id: "1", title: "Rust ownership", type: .article, tags: ["systems"], minutes: 20),
+            MenuCandidate(id: "2", title: "City parks", type: .article, tags: ["travel"], minutes: 15),
+            MenuCandidate(id: "3", title: "Urban trains", type: .article, tags: ["travel"], minutes: 25),
+        ]
+        var focusDraft = draft("Rail", ["1"])
+        var picker = ManualFocusCapturePicker()
+
+        XCTAssertEqual(picker.available(from: captures, excluding: focusDraft.itemIDs).map(\.id), ["2", "3"])
+
+        picker.query = "travel"
+        XCTAssertEqual(picker.available(from: captures, excluding: focusDraft.itemIDs).map(\.id), ["2", "3"])
+        picker.toggle("3")
+        picker.toggle("2")
+        XCTAssertTrue(picker.isSelected("3"))
+        XCTAssertTrue(picker.isSelected("2"))
+        XCTAssertEqual(picker.pendingIDs, ["3", "2"])
+
+        picker.cancel()
+        XCTAssertEqual(picker.pendingIDs, [])
+        XCTAssertEqual(picker.query, "")
+        XCTAssertEqual(focusDraft.itemIDs, ["1"])
+
+        picker.toggle("3")
+        picker.toggle("2")
+        picker.toggle("3")
+        picker.toggle("3")
+        XCTAssertEqual(picker.pendingIDs, ["2", "3"])
+
+        picker.finish(into: &focusDraft)
+        XCTAssertEqual(focusDraft.itemIDs, ["1", "2", "3"])
+        XCTAssertEqual(picker.pendingIDs, [])
+        XCTAssertEqual(picker.query, "")
+    }
+
+    func testConfirmedSelectionsCanBeReorderedAndRemoved() {
+        var focusDraft = draft("Rail", ["1", "2", "3"])
+        focusDraft.moveItem("1", by: -1)
+        XCTAssertEqual(focusDraft.itemIDs, ["1", "2", "3"])
+
+        focusDraft.moveItem("3", by: -1)
+        XCTAssertEqual(focusDraft.itemIDs, ["1", "3", "2"])
+
+        focusDraft.moveItem("1", by: 1)
+        XCTAssertEqual(focusDraft.itemIDs, ["3", "1", "2"])
+
+        focusDraft.removeItem("1")
+        XCTAssertEqual(focusDraft.itemIDs, ["3", "2"])
+    }
+
     func testCreationSheetActionsMatchEachPlatform() {
         let phone = ManualFocusSheetActions(device: .iPhone, purpose: .create, problems: ["Enter a title."])
         XCTAssertEqual(phone.title, "New Focus")
