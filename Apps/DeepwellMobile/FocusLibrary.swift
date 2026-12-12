@@ -29,6 +29,8 @@ final class FocusLibrary {
     private(set) var errorMessage: String?
     /// True until the first index sync after launch has finished: rows for items not indexed yet say "Loading".
     private(set) var isIndexing = true
+    /// Number of evicted iCloud files still downloading as of the latest sync pass.
+    private(set) var pendingDownloads = 0
     /// Ticket 20: issues handed to the Mac (a `.pending.json` marker) that have no articles yet: "Splitting on Mac".
     private(set) var pendingIssues: [PendingIssue] = []
     /// Ticket 17: how each Current Focus item's files stand on this device (kept downloaded for offline use), by item id.
@@ -124,7 +126,12 @@ final class FocusLibrary {
         syncTask = Task { [weak self] in
             let result: Result<SyncReport, Error> = await Task.detached { Result { try sync.sync() } }.value
             guard let self, !Task.isCancelled else { return }
-            if case .failure(let e) = result { self.errorMessage = "Sync failed: \(e.localizedDescription)" }
+            switch result {
+            case .success(let report):
+                self.pendingDownloads = report.placeholders
+            case .failure(let e):
+                self.errorMessage = "Sync failed: \(e.localizedDescription)"
+            }
             self.isIndexing = false
             self.reloadItems()
             self.loadPendingIssues()

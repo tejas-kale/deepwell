@@ -98,6 +98,8 @@ public final class MenuStore: @unchecked Sendable {
         if let active = heads.first {
             state.queue = active.queue
             state.history = FocusRevisions.history(from: active, revisions: all, legacy: state.history)
+        } else if waiting || hasMissingParents {
+            state.queue = nil
         }
         let choices = heads.count > 1 ? heads.map {
             FocusVersion(id: $0.id, queue: $0.queue, savedOnThisDevice: $0.device == revisions.device)

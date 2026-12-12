@@ -19,8 +19,10 @@ final class Preferences {
 
     private static let foregroundKey = "capture.bringToFront"
     private static let menuKey = "menu.settings"
-    private static let narrationKey = "narration.settings"
     private static let nudgeKey = "nudge.settings"
+
+    private let synced: SyncedSettingsStore
+    @ObservationIgnored private nonisolated(unsafe) var activeObserver: NSObjectProtocol?
 
     /// Whether a save from Safari or the Share menu brings Deepwell to the front. Off: it saves in the background.
     /// The extensions always wake the app without activating it; the app activates itself when this is on.
@@ -39,17 +41,31 @@ final class Preferences {
         }
     }
 
-    /// Speech model and voice for Listen.
-    var narration: NarrationSettings { didSet { save(narration, Self.narrationKey) } }
+    /// Speech model and voice for Listen, synced with iPhone and iPad via iCloud key-value storage.
+    var narration: NarrationSettings {
+        get { synced.narration }
+        set { synced.narration = newValue }
+    }
 
     private init() {
         let d = UserDefaults.standard
+        synced = SyncedSettingsStore()
         bringToFrontOnSave = d.object(forKey: Self.foregroundKey) as? Bool ?? true   // the old behaviour
         menu = d.data(forKey: Self.menuKey).flatMap { try? JSONDecoder().decode(MenuSettings.self, from: $0) } ?? MenuSettings()
-        narration = d.data(forKey: Self.narrationKey).flatMap { try? JSONDecoder().decode(NarrationSettings.self, from: $0) } ?? NarrationSettings()
         nudge = d.data(forKey: Self.nudgeKey).flatMap { try? JSONDecoder().decode(NudgeSettings.self, from: $0) } ?? NudgeSettings()
         mirrorFocusSizing()
         mirrorNudge()   // the Mac is the only writer of the nudge settings: its values win over the store's
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.synced.refreshFromCloud() }
+        }
+    }
+
+    deinit {
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
     }
 
     /// Writes this Mac's nudge settings into the iCloud key-value store and asks for a sync.

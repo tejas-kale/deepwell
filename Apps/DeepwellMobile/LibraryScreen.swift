@@ -14,10 +14,17 @@ struct LibraryScreen: View {
 
     private var searching: Bool { !library.searchText.trimmingCharacters(in: .whitespaces).isEmpty }
     private var filtered: Bool { library.filter != ItemFilter() }
+    private var showsEmptyDownloadOverlay: Bool {
+        library.libraryItems.isEmpty && !searching && !filtered && library.pendingIssues.isEmpty
+            && !library.isIndexing && library.pendingDownloads > 0
+    }
 
     var body: some View {
         list
             .ayuSurface(Ayu.panel)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                downloadBanner
+            }
             .overlay {
                 if library.libraryItems.isEmpty && (searching || filtered || library.pendingIssues.isEmpty) {
                     if searching || filtered {
@@ -25,6 +32,8 @@ struct LibraryScreen: View {
                                                description: Text(filtered ? "Try clearing the filters." : ""))
                     } else if library.isIndexing {
                         ProgressView("Loading the library…")
+                    } else if library.pendingDownloads > 0 {
+                        ProgressView("Downloading library from iCloud…")
                     } else {
                         ContentUnavailableView("No items yet", systemImage: "tray",
                                                description: Text("Share a page or a link to Deepwell to save it."))
@@ -56,6 +65,22 @@ struct LibraryScreen: View {
                 if !searching && !filtered { PendingIssuesSection(library: library) }
                 ForEach(library.libraryItems, id: \.item.id) { e in NavigationLink(value: e.item.id) { row(e) } }
             }
+        }
+    }
+
+    @ViewBuilder private var downloadBanner: some View {
+        if library.pendingDownloads > 0 && !showsEmptyDownloadOverlay {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Downloading library from iCloud…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.bar)
         }
     }
 

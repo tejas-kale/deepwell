@@ -18,13 +18,17 @@ struct CurrentFocusView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if controller.focusSession.snapshot?.needsFocusAttention == true {
+            if controller.focusSession.snapshot?.needsFocusAttention == true,
+               controller.focusSession.snapshot?.isSyncingFocus != true {
                 ManualFocusBanner(session: controller.focusSession, reviewing: $reviewing)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
             }
             Group {
-                if browsingMenu || controller.state.queue == nil {
+                if !browsingMenu && controller.focusSession.snapshot?.isSyncingFocus == true {
+                    ProgressView("Syncing Current Focus from iCloud…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if browsingMenu || controller.state.queue == nil {
                     MenuView(controller: controller,
                              back: controller.state.queue == nil ? nil : { browsingMenu = false },
                              onPicked: { browsingMenu = false })

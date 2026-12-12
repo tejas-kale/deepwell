@@ -28,32 +28,35 @@ final class KeyAccount {
     func remove() throws { try store.delete(); reload() }
 }
 
-/// Settings that aren't secret stay per device in UserDefaults for now (ticket 16): the tagging model, and the Listen
-/// model and voice that ticket 17 uses. Same keys and encoding as the Mac's `Preferences` where both have one.
+/// Synced settings backed by `NSUbiquitousKeyValueStore` with a local `UserDefaults` cache: the tagging model, and the
+/// Listen model and voice. Same keys and encoding as the Mac's `Preferences`.
 @Observable
 @MainActor
 final class MobileSettings {
     static let taggingModels = [("Haiku 5.5", "claude-haiku-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5")]
-    private static let taggingModelKey = "tagging.model"
-    private static let narrationKey = "narration.settings"
 
     let anthropic = KeyAccount(store: DeepwellKeys.anthropic())
     let openRouter = KeyAccount(store: DeepwellKeys.openRouter())
     let gemini = KeyAccount(store: DeepwellKeys.gemini())
 
-    var taggingModel: String { didSet { UserDefaults.standard.set(taggingModel, forKey: Self.taggingModelKey) } }
-    var narration: NarrationSettings {
-        didSet { if let d = try? JSONEncoder().encode(narration) { UserDefaults.standard.set(d, forKey: Self.narrationKey) } }
+    private let synced: SyncedSettingsStore
+
+    var taggingModel: String {
+        get { synced.taggingModel }
+        set { synced.taggingModel = newValue }
     }
 
-    init() {
-        let d = UserDefaults.standard
-        taggingModel = d.string(forKey: Self.taggingModelKey) ?? AnthropicTaggingModel.defaultModel
-        narration = d.data(forKey: Self.narrationKey).flatMap { try? JSONDecoder().decode(NarrationSettings.self, from: $0) }
-            ?? NarrationSettings()
+    var narration: NarrationSettings {
+        get { synced.narration }
+        set { synced.narration = newValue }
+    }
+
+    init(synced: SyncedSettingsStore? = nil) {
+        self.synced = synced ?? SyncedSettingsStore()
     }
 
     func reloadKeys() { anthropic.reload(); openRouter.reload(); gemini.reload() }
+    func refreshFromCloud() { synced.refreshFromCloud() }
 
     func speechAccount(for provider: SpeechProvider) -> KeyAccount {
         switch provider {

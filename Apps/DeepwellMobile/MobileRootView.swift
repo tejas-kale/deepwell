@@ -116,18 +116,26 @@ private struct PadRoot: View {
     @State private var itemID: String?
     @State private var pendingAnnotationTarget: AnnotationScrollTarget?
     @State private var visibility = NavigationSplitViewVisibility.all
+    @State private var showingSettings = false
     /// Set when a tapped nudge switches the section, so that switch keeps the nudge's item selected.
     @State private var keepSelection = false
 
     var body: some View {
         NavigationSplitView(columnVisibility: $visibility) {
-            List(MobileSection.allCases, selection: $section) { s in
+            List(MobileSection.padSections, selection: $section) { s in
                 Label(s.title, systemImage: s.symbol)
             }
             .navigationTitle("Deepwell")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showingSettings = true } label: {
+                        Label("Settings", systemImage: "gearshape")
+                    }
+                }
+            }
         } content: {
             switch section ?? .focus {
-            case .focus: FocusQueueList(library: library, selection: $itemID)
+            case .focus, .settings: FocusQueueList(library: library, selection: $itemID)
             case .library: LibraryScreen(library: library, selection: $itemID)
             case .annotations:
                 Group {
@@ -143,15 +151,22 @@ private struct PadRoot: View {
                     }
                 }
                 .navigationTitle("Annotations")
-            case .settings: SettingsScreen()
             }
         } detail: {
-            if section == .settings {
-                ContentUnavailableView("Settings", systemImage: "gearshape", description: Text("Keys sync with your Mac through iCloud Keychain."))
-            } else if let itemID, let entry = library.entry(id: itemID) {
+            if let itemID, let entry = library.entry(id: itemID) {
                 reader(library, entry, target: pendingAnnotationTarget).id(itemID)
             } else {
                 ContentUnavailableView("Pick something to read", systemImage: "text.book.closed")
+            }
+        }
+        .sheet(isPresented: $showingSettings) {
+            NavigationStack {
+                SettingsScreen()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showingSettings = false }
+                        }
+                    }
             }
         }
         .onChange(of: section) {
