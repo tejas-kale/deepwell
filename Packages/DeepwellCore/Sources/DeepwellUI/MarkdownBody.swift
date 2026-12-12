@@ -22,6 +22,8 @@ public struct MarkdownBody: View {
     var overlay: NarrationOverlay?
     /// Saved highlights to tint in place.
     var annotations: AnnotationOverlay?
+    /// Active jump request for an annotation passage, so `ScrollProgressView` can scroll to the passage's offset within the block.
+    var scrollTarget: AnnotationScrollTarget?
     var onWord: (Int) -> Void = { _ in }
     var onHighlight: ((AnnotationAnchor) -> Void)?
     var onAnnotate: ((AnnotationAnchor) -> Void)?
@@ -34,6 +36,7 @@ public struct MarkdownBody: View {
     init(markdown: String) { blocks = ArticleBlocks.blocks(for: markdown) }
     public init(blocks: [ArticleBlock], overlay: NarrationOverlay?, imageBase: URL? = nil,
                 annotations: AnnotationOverlay? = nil,
+                scrollTarget: AnnotationScrollTarget? = nil,
                 onHighlight: ((AnnotationAnchor) -> Void)? = nil,
                 onAnnotate: ((AnnotationAnchor) -> Void)? = nil,
                 onSelectAnnotation: ((String) -> Void)? = nil,
@@ -42,6 +45,7 @@ public struct MarkdownBody: View {
         self.overlay = overlay
         self.imageBase = imageBase
         self.annotations = annotations
+        self.scrollTarget = scrollTarget
         self.onHighlight = onHighlight
         self.onAnnotate = onAnnotate
         self.onSelectAnnotation = onSelectAnnotation
@@ -117,6 +121,11 @@ public struct MarkdownBody: View {
     private func blockView(_ i: Int, _ block: ArticleBlock, hidesListMarker: Bool = false, sectionTargets: [String: Int] = [:]) -> some View {
         let mark = NarrationMark(overlay, block: i)
         let annotationMark = AnnotationBlockMark(annotations, block: i)
+        let jumpFraction: CGFloat? = {
+            guard let target = scrollTarget, target.blockIndex == i, let annotationMark else { return nil }
+            let plain = Self.plainText(of: block)
+            return annotationMark.passageFraction(for: target.annotationID, in: plain) ?? 0
+        }()
         return BlockView(
             blockIndex: i,
             block: block,
@@ -134,7 +143,24 @@ public struct MarkdownBody: View {
                 guard let f = mark?.wordFraction else { return nil }
                 return SpokenWordAnchorKey.Mark(anchor: anchor, fraction: CGFloat(f))
             }
+            .anchorPreference(key: AnnotationTargetAnchorKey.self, value: .bounds) { anchor in
+                guard let target = scrollTarget, target.blockIndex == i else { return nil }
+                return AnnotationTargetAnchorKey.Mark(anchor: anchor, fraction: jumpFraction ?? 0, targetID: target.id)
+            }
             .id(Self.blockID(i))
+    }
+
+    private static func plainText(of block: ArticleBlock) -> String {
+        let raw: String
+        switch block {
+        case .heading(_, let t, _), .paragraph(let t, _), .bullet(let t, _), .numbered(_, let t, _), .quote(let t), .caption(let t):
+            raw = t
+        case .code(let t):
+            return t
+        case .rule, .image, .table:
+            return ""
+        }
+        return String(ArticleBlocks.attributed(raw).characters)
     }
 
     /// Consecutive quote lines form one quote: body-size serif italic beside an accent bar.

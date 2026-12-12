@@ -76,6 +76,42 @@ public struct AnnotationOverlay: Equatable, Sendable {
     }
 }
 
+/// Computes the vertical scroll offset that places a highlighted passage comfortably in view,
+/// even when the containing paragraph is taller than the viewport.
+public enum AnnotationScrollPosition {
+    /// Target offset (0...maxScroll) placing the passage's estimated y at 28% from the top of the viewport.
+    public static func targetOffset(
+        blockMinY: CGFloat,
+        blockHeight: CGFloat,
+        passageFraction: CGFloat,
+        viewport: CGFloat,
+        contentHeight: CGFloat
+    ) -> CGFloat? {
+        guard blockMinY.isFinite, blockHeight.isFinite, passageFraction.isFinite,
+              viewport.isFinite, contentHeight.isFinite,
+              viewport > 0, contentHeight > 0 else { return nil }
+        let clampedFraction = min(max(passageFraction, 0), 1)
+        let passageY = blockMinY + max(0, blockHeight) * clampedFraction
+        let maxOffset = max(0, contentHeight - viewport)
+        return min(max(passageY - viewport * 0.28, 0), maxOffset)
+    }
+}
+
+/// The block containing the requested annotation jump, as an anchor, plus the passage's fraction through that block.
+struct AnnotationTargetAnchorKey: PreferenceKey {
+    struct Mark {
+        var anchor: Anchor<CGRect>
+        var fraction: CGFloat
+        var targetID: UUID
+    }
+
+    static var defaultValue: Mark?
+    static func reduce(value: inout Mark?, nextValue: () -> Mark?) {
+        let next = nextValue()
+        if value == nil { value = next }
+    }
+}
+
 /// One block's share of `AnnotationOverlay`.
 struct AnnotationBlockMark: Equatable {
     static let scheme = "deepwell-annotation"
@@ -87,6 +123,13 @@ struct AnnotationBlockMark: Equatable {
         guard let overlay, let spans = overlay.spansByBlock[block], !spans.isEmpty else { return nil }
         self.spans = spans
         self.focusedAnnotationID = overlay.focusedAnnotationID
+    }
+
+    func passageFraction(for annotationID: String?, in text: String) -> CGFloat? {
+        guard !text.isEmpty else { return nil }
+        let span = annotationID.flatMap { id in spans.first { $0.annotationID == id } } ?? spans.first
+        guard let span, let r = AnnotationTextRange.characterRange(for: span.anchor, in: text) else { return nil }
+        return CGFloat(r.lowerBound) / CGFloat(max(1, text.count))
     }
 
     func apply(to a: inout AttributedString, attachLinks: Bool) {

@@ -43,10 +43,15 @@ struct ReaderView: View {
     private var gemini: GeminiAccount { .shared }
 
     private var speechProvider: SpeechProvider { Preferences.shared.narration.provider }
+    private var providerAvailability: ProviderAvailability {
+        ProviderAvailability(hasAnthropic: MacKeys.anthropic.load() != nil,
+                             hasOpenRouter: openRouter.hasKey,
+                             hasGemini: gemini.hasKey)
+    }
     private var hasSpeechKey: Bool {
         switch speechProvider {
-        case .openRouter: openRouter.hasKey
-        case .gemini: gemini.hasKey
+        case .openRouter: providerAvailability.hasOpenRouter
+        case .gemini: providerAvailability.hasGemini
         }
     }
     private var speechKeys: APIKeyStore {
@@ -137,8 +142,11 @@ struct ReaderView: View {
                 quote: ann.anchor?.quote,
                 initialNote: ann.note ?? "",
                 onSave: { text in
-                    _ = annotationsModel?.updateNote(annotationID: ann.id, note: text)
+                    if annotationsModel?.updateNote(annotationID: ann.id, note: text) == nil {
+                        return annotationsModel?.errorMessage ?? "Could not save note."
+                    }
                     onChanged()
+                    return nil
                 },
                 onDelete: {
                     annotationsModel?.delete(annotationID: ann.id)
@@ -169,6 +177,7 @@ struct ReaderView: View {
                     overlay: overlay,
                     imageBase: url.deletingLastPathComponent(),
                     annotations: doc.item.type.supportsAnnotations ? annotationsModel?.overlay : nil,
+                    scrollTarget: doc.item.type.supportsAnnotations ? annotationsModel?.scrollTarget : nil,
                     onHighlight: doc.item.type.supportsAnnotations ? { anchor in
                         _ = annotationsModel?.addHighlight(anchor: anchor)
                         onChanged()

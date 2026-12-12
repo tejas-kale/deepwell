@@ -4,6 +4,19 @@ import DeepwellModel
 import DeepwellLibrary
 import DeepwellIndex
 
+/// Shared sidecar reload + SQLite index refresh used after any annotation mutation.
+enum AnnotationIndexSync {
+    @discardableResult
+    static func refresh(itemID: String, library: URL, index: LibraryIndex?) throws -> AnnotationDocument {
+        let store = AnnotationStore(library: library)
+        let doc = try store.load(itemID: itemID)
+        let url = AnnotationStore.url(forItemID: itemID, inLibrary: library)
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date()
+        try index?.upsertAnnotations(itemID: itemID, document: doc, modified: mtime)
+        return doc
+    }
+}
+
 /// Manages highlights and notes for a single open article or extracted magazine article.
 @Observable
 @MainActor
@@ -105,11 +118,8 @@ public final class ArticleAnnotationsModel {
 
     private func syncAndReload(store: AnnotationStore) {
         do {
-            let doc = try store.load(itemID: itemID)
+            let doc = try AnnotationIndexSync.refresh(itemID: itemID, library: library, index: index)
             annotations = doc.activeAnnotations
-            let url = AnnotationStore.url(forItemID: itemID, inLibrary: library)
-            let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date()
-            try index?.upsertAnnotations(itemID: itemID, document: doc, modified: mtime)
             errorMessage = nil
         } catch {
             errorMessage = "Could not refresh annotations: \(error.localizedDescription)"
@@ -149,10 +159,7 @@ public final class LibraryAnnotationsModel {
         do {
             let store = AnnotationStore(library: library)
             _ = try store.delete(itemID: entry.annotation.itemID, annotationID: entry.annotation.id)
-            let doc = try store.load(itemID: entry.annotation.itemID)
-            let url = AnnotationStore.url(forItemID: entry.annotation.itemID, inLibrary: library)
-            let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date()
-            try index.upsertAnnotations(itemID: entry.annotation.itemID, document: doc, modified: mtime)
+            try AnnotationIndexSync.refresh(itemID: entry.annotation.itemID, library: library, index: index)
             reload()
         } catch {
             errorMessage = "Could not remove annotation: \(error.localizedDescription)"

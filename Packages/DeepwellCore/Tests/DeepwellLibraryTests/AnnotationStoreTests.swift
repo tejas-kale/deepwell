@@ -142,4 +142,66 @@ final class AnnotationStoreTests: XCTestCase {
         XCTAssertFalse(AnnotationStore.isAnnotationFile(item))
         XCTAssertFalse(AnnotationStore.isAnnotationFile(hidden))
     }
+
+    func testMergeDeletionWinsOverLaterOfflineEditOnStaleCopy() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = Date(timeIntervalSince1970: 1_700_000_060)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_180)
+
+        let deletedOnMac = Annotation(
+            id: "h1",
+            itemID: "item-1",
+            anchor: AnnotationAnchor(blockIndex: 0, start: 0, end: 5, quote: "hello"),
+            note: "Original",
+            createdAt: t0,
+            updatedAt: t1,
+            deletedAt: t1
+        )
+        let editedOfflineOnIPad = Annotation(
+            id: "h1",
+            itemID: "item-1",
+            anchor: AnnotationAnchor(blockIndex: 0, start: 0, end: 5, quote: "hello"),
+            note: "Edited while offline later",
+            createdAt: t0,
+            updatedAt: t2,
+            deletedAt: nil
+        )
+
+        let deletedDoc = AnnotationDocument(itemID: "item-1", annotations: [deletedOnMac])
+        let offlineDoc = AnnotationDocument(itemID: "item-1", annotations: [editedOfflineOnIPad])
+
+        let mergedA = AnnotationMerge.merge(current: deletedDoc, others: [offlineDoc])
+        XCTAssertTrue(mergedA.activeAnnotations.isEmpty)
+        XCTAssertEqual(mergedA.annotations.first?.deletedAt, t1)
+
+        let mergedB = AnnotationMerge.merge(current: offlineDoc, others: [deletedDoc])
+        XCTAssertTrue(mergedB.activeAnnotations.isEmpty)
+        XCTAssertEqual(mergedB.annotations.first?.deletedAt, t1)
+    }
+
+    func testUpdatePreservesUnreadableSidecarInsteadOfOverwriting() throws {
+        let store = AnnotationStore(library: tempDir)
+        let dir = AnnotationStore.directory(inLibrary: tempDir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = AnnotationStore.url(forItemID: "corrupt-item", inLibrary: tempDir)
+        let raw = Data("not valid json".utf8)
+        try raw.write(to: url)
+
+        XCTAssertThrowsError(try store.addArticleNote(itemID: "corrupt-item", note: "New note"))
+        XCTAssertEqual(try Data(contentsOf: url), raw)
+    }
+
+    func testUpdateRefusesToOverwriteEvictedICloudSidecarPlaceholder() throws {
+        let store = AnnotationStore(library: tempDir)
+        let dir = AnnotationStore.directory(inLibrary: tempDir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let realURL = AnnotationStore.url(forItemID: "evicted-item", inLibrary: tempDir)
+        let placeholder = AnnotationStore.placeholderURL(forReal: realURL)
+        try Data("stub".utf8).write(to: placeholder)
+
+        XCTAssertThrowsError(try store.addArticleNote(itemID: "evicted-item", note: "New note")) { error in
+            XCTAssertEqual(error as? AnnotationStoreError, .evictedInICloud)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: realURL.path))
+    }
 }

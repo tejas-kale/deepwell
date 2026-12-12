@@ -18,7 +18,11 @@ final class MenuController {
     var currentFocus: CurrentFocus { CurrentFocus(queue: state.queue, items: items) }
     private(set) var isBuilding = false
     private(set) var errorMessage: String?
-    var hasAnthropicKey: Bool { MacKeys.anthropic.load() != nil }
+    var hasAnthropicKey: Bool {
+        ProviderAvailability(anthropic: MacKeys.anthropic,
+                             openRouter: OpenRouterAccount.shared.keys,
+                             gemini: GeminiAccount.shared.keys).canBuildWeeklyMenu
+    }
     private let index: LibraryIndex
 
     /// Made per use so a change in Settings > Weekly Menu applies to the next build.
@@ -57,7 +61,7 @@ final class MenuController {
     }
 
     func rebuild() {
-        guard !isBuilding else { return }
+        guard !isBuilding, hasAnthropicKey else { return }
         let service = self.service
         let settings = self.settings
         isBuilding = true

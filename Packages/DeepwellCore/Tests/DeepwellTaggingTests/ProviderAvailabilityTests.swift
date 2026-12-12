@@ -86,4 +86,37 @@ final class ProviderAvailabilityTests: XCTestCase {
         XCTAssertFalse(sent.contains("PRIVATE_HIGHLIGHT_NOTE_98765"))
         XCTAssertFalse(sent.contains("PRIVATE_ARTICLE_NOTE_54321"))
     }
+
+    func testNoKeyWorkflowAllowsSavingOrganisingAndAnnotatingWhileSkippingTagging() async throws {
+        // Save an item and manually organise its tags without any AI provider keys configured.
+        let item = Item(id: "no-key-1", type: .article, title: "Manual Reading", tags: [])
+        let url = try ItemFileWriter.write(ItemDocument(item: item, body: "A passage worth marking."), into: tempDir)
+
+        // Annotate without keys.
+        let store = AnnotationStore(library: tempDir)
+        let highlight = try store.addHighlight(
+            itemID: item.id,
+            anchor: AnnotationAnchor(blockIndex: 0, start: 0, end: 9, quote: "A passage"),
+            note: "Local note"
+        )
+        XCTAssertEqual(try store.load(itemID: item.id).activeAnnotations.map(\.id), [highlight.id])
+
+        // Automatic tagging skips quietly with 0 model calls when Anthropic key is absent.
+        let model = StubModel(.success(["should-not-run"]))
+        let service = TaggingService(library: TempLibrary(url: tempDir), model: model, keys: InMemoryAPIKeyStore(key: nil))
+        let summary = await service.processPending()
+
+        XCTAssertTrue(summary.missingKey)
+        XCTAssertTrue(summary.tagged.isEmpty)
+        XCTAssertTrue(model.calls.isEmpty)
+
+        // Item remains readable and manual organisation (frontmatter update) still works.
+        try CoordinatedFile.update(url) { text in
+            var doc = try FrontmatterCodec.decode(text)
+            doc.item.tags = ["reading"]
+            return FrontmatterCodec.encode(doc)
+        }
+        let decoded = try FrontmatterCodec.decode(String(contentsOf: url, encoding: .utf8))
+        XCTAssertEqual(decoded.item.tags, ["reading"])
+    }
 }

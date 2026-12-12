@@ -118,4 +118,66 @@ final class AnnotationWorkflowTests: XCTestCase {
         reopenedA.delete(annotationID: nA.id)
         XCTAssertEqual(reopenedA.annotations.map(\.id), [hA.id])
     }
+
+    func testSelectableTextBlockPreservesNativeHighlightAndNarrationBackgrounds() throws {
+        let text = "The quick brown fox jumps over the lazy dog."
+        let ann = Annotation(
+            id: "ann-1",
+            itemID: "item-1",
+            anchor: AnnotationAnchor(blockIndex: 0, start: 4, end: 15, quote: "quick brown")
+        )
+        let overlay = AnnotationOverlay(annotations: [ann], focusedAnnotationID: "ann-1")
+        let annMark = try XCTUnwrap(AnnotationBlockMark(overlay, block: 0))
+
+        var attr = AttributedString(text)
+        annMark.apply(to: &attr, attachLinks: false)
+
+        // Also apply a narration active-word tint on "jumps" (20..<25)
+        let narrationStart = attr.characters.index(attr.startIndex, offsetBy: 20)
+        let narrationEnd = attr.characters.index(attr.startIndex, offsetBy: 25)
+        attr[narrationStart..<narrationEnd].backgroundColor = Ayu.accent.opacity(0.32)
+
+        let rendered = SelectableTextBlock.makeNSAttributedString(attr, style: .body)
+        let highlightBg = rendered.attribute(.backgroundColor, at: 6, effectiveRange: nil)
+        let narrationBg = rendered.attribute(.backgroundColor, at: 21, effectiveRange: nil)
+        let plainBg = rendered.attribute(.backgroundColor, at: 0, effectiveRange: nil)
+
+        XCTAssertNotNil(highlightBg, "Saved highlight tint must survive the NSAttributedString bridge")
+        XCTAssertNotNil(narrationBg, "Narration tint must survive the NSAttributedString bridge")
+        XCTAssertNil(plainBg)
+    }
+
+    func testAnnotationScrollPositionKeepsEdgePassagesInViewInsideLongParagraph() throws {
+        let blockMinY: CGFloat = 200
+        let blockHeight: CGFloat = 2400
+        let viewport: CGFloat = 600
+        let contentHeight: CGFloat = 3200
+
+        // Passage near the start of a tall paragraph
+        let startFraction: CGFloat = 0.02
+        let startPassageY = blockMinY + blockHeight * startFraction
+        let startOffset = try XCTUnwrap(AnnotationScrollPosition.targetOffset(
+            blockMinY: blockMinY,
+            blockHeight: blockHeight,
+            passageFraction: startFraction,
+            viewport: viewport,
+            contentHeight: contentHeight
+        ))
+        XCTAssertGreaterThanOrEqual(startPassageY, startOffset)
+        XCTAssertLessThanOrEqual(startPassageY, startOffset + viewport)
+
+        // Passage near the end of the same tall paragraph (centring the block would leave this off screen)
+        let endFraction: CGFloat = 0.95
+        let endPassageY = blockMinY + blockHeight * endFraction
+        let endOffset = try XCTUnwrap(AnnotationScrollPosition.targetOffset(
+            blockMinY: blockMinY,
+            blockHeight: blockHeight,
+            passageFraction: endFraction,
+            viewport: viewport,
+            contentHeight: contentHeight
+        ))
+        XCTAssertGreaterThanOrEqual(endPassageY, endOffset)
+        XCTAssertLessThanOrEqual(endPassageY, endOffset + viewport)
+        XCTAssertGreaterThan(endOffset, startOffset + viewport)
+    }
 }

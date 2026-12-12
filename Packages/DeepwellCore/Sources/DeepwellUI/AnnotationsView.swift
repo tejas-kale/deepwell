@@ -9,12 +9,14 @@ public struct AnnotationNoteEditor: View {
     let title: String
     let quote: String?
     @State private var noteText: String
-    let onSave: (String) -> Void
+    @State private var saveError: String?
+    /// Returns an error message when saving fails (keeping the editor open to retry), or `nil` on success.
+    let onSave: (String) -> String?
     let onDelete: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     public init(title: String, quote: String? = nil, initialNote: String = "",
-                onSave: @escaping (String) -> Void, onDelete: (() -> Void)? = nil) {
+                onSave: @escaping (String) -> String?, onDelete: (() -> Void)? = nil) {
         self.title = title
         self.quote = quote
         _noteText = State(initialValue: initialNote)
@@ -58,6 +60,11 @@ public struct AnnotationNoteEditor: View {
                             .allowsHitTesting(false)
                     }
                 }
+                if let saveError {
+                    Text(saveError)
+                        .font(.caption)
+                        .foregroundStyle(Ayu.red)
+                }
                 if let onDelete {
                     Button(role: .destructive) {
                         onDelete()
@@ -80,8 +87,12 @@ public struct AnnotationNoteEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        onSave(noteText)
-                        dismiss()
+                        if let error = onSave(noteText) {
+                            saveError = error
+                        } else {
+                            saveError = nil
+                            dismiss()
+                        }
                     }
                     .disabled(!canSave)
                 }
@@ -142,7 +153,10 @@ public struct ArticleAnnotationsSheet: View {
             }
             .sheet(isPresented: $addingArticleNote) {
                 AnnotationNoteEditor(title: "Article Note") { text in
-                    _ = model.addArticleNote(text)
+                    if model.addArticleNote(text) == nil {
+                        return model.errorMessage ?? "Could not save note."
+                    }
+                    return nil
                 }
             }
             .sheet(item: $editing) { ann in
@@ -151,7 +165,10 @@ public struct ArticleAnnotationsSheet: View {
                     quote: ann.anchor?.quote,
                     initialNote: ann.note ?? "",
                     onSave: { text in
-                        _ = model.updateNote(annotationID: ann.id, note: text)
+                        if model.updateNote(annotationID: ann.id, note: text) == nil {
+                            return model.errorMessage ?? "Could not update note."
+                        }
+                        return nil
                     },
                     onDelete: {
                         model.delete(annotationID: ann.id)

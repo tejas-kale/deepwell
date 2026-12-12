@@ -3,6 +3,7 @@ import DeepwellUI
 import DeepwellModel
 import DeepwellIndex
 import DeepwellNarration
+import DeepwellTagging
 import DeepwellTranscription
 
 /// The iOS reader shell around DeepwellUI's views: downloads the item if iCloud evicted it, shows articles and
@@ -104,8 +105,11 @@ struct MobileReaderView: View {
                 quote: ann.anchor?.quote,
                 initialNote: ann.note ?? "",
                 onSave: { text in
-                    _ = annotationsModel?.updateNote(annotationID: ann.id, note: text)
+                    if annotationsModel?.updateNote(annotationID: ann.id, note: text) == nil {
+                        return annotationsModel?.errorMessage ?? "Could not save note."
+                    }
                     onChanged()
+                    return nil
                 },
                 onDelete: {
                     annotationsModel?.delete(annotationID: ann.id)
@@ -123,7 +127,15 @@ struct MobileReaderView: View {
     private var isReady: Bool { if case .ready = phase { true } else { false } }
 
     private var hasSpeechKey: Bool {
-        model.settings.speechAccount(for: model.settings.narration.provider).hasKey
+        let availability = ProviderAvailability(
+            hasAnthropic: model.settings.anthropic.hasKey,
+            hasOpenRouter: model.settings.openRouter.hasKey,
+            hasGemini: model.settings.gemini.hasKey
+        )
+        switch model.settings.narration.provider {
+        case .openRouter: return availability.hasOpenRouter
+        case .gemini: return availability.hasGemini
+        }
     }
 
     private func canListen(_ doc: ItemDocument) -> Bool {
@@ -146,6 +158,7 @@ struct MobileReaderView: View {
                     overlay: overlay,
                     imageBase: url.deletingLastPathComponent(),
                     annotations: doc.item.type.supportsAnnotations ? annotationsModel?.overlay : nil,
+                    scrollTarget: doc.item.type.supportsAnnotations ? annotationsModel?.scrollTarget : nil,
                     onHighlight: doc.item.type.supportsAnnotations ? { anchor in
                         _ = annotationsModel?.addHighlight(anchor: anchor)
                         onChanged()

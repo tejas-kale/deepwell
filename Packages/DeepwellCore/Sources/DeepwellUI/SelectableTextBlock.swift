@@ -79,7 +79,7 @@ struct SelectableTextBlock: UIViewRepresentable {
         return CGSize(width: width, height: ceil(fitted.height))
     }
 
-    private static func makeNSAttributedString(_ attr: AttributedString, style: TextBlockStyle) -> NSAttributedString {
+    static func makeNSAttributedString(_ attr: AttributedString, style: TextBlockStyle) -> NSAttributedString {
         let mutable = NSMutableAttributedString(attr)
         let fullRange = NSRange(location: 0, length: mutable.length)
         guard fullRange.length > 0 else { return mutable }
@@ -89,6 +89,18 @@ struct SelectableTextBlock: UIViewRepresentable {
         paragraph.lineSpacing = style.lineSpacing
 
         mutable.addAttribute(.paragraphStyle, value: paragraph, range: fullRange)
+        // Bridge SwiftUI `backgroundColor` runs (saved highlights and narration tints) into native UIKit attributes.
+        let plain = String(attr.characters)
+        for run in attr.runs {
+            guard let bg = run.backgroundColor else { continue }
+            let lo = attr.characters.distance(from: attr.startIndex, to: run.range.lowerBound)
+            let hi = attr.characters.distance(from: attr.startIndex, to: run.range.upperBound)
+            guard lo >= 0, hi <= plain.count, hi > lo else { continue }
+            let sLo = plain.index(plain.startIndex, offsetBy: lo)
+            let sHi = plain.index(plain.startIndex, offsetBy: hi)
+            let nsRange = NSRange(sLo..<sHi, in: plain)
+            mutable.addAttribute(.backgroundColor, value: UIColor(bg), range: nsRange)
+        }
         mutable.enumerateAttribute(.font, in: fullRange) { value, range, _ in
             if let existing = value as? UIFont {
                 let traits = existing.fontDescriptor.symbolicTraits
@@ -208,7 +220,7 @@ struct SelectableTextBlock: NSViewRepresentable {
         return CGSize(width: width, height: ceil(max(rect.height, 1)))
     }
 
-    private static func makeNSAttributedString(_ attr: AttributedString, style: TextBlockStyle) -> NSAttributedString {
+    static func makeNSAttributedString(_ attr: AttributedString, style: TextBlockStyle) -> NSAttributedString {
         let mutable = NSMutableAttributedString(attr)
         let fullRange = NSRange(location: 0, length: mutable.length)
         guard fullRange.length > 0 else { return mutable }
@@ -218,6 +230,18 @@ struct SelectableTextBlock: NSViewRepresentable {
         paragraph.lineSpacing = style.lineSpacing
 
         mutable.addAttribute(.paragraphStyle, value: paragraph, range: fullRange)
+        // Bridge SwiftUI `backgroundColor` runs (saved highlights and narration tints) into native AppKit attributes.
+        let plain = String(attr.characters)
+        for run in attr.runs {
+            guard let bg = run.backgroundColor else { continue }
+            let lo = attr.characters.distance(from: attr.startIndex, to: run.range.lowerBound)
+            let hi = attr.characters.distance(from: attr.startIndex, to: run.range.upperBound)
+            guard lo >= 0, hi <= plain.count, hi > lo else { continue }
+            let sLo = plain.index(plain.startIndex, offsetBy: lo)
+            let sHi = plain.index(plain.startIndex, offsetBy: hi)
+            let nsRange = NSRange(sLo..<sHi, in: plain)
+            mutable.addAttribute(.backgroundColor, value: NSColor(bg), range: nsRange)
+        }
         mutable.enumerateAttribute(.font, in: fullRange) { value, range, _ in
             if let existing = value as? NSFont {
                 let traits = existing.fontDescriptor.symbolicTraits

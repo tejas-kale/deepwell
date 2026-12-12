@@ -40,16 +40,28 @@ public enum AnnotationMerge {
     }
 
     private static func shouldReplace(existing: Annotation, candidate: Annotation) -> Bool {
+        // Tombstone dominance: once an annotation id is deleted, a stale copy from another device
+        // cannot resurrect it even if an offline edit carries a later timestamp.
+        if existing.isDeleted != candidate.isDeleted {
+            return candidate.isDeleted
+        }
         let existingTime = existing.effectiveUpdatedAt
         let candidateTime = candidate.effectiveUpdatedAt
         if candidateTime != existingTime {
             return candidateTime > existingTime
         }
-        // Tie at identical timestamp: deletion wins over live edit.
-        if candidate.isDeleted != existing.isDeleted {
-            return candidate.isDeleted
-        }
         return false
+    }
+}
+
+public enum AnnotationStoreError: Error, LocalizedError, Equatable {
+    case evictedInICloud
+
+    public var errorDescription: String? {
+        switch self {
+        case .evictedInICloud:
+            "Annotations for this article have not finished downloading from iCloud yet. Try again in a moment."
+        }
     }
 }
 
@@ -85,10 +97,15 @@ public struct AnnotationStore: Sendable {
         return parent.lastPathComponent == "annotations" && grandParent.lastPathComponent == ".deepwell"
     }
 
-    /// Reads the item's annotation document under file coordination. Returns an empty document if none exists yet.
+    /// Reads the item's annotation document under file coordination. Returns an empty document only when
+    /// neither the sidecar file nor an evicted `.icloud` placeholder exists.
     public func load(itemID: String, fileManager fm: FileManager = .default) throws -> AnnotationDocument {
         let fileURL = Self.url(forItemID: itemID, inLibrary: library)
-        guard fm.fileExists(atPath: fileURL.path) else {
+        let placeholder = Self.placeholderURL(forReal: fileURL)
+        if !fm.fileExists(atPath: fileURL.path) {
+            if fm.fileExists(atPath: placeholder.path) {
+                throw AnnotationStoreError.evictedInICloud
+            }
             return AnnotationDocument(itemID: itemID)
         }
         let data = try CoordinatedFile.read(fileURL)
@@ -96,20 +113,23 @@ public struct AnnotationStore: Sendable {
     }
 
     /// Coordinated read-modify-write for an item's annotations.
+    /// Never overwrites an existing unreadable or evicted sidecar with an empty document.
     @discardableResult
     public func update(itemID: String, fileManager fm: FileManager = .default,
                        _ transform: (inout AnnotationDocument) -> Void) throws -> AnnotationDocument {
         let dir = Self.directory(inLibrary: library)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let fileURL = Self.url(forItemID: itemID, inLibrary: library)
+        let placeholder = Self.placeholderURL(forReal: fileURL)
 
         var result = AnnotationDocument(itemID: itemID)
         try CoordinatedFile.coordinateWriting(fileURL) { coordinatedURL in
             var doc: AnnotationDocument
-            if fm.fileExists(atPath: coordinatedURL.path),
-               let data = try? Data(contentsOf: coordinatedURL),
-               let decoded = try? AnnotationDocument.decoder.decode(AnnotationDocument.self, from: data) {
-                doc = decoded
+            if fm.fileExists(atPath: coordinatedURL.path) {
+                let data = try Data(contentsOf: coordinatedURL)
+                doc = try AnnotationDocument.decoder.decode(AnnotationDocument.self, from: data)
+            } else if fm.fileExists(atPath: placeholder.path) {
+                throw AnnotationStoreError.evictedInICloud
             } else {
                 doc = AnnotationDocument(itemID: itemID)
             }
@@ -119,6 +139,10 @@ public struct AnnotationStore: Sendable {
             result = doc
         }
         return result
+    }
+
+    public static func placeholderURL(forReal url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
     }
 
     @discardableResult
