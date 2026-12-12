@@ -1,61 +1,44 @@
 import SwiftUI
 import WebKit
 
-/// Display an SVG in WebKit's image context, where SVG scripts and external resources are disabled.
-struct RemoteSVGImage: View {
-    let url: URL
-    let alt: String
+enum ArticleImageFormat {
+    static func isSVG(url: URL, mimeType: String?) -> Bool {
+        if let mimeType, mimeType.lowercased() == "image/svg+xml" { return true }
+        return url.pathExtension.lowercased() == "svg"
+    }
+}
 
-    @State private var data: Data?
+/// Display SVG bytes in WebKit's image context, where SVG scripts and external resources are disabled.
+struct SVGDataImage: View {
+    let data: Data
+    let alt: String
+    let onFailure: () -> Void
+
     @State private var size: CGSize?
-    @State private var failed = false
 
     var body: some View {
-        Group {
-            if failed {
-                Link(destination: url) {
-                    Label(alt.isEmpty ? "Image unavailable. Open image" : "\(alt) (open image)", systemImage: "photo")
+        ZStack {
+            SVGWebView(data: data) { loadedSize in
+                if let loadedSize {
+                    size = loadedSize
+                } else {
+                    onFailure()
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            } else {
-                ZStack {
-                    if let data {
-                        SVGWebView(data: data) { size in
-                            self.size = size
-                            failed = size == nil
-                        }
-                        .aspectRatio(size ?? CGSize(width: 1, height: 1), contentMode: .fit)
-                        .frame(height: size == nil ? 1 : nil)
-                        .opacity(size == nil ? 0 : 1)
-                        .allowsHitTesting(false)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(alt)
-                        .accessibilityHidden(size == nil)
-                    }
-                    if size == nil {
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 120)
-                    }
-                }
+            }
+            .aspectRatio(size.map { $0.width / $0.height }, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .frame(height: size == nil ? 1 : nil)
+            .opacity(size == nil ? 0 : 1)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(alt)
+            .accessibilityHidden(size == nil)
+
+            if size == nil {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
         }
         .frame(maxWidth: .infinity)
-        .task(id: url) {
-            data = nil
-            size = nil
-            failed = false
-            do {
-                let (bytes, response) = try await URLSession.shared.data(from: url)
-                try Task.checkCancellation()
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    failed = true
-                    return
-                }
-                data = bytes
-            } catch {
-                if !Task.isCancelled { failed = true }
-            }
-        }
     }
 }
 
@@ -73,7 +56,10 @@ private struct SVGWebView {
         web.underPageBackgroundColor = .clear
         #if os(iOS)
         web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.backgroundColor = .clear
         web.scrollView.isScrollEnabled = false
+        web.scrollView.contentInsetAdjustmentBehavior = .never
         #endif
         return web
     }
@@ -85,7 +71,7 @@ private struct SVGWebView {
         <!doctype html>
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
-        <style>body { margin: 0; } img { display: block; width: 100%; }</style>
+        <style>html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; } img { display: block; width: 100%; height: auto; }</style>
         <img src="data:image/svg+xml;base64,\(data.base64EncodedString())">
         """
         coordinator.navigation = web.loadHTMLString(html, baseURL: nil)

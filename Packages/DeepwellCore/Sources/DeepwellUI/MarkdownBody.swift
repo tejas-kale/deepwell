@@ -1,5 +1,6 @@
 import SwiftUI
 import DeepwellModel
+import DeepwellIndex
 import DeepwellNarration
 #if canImport(UIKit)
 import UIKit
@@ -172,11 +173,8 @@ private struct BlockView: View, Equatable {
         case .image(let alt, let link):
             if let url = Self.resolve(link, against: imageBase), url.isFileURL {
                 LocalImage(url: url, alt: alt)
-            } else if link.pathExtension.lowercased() == "svg", ["http", "https"].contains(link.scheme?.lowercased() ?? "") {
-                RemoteSVGImage(url: link, alt: alt)
-                    .id(link)
             } else {
-                remoteImage(alt: alt, url: link)
+                RemoteImage(url: link, alt: alt)
             }
         case .caption(let text):
             inline(text).font(.caption).foregroundStyle(.secondary).padding(.top, -8)
@@ -190,23 +188,6 @@ private struct BlockView: View, Equatable {
         guard link.scheme == nil else { return link }
         guard let base else { return nil }
         return URL(string: link.relativeString, relativeTo: base)?.absoluteURL
-    }
-
-    private func remoteImage(alt: String, url: URL) -> some View {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let img): img.resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 6))
-                case .failure:
-                    // Some hosts refuse hot-linked images; offer the image itself instead of a dead end.
-                    Link(destination: url) {
-                        Label(alt.isEmpty ? "Image unavailable. Open image" : "\(alt) (open image)", systemImage: "photo")
-                    }
-                    .font(.caption).foregroundStyle(.secondary)
-                default: ProgressView().frame(maxWidth: .infinity, minHeight: 120)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .accessibilityLabel(alt)
     }
 
     /// While narrating, words are seek links: keep them in the text colour rather than the link tint.
@@ -245,20 +226,58 @@ private struct ArticleTableView: View {
     }
 }
 
-/// An image file in the library. Read with file coordination off the main thread, so a photo iCloud has evicted is
-/// downloaded first rather than shown as missing.
-private struct LocalImage: View {
+enum LocalImageLoader {
+    /// Downloads an evicted iCloud image if needed, then reads its bytes with file coordination off the main thread.
+    static func load(
+        url: URL,
+        downloader: UbiquitousDownloader = SystemUbiquitousDownloader(),
+        timeout: TimeInterval = 30,
+        pollInterval: TimeInterval = 0.2
+    ) async -> Data? {
+        do {
+            try await ICloudPlaceholder.ensureLocal(url, downloader: downloader, timeout: timeout, pollInterval: pollInterval)
+        } catch {
+            return nil
+        }
+        guard !Task.isCancelled else { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            var out: Data?, err: NSError?
+            NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &err) {
+                out = try? Data(contentsOf: $0)
+            }
+            return out
+        }.value
+    }
+}
+
+private func decodeRasterImage(_ data: Data) -> Image? {
+    #if canImport(UIKit)
+    UIImage(data: data).map { Image(uiImage: $0) }
+    #else
+    NSImage(data: data).map { Image(nsImage: $0) }
+    #endif
+}
+
+private struct RemoteImage: View {
     let url: URL
     let alt: String
+
     @State private var image: Image?
+    @State private var svgData: Data?
     @State private var failed = false
 
     var body: some View {
         Group {
-            if let image {
+            if failed {
+                // Some hosts refuse hot-linked images; offer the image itself instead of a dead end.
+                Link(destination: url) {
+                    Label(alt.isEmpty ? "Image unavailable. Open image" : "\(alt) (open image)", systemImage: "photo")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            } else if let image {
                 image.resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 6))
-            } else if failed {
-                Label(alt.isEmpty ? "Image unavailable" : alt, systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+            } else if let data = svgData {
+                SVGDataImage(data: data, alt: alt) { self.svgData = nil; failed = true }
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
@@ -266,17 +285,70 @@ private struct LocalImage: View {
         .frame(maxWidth: .infinity)
         .accessibilityLabel(alt)
         .task(id: url) {
-            let url = url
-            let data = await Task.detached(priority: .userInitiated) { () -> Data? in
-                var out: Data?, err: NSError?
-                NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &err) { out = try? Data(contentsOf: $0) }
-                return out
-            }.value
-            #if canImport(UIKit)
-            if let data, let ui = UIImage(data: data) { image = Image(uiImage: ui) } else { failed = true }
-            #else
-            if let data, let ns = NSImage(data: data) { image = Image(nsImage: ns) } else { failed = true }
-            #endif
+            image = nil
+            svgData = nil
+            failed = false
+            guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+                failed = true
+                return
+            }
+            do {
+                let (data, response) = try await URLSession.shared.data(from: url)
+                try Task.checkCancellation()
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    failed = true
+                    return
+                }
+                if ArticleImageFormat.isSVG(url: url, mimeType: http.mimeType) {
+                    svgData = data
+                } else if let decoded = decodeRasterImage(data) {
+                    image = decoded
+                } else {
+                    failed = true
+                }
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+    }
+}
+
+/// An image file in the library. Downloads from iCloud if evicted, then reads with file coordination off the main thread.
+private struct LocalImage: View {
+    let url: URL
+    let alt: String
+    @State private var image: Image?
+    @State private var svgData: Data?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if failed {
+                Label(alt.isEmpty ? "Image unavailable" : alt, systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+            } else if let image {
+                image.resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 6))
+            } else if let data = svgData {
+                SVGDataImage(data: data, alt: alt) { self.svgData = nil; failed = true }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel(alt)
+        .task(id: url) {
+            image = nil
+            svgData = nil
+            failed = false
+            let data = await LocalImageLoader.load(url: url)
+            guard !Task.isCancelled else { return }
+            guard let data else { failed = true; return }
+            if ArticleImageFormat.isSVG(url: url, mimeType: nil) {
+                svgData = data
+            } else if let decoded = decodeRasterImage(data) {
+                image = decoded
+            } else {
+                failed = true
+            }
         }
     }
 }
