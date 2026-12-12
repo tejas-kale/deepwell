@@ -155,8 +155,10 @@ struct MenuView: View {
                     }
                     Spacer()
                     if controller.isBuilding { ProgressView().controlSize(.small) }
-                    Button(controller.isBuilding ? "Building…" : (controller.state.menu == nil ? "Build Menu" : "Rebuild")) { controller.rebuild() }
-                        .disabled(controller.isBuilding)
+                    if controller.hasAnthropicKey {
+                        Button(controller.isBuilding ? "Building…" : (controller.state.menu == nil ? "Build Menu" : "Rebuild")) { controller.rebuild() }
+                            .disabled(controller.isBuilding)
+                    }
                 }
                 Text("Weekly Menu").font(.title2.bold()).foregroundStyle(Ayu.text)
                 if let b = controller.state.menu?.builtAt {

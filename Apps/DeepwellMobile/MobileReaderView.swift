@@ -13,8 +13,11 @@ import DeepwellTranscription
 struct MobileReaderView: View {
     let entry: IndexedItem
     let url: URL
-    /// Library root: where the shared pronunciations.yml lives.
+    /// Library root: where the shared pronunciations.yml and annotations live.
     let libraryFolder: URL
+    var index: LibraryIndex? = nil
+    var initialAnnotationTarget: AnnotationScrollTarget? = nil
+    var annotationsRevision: Int = 0
     let onChanged: () -> Void
 
     @Environment(MobileAppModel.self) private var model
@@ -22,7 +25,9 @@ struct MobileReaderView: View {
     @State private var overlayWords: [Int: [(range: Range<Int>, index: Int)]] = [:]
     /// Auto-scroll follows the spoken word until the reader scrolls by hand.
     @State private var following = true
-    @State private var showKeyHint = false
+    @State private var annotationsModel: ArticleAnnotationsModel?
+    @State private var showAnnotations = false
+    @State private var editingAnnotation: Annotation?
 
     enum Phase { case loading, ready(ItemDocument), failed(String) }
     @State private var phase = Phase.loading
@@ -51,7 +56,15 @@ struct MobileReaderView: View {
         .navigationTitle(entry.item.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if case .ready(let doc) = phase, canListen(doc) {
+            if case .ready(let doc) = phase, doc.item.type.supportsAnnotations {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showAnnotations = true } label: {
+                        let count = annotationsModel?.annotations.count ?? 0
+                        Label(count > 0 ? "Annotations (\(count))" : "Annotations", systemImage: "highlighter")
+                    }
+                }
+            }
+            if case .ready(let doc) = phase, canListen(doc), hasSpeechKey {
                 ToolbarItem(placement: .primaryAction) {
                     Button { listen() } label: {
                         Label(narration?.state == .playing ? "Pause" : "Listen",
@@ -73,10 +86,33 @@ struct MobileReaderView: View {
             }
         }
         .task { await load() }
-        .alert("Add a \(model.settings.narration.provider.displayName) key to listen", isPresented: $showKeyHint) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Listening with this model uses your \(model.settings.narration.provider.displayName) key. Add it in Settings here or on your Mac (it syncs through iCloud Keychain).")
+        .onChange(of: annotationsRevision) { annotationsModel?.reload() }
+        .onChange(of: initialAnnotationTarget) { _, target in
+            if let target { annotationsModel?.jumpTo(blockIndex: target.blockIndex, annotationID: target.annotationID) }
+        }
+        .sheet(isPresented: $showAnnotations) {
+            if let annotationsModel {
+                ArticleAnnotationsSheet(model: annotationsModel) { ann in
+                    annotationsModel.jumpTo(ann)
+                }
+                .ayuTheme()
+            }
+        }
+        .sheet(item: $editingAnnotation) { ann in
+            AnnotationNoteEditor(
+                title: ann.isArticleNote ? "Edit Article Note" : "Highlight Note",
+                quote: ann.anchor?.quote,
+                initialNote: ann.note ?? "",
+                onSave: { text in
+                    _ = annotationsModel?.updateNote(annotationID: ann.id, note: text)
+                    onChanged()
+                },
+                onDelete: {
+                    annotationsModel?.delete(annotationID: ann.id)
+                    onChanged()
+                }
+            )
+            .ayuTheme()
         }
         // Leaving the article stops listening (locking the screen doesn't: that isn't a disappear).
         .onDisappear { narration?.stop(); saveTask?.cancel(); flush() }
@@ -85,6 +121,10 @@ struct MobileReaderView: View {
     }
 
     private var isReady: Bool { if case .ready = phase { true } else { false } }
+
+    private var hasSpeechKey: Bool {
+        model.settings.speechAccount(for: model.settings.narration.provider).hasKey
+    }
 
     private func canListen(_ doc: ItemDocument) -> Bool {
         doc.item.type == .article || doc.item.type == .magazineArticle
@@ -96,11 +136,32 @@ struct MobileReaderView: View {
         let overlay = n.map { NarrationOverlay(script: $0.session.script, current: $0.currentWord, words: overlayWords) }
         ScrollProgressView(initialProgress: doc.item.progress,
                            following: n != nil && following,
+                           scrollTarget: annotationsModel?.scrollTarget,
                            onUserScroll: { if n != nil { following = false } },
                            onProgress: { p in progressChanged(p) }) {
             VStack(alignment: .leading, spacing: 20) {
                 ArticleHeader(item: doc.item)
-                MarkdownBody(blocks: blocks, overlay: overlay, imageBase: url.deletingLastPathComponent()) { w in following = true; narration?.play(fromWord: w) }
+                MarkdownBody(
+                    blocks: blocks,
+                    overlay: overlay,
+                    imageBase: url.deletingLastPathComponent(),
+                    annotations: doc.item.type.supportsAnnotations ? annotationsModel?.overlay : nil,
+                    onHighlight: doc.item.type.supportsAnnotations ? { anchor in
+                        _ = annotationsModel?.addHighlight(anchor: anchor)
+                        onChanged()
+                    } : nil,
+                    onAnnotate: doc.item.type.supportsAnnotations ? { anchor in
+                        if let created = annotationsModel?.addHighlight(anchor: anchor) {
+                            editingAnnotation = created
+                            onChanged()
+                        }
+                    } : nil,
+                    onSelectAnnotation: doc.item.type.supportsAnnotations ? { id in
+                        if let ann = annotationsModel?.annotations.first(where: { $0.id == id }) {
+                            editingAnnotation = ann
+                        }
+                    } : nil
+                ) { w in following = true; narration?.play(fromWord: w) }
             }
             .padding(.horizontal, 20).padding(.vertical, 24)
             .padding(.bottom, n == nil ? 0 : 90)
@@ -119,7 +180,7 @@ struct MobileReaderView: View {
         guard case .ready(let doc) = phase else { return }
         model.settings.reloadKeys()
         let speechAccount = model.settings.speechAccount(for: model.settings.narration.provider)
-        guard speechAccount.hasKey else { showKeyHint = true; return }
+        guard speechAccount.hasKey else { return }
         let session = NarrationSession(
             item: doc.item, body: doc.body, folder: NarrationSession.folder(forItemFile: url),
             settings: model.settings.narration,
@@ -147,6 +208,13 @@ struct MobileReaderView: View {
             status = doc.item.status
             lastProgress = doc.item.progress
             blocks = ArticleBlocks.blocks(for: doc.body, title: doc.item.title)
+            if doc.item.type.supportsAnnotations {
+                let annModel = ArticleAnnotationsModel(itemID: doc.item.id, library: libraryFolder, index: index)
+                if let initialAnnotationTarget {
+                    annModel.jumpTo(blockIndex: initialAnnotationTarget.blockIndex, annotationID: initialAnnotationTarget.annotationID)
+                }
+                annotationsModel = annModel
+            }
             phase = .ready(doc)
         } catch ICloudPlaceholder.DownloadError.timedOut {
             phase = .failed("It hasn't downloaded from iCloud yet. Check your connection and try again.")

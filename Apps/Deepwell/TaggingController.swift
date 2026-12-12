@@ -48,7 +48,7 @@ final class TaggingController {
         Task { [service] in
             let s = await service.processPending()
             await MainActor.run {
-                if s.missingKey { self.lastStatus = "No API key set; items stay untagged." }
+                if s.missingKey { self.lastStatus = nil }
                 else if let until = s.pausedUntil {
                     let done = s.tagged.isEmpty ? "" : "Tagged \(s.tagged.count) item(s). "
                     self.lastStatus = "\(done)Tagging paused until \(until.formatted(date: .omitted, time: .shortened))"

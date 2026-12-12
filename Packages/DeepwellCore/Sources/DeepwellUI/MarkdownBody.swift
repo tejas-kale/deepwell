@@ -20,15 +20,32 @@ public struct MarkdownBody: View {
     let blocks: [ArticleBlock]
     /// While narration plays: the word and sentence to mark, and the words that seek when clicked.
     var overlay: NarrationOverlay?
+    /// Saved highlights to tint in place.
+    var annotations: AnnotationOverlay?
     var onWord: (Int) -> Void = { _ in }
+    var onHighlight: ((AnnotationAnchor) -> Void)?
+    var onAnnotate: ((AnnotationAnchor) -> Void)?
+    var onSelectAnnotation: ((String) -> Void)?
     /// The folder of the item file: relative image links (a magazine article's photos in `issues/<id>/`) resolve
     /// against it.
     var imageBase: URL?
     @Environment(\.articleScroll) private var articleScroll
 
     init(markdown: String) { blocks = ArticleBlocks.blocks(for: markdown) }
-    public init(blocks: [ArticleBlock], overlay: NarrationOverlay?, imageBase: URL? = nil, onWord: @escaping (Int) -> Void) {
-        self.blocks = blocks; self.overlay = overlay; self.imageBase = imageBase; self.onWord = onWord
+    public init(blocks: [ArticleBlock], overlay: NarrationOverlay?, imageBase: URL? = nil,
+                annotations: AnnotationOverlay? = nil,
+                onHighlight: ((AnnotationAnchor) -> Void)? = nil,
+                onAnnotate: ((AnnotationAnchor) -> Void)? = nil,
+                onSelectAnnotation: ((String) -> Void)? = nil,
+                onWord: @escaping (Int) -> Void) {
+        self.blocks = blocks
+        self.overlay = overlay
+        self.imageBase = imageBase
+        self.annotations = annotations
+        self.onHighlight = onHighlight
+        self.onAnnotate = onAnnotate
+        self.onSelectAnnotation = onSelectAnnotation
+        self.onWord = onWord
     }
 
     /// A run of blocks laid out together: list items and quote lines get tight spacing inside the group.
@@ -62,33 +79,55 @@ public struct MarkdownBody: View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(Self.groups(blocks)) { g in
                 if g.tight, case .quote = g.blocks[0].1 {
-                    quote(g.blocks)
+                    quote(g.blocks, sectionTargets: sectionTargets)
                 } else {
                     let isContents = g.tight && ArticleBlocks.isContentsList(g.blocks.map(\.1), sectionTargets: headingTargets)
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(g.blocks, id: \.0) { i, block in blockView(i, block, hidesListMarker: isContents) }
+                        ForEach(g.blocks, id: \.0) { i, block in blockView(i, block, hidesListMarker: isContents, sectionTargets: sectionTargets) }
                     }
                 }
             }
         }
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
-            if url.scheme == NarrationMark.scheme, let w = Int(url.host ?? "") {
-                onWord(w)
-                return .handled
-            }
-            if let fragment = ArticleBlocks.sectionFragment(in: url) {
-                guard let target = sectionTargets[fragment], let articleScroll else { return .discarded }
-                articleScroll.scroll(target)
+            if handleInternalURL(url, sectionTargets: sectionTargets) {
                 return .handled
             }
             return .systemAction
         })
     }
 
-    private func blockView(_ i: Int, _ block: ArticleBlock, hidesListMarker: Bool = false) -> some View {
+    private func handleInternalURL(_ url: URL, sectionTargets: [String: Int]) -> Bool {
+        if url.scheme == NarrationMark.scheme, let w = Int(url.host ?? "") {
+            onWord(w)
+            return true
+        }
+        if url.scheme == AnnotationBlockMark.scheme, let id = url.host?.removingPercentEncoding, !id.isEmpty {
+            onSelectAnnotation?(id)
+            return true
+        }
+        if let fragment = ArticleBlocks.sectionFragment(in: url) {
+            guard let target = sectionTargets[fragment], let articleScroll else { return false }
+            articleScroll.scroll(target)
+            return true
+        }
+        return false
+    }
+
+    private func blockView(_ i: Int, _ block: ArticleBlock, hidesListMarker: Bool = false, sectionTargets: [String: Int] = [:]) -> some View {
         let mark = NarrationMark(overlay, block: i)
-        return BlockView(block: block, mark: mark, imageBase: imageBase, hidesListMarker: hidesListMarker).equatable()
+        let annotationMark = AnnotationBlockMark(annotations, block: i)
+        return BlockView(
+            blockIndex: i,
+            block: block,
+            mark: mark,
+            annotationMark: annotationMark,
+            imageBase: imageBase,
+            hidesListMarker: hidesListMarker,
+            onHighlight: onHighlight,
+            onAnnotate: onAnnotate,
+            onInternalURL: { url in handleInternalURL(url, sectionTargets: sectionTargets) }
+        ).equatable()
             // Anchor bounds are the block's real frame. A GeometryReader in the background is offered the scroll
             // view's flexible height and reports the whole article, which sent read-along to the bottom.
             .anchorPreference(key: SpokenWordAnchorKey.self, value: .bounds) { anchor in
@@ -99,11 +138,11 @@ public struct MarkdownBody: View {
     }
 
     /// Consecutive quote lines form one quote: body-size serif italic beside an accent bar.
-    private func quote(_ blocks: [(Int, ArticleBlock)]) -> some View {
+    private func quote(_ blocks: [(Int, ArticleBlock)], sectionTargets: [String: Int]) -> some View {
         HStack(alignment: .top, spacing: 14) {
             RoundedRectangle(cornerRadius: 1.5).fill(Ayu.accent.opacity(0.7)).frame(width: 3)
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(blocks, id: \.0) { i, b in blockView(i, b) }
+                ForEach(blocks, id: \.0) { i, b in blockView(i, b, sectionTargets: sectionTargets) }
             }
         }
         .padding(.vertical, 2)
@@ -152,21 +191,40 @@ struct NarrationMark: Equatable {
 
 /// One block. Equatable, so while narrating only the blocks whose marks change are redrawn.
 private struct BlockView: View, Equatable {
+    let blockIndex: Int
     let block: ArticleBlock
     let mark: NarrationMark?
+    let annotationMark: AnnotationBlockMark?
     let imageBase: URL?
     let hidesListMarker: Bool
+    let onHighlight: ((AnnotationAnchor) -> Void)?
+    let onAnnotate: ((AnnotationAnchor) -> Void)?
+    let onInternalURL: (URL) -> Bool
+
+    static func == (lhs: BlockView, rhs: BlockView) -> Bool {
+        lhs.blockIndex == rhs.blockIndex
+            && lhs.block == rhs.block
+            && lhs.mark == rhs.mark
+            && lhs.annotationMark == rhs.annotationMark
+            && lhs.imageBase == rhs.imageBase
+            && lhs.hidesListMarker == rhs.hidesListMarker
+            && (lhs.onHighlight != nil) == (rhs.onHighlight != nil)
+    }
 
     var body: some View {
         switch block {
         case .heading(let level, let text, _):
-            inline(text).font(.system(level == 1 ? .title : level == 2 ? .title2 : .title3, design: .serif).bold()).padding(.top, 14)
+            inline(text, style: .heading(level))
+                .font(.system(level == 1 ? .title : level == 2 ? .title2 : .title3, design: .serif).bold())
+                .padding(.top, 14)
         case .paragraph(let text, _):
-            inline(text).font(MarkdownBody.bodyFont).lineSpacing(MarkdownBody.bodyLineSpacing)
+            inline(text, style: .body)
+                .font(MarkdownBody.bodyFont)
+                .lineSpacing(MarkdownBody.bodyLineSpacing)
         case .bullet(let text, let indent):
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if !hidesListMarker { Text(indent == 0 ? "•" : "◦").foregroundStyle(.secondary) }
-                inline(text, stylesExample: true).lineSpacing(MarkdownBody.bodyLineSpacing)
+                inline(text, style: .body, stylesExample: true).lineSpacing(MarkdownBody.bodyLineSpacing)
             }
             .font(MarkdownBody.bodyFont)
             .padding(.leading, CGFloat(indent) * 22 + (hidesListMarker ? 0 : 6))
@@ -175,12 +233,15 @@ private struct BlockView: View, Equatable {
                 if !hidesListMarker {
                     Text(n).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 22, alignment: .trailing)
                 }
-                inline(text, stylesExample: true).lineSpacing(MarkdownBody.bodyLineSpacing)
+                inline(text, style: .body, stylesExample: true).lineSpacing(MarkdownBody.bodyLineSpacing)
             }
             .font(MarkdownBody.bodyFont)
             .padding(.leading, CGFloat(indent) * 22)
         case .quote(let text):
-            inline(text).font(MarkdownBody.bodyFont.italic()).lineSpacing(MarkdownBody.bodyLineSpacing).foregroundStyle(.secondary)
+            inline(text, style: .quote)
+                .font(MarkdownBody.bodyFont.italic())
+                .lineSpacing(MarkdownBody.bodyLineSpacing)
+                .foregroundStyle(.secondary)
         case .code(let text):
             Text(text).font(.system(.callout, design: .monospaced)).padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -197,7 +258,10 @@ private struct BlockView: View, Equatable {
                 remoteImage(alt: alt, url: link)
             }
         case .caption(let text):
-            inline(text).font(.caption).foregroundStyle(.secondary).padding(.top, -8)
+            inline(text, style: .caption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, -8)
         case .table(let table):
             ArticleTableView(table: table)
         }
@@ -227,8 +291,7 @@ private struct BlockView: View, Equatable {
             .accessibilityLabel(alt)
     }
 
-    /// While narrating, words are seek links: keep them in the text colour rather than the link tint.
-    private func inline(_ s: String, stylesExample: Bool = false) -> some View {
+    private func styledAttributed(_ s: String, stylesExample: Bool) -> AttributedString {
         var a = ArticleBlocks.attributed(s)
         if stylesExample, let label = a.runs.first,
            label.inlinePresentationIntent?.contains(.stronglyEmphasized) == true,
@@ -237,9 +300,29 @@ private struct BlockView: View, Equatable {
             a[range].font = .caption.weight(.semibold)
             a[range].backgroundColor = Ayu.accent.opacity(0.18)
         }
+        annotationMark?.apply(to: &a, attachLinks: mark?.words == nil)
         mark?.apply(to: &a)
-        return Text(a)
-            .tint(mark?.words != nil ? Ayu.text : Ayu.accent)
+        return a
+    }
+
+    /// While narrating, words are seek links: keep them in the text colour rather than the link tint.
+    @ViewBuilder
+    private func inline(_ s: String, style: TextBlockStyle, stylesExample: Bool = false) -> some View {
+        let a = styledAttributed(s, stylesExample: stylesExample)
+        if let onHighlight, let onAnnotate {
+            SelectableTextBlock(
+                blockIndex: blockIndex,
+                attributed: a,
+                style: style.withNarrationLinks(mark?.words != nil),
+                onHighlight: onHighlight,
+                onAnnotate: onAnnotate,
+                onOpenURL: onInternalURL
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text(a)
+                .tint(mark?.words != nil ? Ayu.text : Ayu.accent)
+        }
     }
 }
 

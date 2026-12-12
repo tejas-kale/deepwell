@@ -70,7 +70,7 @@ final class PhoneTagger {
     }
 
     private static func describe(_ s: TaggingService.RunSummary) -> String? {
-        if s.missingKey { return "No Anthropic key: captured items stay untagged until you add one." }
+        if s.missingKey { return nil }
         if let until = s.pausedUntil { return "Tagging paused until \(until.formatted(date: .omitted, time: .shortened))." }
         if s.failed > 0 { return "\(s.failed) item(s) could not be tagged (\(s.lastError ?? "unknown error")); will retry." }
         if !s.tagged.isEmpty { return "Tagged \(s.tagged.count) item(s)." }

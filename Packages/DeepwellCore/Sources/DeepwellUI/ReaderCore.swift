@@ -29,14 +29,17 @@ extension EnvironmentValues {
 public struct ScrollProgressView<Content: View>: View {
     let initialProgress: Double
     var following = false
+    var scrollTarget: AnnotationScrollTarget? = nil
     var onUserScroll: () -> Void = {}
     let onProgress: (Double) -> Void
     let content: Content
 
-    public init(initialProgress: Double, following: Bool = false, onUserScroll: @escaping () -> Void = {},
+    public init(initialProgress: Double, following: Bool = false, scrollTarget: AnnotationScrollTarget? = nil,
+                onUserScroll: @escaping () -> Void = {},
                 onProgress: @escaping (Double) -> Void, @ViewBuilder content: () -> Content) {
         self.initialProgress = initialProgress
         self.following = following
+        self.scrollTarget = scrollTarget
         self.onUserScroll = onUserScroll
         self.onProgress = onProgress
         self.content = content()
@@ -88,6 +91,15 @@ public struct ScrollProgressView<Content: View>: View {
                         lastFollowTarget = nil
                     }
                 }
+                .onChange(of: scrollTarget) { _, target in
+                    guard let target else { return }
+                    onUserScroll()
+                    DispatchQueue.main.async {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(MarkdownBody.blockID(target.blockIndex), anchor: .center)
+                        }
+                    }
+                }
                 .onPreferenceChange(MetricsKey.self) { m in
                     offset = m.offset
                     contentHeight = m.content
@@ -96,8 +108,12 @@ public struct ScrollProgressView<Content: View>: View {
                     if !restored {
                         guard m.content > 0 else { return }
                         restored = true
-                        // Restore: scroll so the saved fraction sits at the top.
-                        if initialProgress > 0, initialProgress < 1, scrollable > 0 {
+                        if let target = scrollTarget {
+                            DispatchQueue.main.async {
+                                proxy.scrollTo(MarkdownBody.blockID(target.blockIndex), anchor: .center)
+                            }
+                        } else if initialProgress > 0, initialProgress < 1, scrollable > 0 {
+                            // Restore: scroll so the saved fraction sits at the top.
                             DispatchQueue.main.async {
                                 proxy.scrollTo("content", anchor: UnitPoint(x: 0.5, y: initialProgress))
                             }

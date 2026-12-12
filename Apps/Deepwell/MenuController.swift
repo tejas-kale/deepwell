@@ -18,6 +18,7 @@ final class MenuController {
     var currentFocus: CurrentFocus { CurrentFocus(queue: state.queue, items: items) }
     private(set) var isBuilding = false
     private(set) var errorMessage: String?
+    var hasAnthropicKey: Bool { MacKeys.anthropic.load() != nil }
     private let index: LibraryIndex
 
     /// Made per use so a change in Settings > Weekly Menu applies to the next build.

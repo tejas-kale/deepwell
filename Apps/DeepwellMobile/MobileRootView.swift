@@ -50,10 +50,17 @@ private func readableNudgeItem(_ id: String, in library: FocusLibrary) -> String
     return id
 }
 
+private struct AnnotatedReaderRoute: Hashable {
+    let itemID: String
+    let blockIndex: Int?
+    let annotationID: String?
+}
+
 private struct PhoneRoot: View {
     let library: FocusLibrary
     @State private var tab = MobileSection.focus
     @State private var focusPath: [String] = []
+    @State private var annotationsPath: [AnnotatedReaderRoute] = []
 
     var body: some View {
         TabView(selection: $tab) {
@@ -62,6 +69,32 @@ private struct PhoneRoot: View {
             }
             Tab(MobileSection.library.title, systemImage: MobileSection.library.symbol, value: .library) {
                 NavigationStack { LibraryScreen(library: library).readerDestination(library) }
+            }
+            Tab(MobileSection.annotations.title, systemImage: MobileSection.annotations.symbol, value: .annotations) {
+                NavigationStack(path: $annotationsPath) {
+                    Group {
+                        if let annotationsModel = library.annotationsModel {
+                            LibraryAnnotationsView(model: annotationsModel) { hit in
+                                annotationsPath.append(AnnotatedReaderRoute(
+                                    itemID: hit.annotation.itemID,
+                                    blockIndex: hit.annotation.anchor?.blockIndex,
+                                    annotationID: hit.annotation.id
+                                ))
+                            }
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    .navigationTitle("Annotations")
+                    .navigationDestination(for: AnnotatedReaderRoute.self) { route in
+                        if let entry = library.entry(id: route.itemID) {
+                            let target = route.blockIndex.map { AnnotationScrollTarget(blockIndex: $0, annotationID: route.annotationID) }
+                            reader(library, entry, target: target)
+                        } else {
+                            ContentUnavailableView("Not in the library", systemImage: "questionmark.folder")
+                        }
+                    }
+                }
             }
             Tab(MobileSection.settings.title, systemImage: MobileSection.settings.symbol, value: .settings) {
                 NavigationStack { SettingsScreen() }
@@ -81,6 +114,7 @@ private struct PadRoot: View {
     let library: FocusLibrary
     @State private var section: MobileSection? = .focus
     @State private var itemID: String?
+    @State private var pendingAnnotationTarget: AnnotationScrollTarget?
     @State private var visibility = NavigationSplitViewVisibility.all
     /// Set when a tapped nudge switches the section, so that switch keeps the nudge's item selected.
     @State private var keepSelection = false
@@ -95,18 +129,35 @@ private struct PadRoot: View {
             switch section ?? .focus {
             case .focus: FocusQueueList(library: library, selection: $itemID)
             case .library: LibraryScreen(library: library, selection: $itemID)
+            case .annotations:
+                Group {
+                    if let annotationsModel = library.annotationsModel {
+                        LibraryAnnotationsView(model: annotationsModel) { hit in
+                            pendingAnnotationTarget = hit.annotation.anchor.map {
+                                AnnotationScrollTarget(blockIndex: $0.blockIndex, annotationID: hit.annotation.id)
+                            }
+                            itemID = hit.annotation.itemID
+                        }
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .navigationTitle("Annotations")
             case .settings: SettingsScreen()
             }
         } detail: {
             if section == .settings {
                 ContentUnavailableView("Settings", systemImage: "gearshape", description: Text("Keys sync with your Mac through iCloud Keychain."))
             } else if let itemID, let entry = library.entry(id: itemID) {
-                reader(library, entry).id(itemID)
+                reader(library, entry, target: pendingAnnotationTarget).id(itemID)
             } else {
                 ContentUnavailableView("Pick something to read", systemImage: "text.book.closed")
             }
         }
-        .onChange(of: section) { if keepSelection { keepSelection = false } else { itemID = nil } }
+        .onChange(of: section) {
+            if keepSelection { keepSelection = false }
+            else { itemID = nil; pendingAnnotationTarget = nil }
+        }
         .onNudgeTapped(openNudgeItem)
     }
 
@@ -145,7 +196,14 @@ private extension View {
 }
 
 @MainActor
-private func reader(_ library: FocusLibrary, _ entry: IndexedItem) -> some View {
-    MobileReaderView(entry: entry, url: library.fileURL(for: entry), libraryFolder: library.folder,
-                     onChanged: { library.itemChanged() })
+private func reader(_ library: FocusLibrary, _ entry: IndexedItem, target: AnnotationScrollTarget? = nil) -> some View {
+    MobileReaderView(
+        entry: entry,
+        url: library.fileURL(for: entry),
+        libraryFolder: library.folder,
+        index: library.index,
+        initialAnnotationTarget: target,
+        annotationsRevision: library.annotationsRevision,
+        onChanged: { library.itemChanged() }
+    )
 }
