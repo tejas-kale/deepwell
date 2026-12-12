@@ -159,6 +159,7 @@ private struct PadRoot: View {
                 ContentUnavailableView("Pick something to read", systemImage: "text.book.closed")
             }
         }
+        .navigationSplitViewStyle(.prominentDetail)
         .sheet(isPresented: $showingSettings) {
             NavigationStack {
                 SettingsScreen()
@@ -173,6 +174,11 @@ private struct PadRoot: View {
             if keepSelection { keepSelection = false }
             else { itemID = nil; pendingAnnotationTarget = nil }
         }
+        .onChange(of: itemID) {
+            if itemID != nil {
+                visibility = .detailOnly
+            }
+        }
         .onNudgeTapped(openNudgeItem)
     }
 
@@ -180,6 +186,7 @@ private struct PadRoot: View {
     private func openNudgeItem(_ id: String) {
         if section != .focus { keepSelection = true; section = .focus }
         itemID = readableNudgeItem(id, in: library)
+        visibility = itemID == nil ? .all : .detailOnly
     }
 }
 
