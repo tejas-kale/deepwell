@@ -75,10 +75,10 @@ public final class LibraryWatcher: @unchecked Sendable {
         for item in list {
             guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL else { continue }
             let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
-            if Self.isSharedState(url) {
+            if Self.isSharedState(url) || AnnotationStore.isAnnotationFile(url) {
                 if status == NSMetadataUbiquitousItemDownloadingStatusNotDownloaded { toDownload.append(url) }
-                // tag-ops.jsonl appended on two devices while apart: ConflictResolver keeps every line.
-                if TagOpsLog.isLog(url),
+                // tag-ops.jsonl and annotation files edited on two devices while apart: ConflictResolver merges them.
+                if (TagOpsLog.isLog(url) || AnnotationStore.isAnnotationFile(url)),
                    (item.value(forAttribute: NSMetadataUbiquitousItemHasUnresolvedConflictsKey) as? Bool) == true { conflicted.append(url) }
                 sharedStateChanged = true
                 relevant = true

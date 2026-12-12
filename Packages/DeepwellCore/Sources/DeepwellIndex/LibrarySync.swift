@@ -94,7 +94,47 @@ public struct LibrarySync: Sendable {
             try index.remove(path: gone)
             report.removed += 1
         }
+        try syncAnnotations(resolvedRoot: resolvedRoot, fileManager: fm, report: &report)
         return report
+    }
+
+    private func syncAnnotations(resolvedRoot: URL, fileManager fm: FileManager, report: inout SyncReport) throws {
+        let dir = AnnotationStore.directory(inLibrary: resolvedRoot)
+        let known = try index.indexedAnnotationModificationDates()
+        var seen = Set<String>()
+
+        if let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: []) {
+            for url in urls {
+                if let real = ICloudPlaceholder.realURL(forPlaceholder: url) {
+                    if real.pathExtension.lowercased() == "json" {
+                        try? downloader.startDownloading(real)
+                        report.placeholders += 1
+                    }
+                    continue
+                }
+                guard !url.lastPathComponent.hasPrefix("."), url.pathExtension.lowercased() == "json" else { continue }
+                let itemID = url.deletingPathExtension().lastPathComponent
+                seen.insert(itemID)
+                if !downloader.isDownloaded(url) {
+                    try? downloader.startDownloading(url)
+                    report.placeholders += 1
+                    continue
+                }
+                let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+                if let old = known[itemID], abs(old.timeIntervalSince(mtime)) < 0.001 { continue }
+                guard let data = try? Data(contentsOf: url),
+                      let doc = try? AnnotationDocument.decoder.decode(AnnotationDocument.self, from: data) else {
+                    try index.removeAnnotations(itemID: itemID)
+                    continue
+                }
+                try index.upsertAnnotations(itemID: doc.itemID, document: doc, modified: mtime)
+            }
+        }
+        for gone in Set(known.keys).subtracting(seen) {
+            let stub = ICloudPlaceholder.placeholderURL(forReal: AnnotationStore.url(forItemID: gone, inLibrary: resolvedRoot))
+            if fm.fileExists(atPath: stub.path) { continue }
+            try index.removeAnnotations(itemID: gone)
+        }
     }
 
     /// Rewrites the file with its tags replayed through `ops`, re-reading it inside one coordinated write. Returns the

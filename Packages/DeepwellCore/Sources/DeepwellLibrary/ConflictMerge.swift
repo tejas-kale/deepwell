@@ -97,6 +97,29 @@ public enum ConflictResolver {
             outcome.versionsMerged = others.count
             return outcome
         }
+        // Two devices edited annotations on the same article while apart: merge per annotation id with tombstones.
+        if AnnotationStore.isAnnotationFile(url) {
+            let others = versions.compactMap { v -> AnnotationDocument? in
+                guard let data = try? Data(contentsOf: v.url) else { return nil }
+                return try? AnnotationDocument.decoder.decode(AnnotationDocument.self, from: data)
+            }
+            try CoordinatedFile.coordinateWriting(url) { u in
+                let currentData = (try? Data(contentsOf: u)) ?? Data()
+                let fallbackItemID = u.deletingPathExtension().lastPathComponent
+                let current = (try? AnnotationDocument.decoder.decode(AnnotationDocument.self, from: currentData))
+                    ?? AnnotationDocument(itemID: fallbackItemID)
+                let merged = AnnotationMerge.merge(current: current, others: others)
+                if merged != current {
+                    let encoded = try AnnotationDocument.encoder.encode(merged)
+                    try encoded.write(to: u, options: .atomic)
+                    outcome.rewrote = true
+                }
+                for v in versions { v.isResolved = true }
+                try NSFileVersion.removeOtherVersionsOfItem(at: u)
+            }
+            outcome.versionsMerged = others.count
+            return outcome
+        }
         // Not an item (an issue's `.pending.json` marker, ticket 20): nothing to merge, the current version wins.
         // For a marker that means whichever claim iCloud kept; the loser sees it on its next pass and backs off.
         guard url.pathExtension.lowercased() == "md" else {

@@ -30,6 +30,7 @@ struct LibraryView: View {
     @State private var columns = NavigationSplitViewVisibility.all
     @FocusState private var pane: Pane?
     @State private var scroller = ReaderScroller()
+    @State private var pendingAnnotationTarget: AnnotationScrollTarget?
     /// Set when the focus was already sent once: asks before sending again.
     @State private var resendDate: Date?
 
@@ -53,20 +54,39 @@ struct LibraryView: View {
                 .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
         } content: {
             Group {
-                if showsFocus, let menu {
+                if model.section == .annotations, let annotationsModel = model.annotationsModel {
+                    LibraryAnnotationsView(model: annotationsModel) { hit in
+                        if let anchor = hit.annotation.anchor {
+                            pendingAnnotationTarget = AnnotationScrollTarget(blockIndex: anchor.blockIndex, annotationID: hit.annotation.id)
+                        } else {
+                            pendingAnnotationTarget = nil
+                        }
+                        selection = hit.itemPath
+                    }
+                    .focused($pane, equals: .list)
+                    .ayuSurface(Ayu.panel)
+                } else if showsFocus, let menu {
                     CurrentFocusView(controller: menu, library: model, selection: $selection,
                                      browsingMenu: $focusFlow.browsingMenu, draft: $focusFlow.manualDraft,
                                      reviewing: $reviewingFocus, pane: $pane)
+                        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 } else {
                     ItemList(model: model, selection: $selection, pane: $pane)
+                        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 }
             }
             .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 600)
-            .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
         } detail: {
             Group {
                 if let path = selection, let entry = model.entry(path: path) {
-                    ReaderView(entry: entry, url: model.fileURL(for: entry), libraryFolder: model.folder) { model.scheduleSync() }
+                    ReaderView(
+                        entry: entry,
+                        url: model.fileURL(for: entry),
+                        libraryFolder: model.folder,
+                        index: model.index,
+                        initialAnnotationTarget: pendingAnnotationTarget,
+                        annotationsRevision: model.annotationsRevision
+                    ) { model.scheduleSync() }
                         .id(entry.relativePath)
                 } else {
                     Text("Select an item").foregroundStyle(.secondary)
@@ -229,6 +249,9 @@ private struct SidebarView: View {
                 Label("All Captures", systemImage: "tray.full")
                     .badge(model.allItems.count)
                     .tag(LibrarySection.all)
+                Label("Annotations", systemImage: "highlighter")
+                    .badge(model.annotationCount)
+                    .tag(LibrarySection.annotations)
             }
             Section("Type") {
                 ForEach(ItemType.allCases, id: \.self) { t in

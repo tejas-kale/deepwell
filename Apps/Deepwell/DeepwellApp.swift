@@ -29,12 +29,16 @@ struct DeepwellApp: App {
             }
             CommandMenu("Library") {
                 Menu("Build New Focus") {
-                    Button("Automatic") { NotificationCenter.default.post(name: .deepwellBuildFocus, object: nil) }
-                        .keyboardShortcut("n", modifiers: [.command, .shift])
+                    if model.tagging.hasKey {
+                        Button("Automatic") { NotificationCenter.default.post(name: .deepwellBuildFocus, object: nil) }
+                            .keyboardShortcut("n", modifiers: [.command, .shift])
+                    }
                     Button("Manual") { NotificationCenter.default.post(name: .deepwellNewManualFocus, object: nil) }
                 }
-                Button("Weekly Menu") { NotificationCenter.default.post(name: .deepwellOpenMenu, object: nil) }
-                    .keyboardShortcut("m", modifiers: [.command, .shift])
+                if model.tagging.hasKey {
+                    Button("Weekly Menu") { NotificationCenter.default.post(name: .deepwellOpenMenu, object: nil) }
+                        .keyboardShortcut("m", modifiers: [.command, .shift])
+                }
                 Button("Manage Tags…") { NotificationCenter.default.post(name: .deepwellManageTags, object: nil) }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
                 Button("Send Focus to Kindle") { NotificationCenter.default.post(name: .deepwellSendToKindle, object: nil) }

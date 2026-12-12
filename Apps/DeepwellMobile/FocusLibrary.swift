@@ -37,7 +37,9 @@ final class FocusLibrary {
     @ObservationIgnored private var byID: [String: IndexedItem] = [:]
     private(set) var allItems: [Item] = []
     private(set) var focusSession: FocusSession?
-    @ObservationIgnored private var index: LibraryIndex?
+    private(set) var index: LibraryIndex?
+    private(set) var annotationsModel: LibraryAnnotationsModel?
+    private(set) var annotationsRevision = 0
     @ObservationIgnored private var sync: LibrarySync?
     @ObservationIgnored private var watcher: LibraryWatcher?
     @ObservationIgnored private var menuPresenter: SharedFilePresenter?
@@ -59,6 +61,7 @@ final class FocusLibrary {
             let index = try LibraryIndex(url: LibraryIndex.defaultIndexURL())
             self.index = index
             self.sync = LibrarySync(root: location.url, index: index)
+            self.annotationsModel = LibraryAnnotationsModel(index: index, library: location.url)
             focusSession = FocusSession(index: index, location: location) { [weak self] in self?.updateFocus() }
         } catch {
             errorMessage = "Could not open the index: \(error.localizedDescription)"
@@ -81,7 +84,10 @@ final class FocusLibrary {
                 self?.scheduleSync()
             }
         }, onSharedStateChange: { [weak self] in
-            Task { @MainActor in self?.focusSession?.refresh() }
+            Task { @MainActor in
+                self?.focusSession?.refresh()
+                self?.annotationsRevision += 1
+            }
         })
         // Also observe legacy picks written to menu.json.
         menuPresenter = SharedFilePresenter(url: MenuStore.url(inLibrary: location.url)) { [weak self] in
@@ -190,6 +196,8 @@ final class FocusLibrary {
         } catch {
             errorMessage = "Query failed: \(error.localizedDescription)"
         }
+        annotationsModel?.reload()
+        annotationsRevision += 1
         reloadLibrary()
     }
 

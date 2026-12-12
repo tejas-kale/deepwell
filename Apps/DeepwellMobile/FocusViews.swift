@@ -7,16 +7,16 @@ import DeepwellNarration
 
 /// What the iPad sidebar (and the iPhone tab bar) offers. Library (browse, filter, search, tags) is ticket 19.
 enum MobileSection: String, Hashable, CaseIterable, Identifiable {
-    case focus, library, settings
+    case focus, library, annotations, settings
     var id: Self { self }
     var title: String {
         switch self {
-        case .focus: "Current Focus"; case .library: "Library"; case .settings: "Settings"
+        case .focus: "Current Focus"; case .library: "Library"; case .annotations: "Annotations"; case .settings: "Settings"
         }
     }
     var symbol: String {
         switch self {
-        case .focus: "scope"; case .library: "books.vertical"; case .settings: "gearshape"
+        case .focus: "scope"; case .library: "books.vertical"; case .annotations: "highlighter"; case .settings: "gearshape"
         }
     }
 }

@@ -17,8 +17,11 @@ extension Notification.Name {
 struct ReaderView: View {
     let entry: IndexedItem
     let url: URL
-    /// Library root: where the user's pronunciations.yml lives.
+    /// Library root: where the user's pronunciations.yml and annotations live.
     let libraryFolder: URL
+    var index: LibraryIndex? = nil
+    var initialAnnotationTarget: AnnotationScrollTarget? = nil
+    var annotationsRevision: Int = 0
     let onChanged: () -> Void
 
     enum Phase { case loading, ready(ItemDocument), failed(String) }
@@ -33,14 +36,22 @@ struct ReaderView: View {
     @State private var overlayWords: [Int: [(range: Range<Int>, index: Int)]] = [:]
     /// Auto-scroll follows the spoken word until the reader scrolls by hand.
     @State private var following = true
+    @State private var annotationsModel: ArticleAnnotationsModel?
+    @State private var showAnnotations = false
+    @State private var editingAnnotation: Annotation?
     private var openRouter: OpenRouterAccount { .shared }
     private var gemini: GeminiAccount { .shared }
 
     private var speechProvider: SpeechProvider { Preferences.shared.narration.provider }
+    private var providerAvailability: ProviderAvailability {
+        ProviderAvailability(hasAnthropic: MacKeys.anthropic.load() != nil,
+                             hasOpenRouter: openRouter.hasKey,
+                             hasGemini: gemini.hasKey)
+    }
     private var hasSpeechKey: Bool {
         switch speechProvider {
-        case .openRouter: openRouter.hasKey
-        case .gemini: gemini.hasKey
+        case .openRouter: providerAvailability.hasOpenRouter
+        case .gemini: providerAvailability.hasGemini
         }
     }
     private var speechKeys: APIKeyStore {
@@ -52,6 +63,10 @@ struct ReaderView: View {
 
     private func canListen(_ doc: ItemDocument) -> Bool {
         doc.item.type == .article || (doc.item.type == .magazineArticle && !showIssue)
+    }
+
+    private func canAnnotate(_ doc: ItemDocument) -> Bool {
+        doc.item.type.supportsAnnotations && !showIssue
     }
 
     var body: some View {
@@ -82,14 +97,22 @@ struct ReaderView: View {
                     .pickerStyle(.segmented)
                 }
             }
-            if case .ready(let doc) = phase, canListen(doc) {
+            if case .ready(let doc) = phase, canAnnotate(doc) {
+                ToolbarItem {
+                    Button { showAnnotations = true } label: {
+                        let count = annotationsModel?.annotations.count ?? 0
+                        Label(count > 0 ? "Annotations (\(count))" : "Annotations", systemImage: "highlighter")
+                    }
+                    .help("View highlights and notes for this article")
+                }
+            }
+            if case .ready(let doc) = phase, canListen(doc), hasSpeechKey {
                 ToolbarItem {
                     Button { listen() } label: {
                         Label(narration?.state == .playing ? "Pause" : "Listen",
                               systemImage: narration?.state == .playing ? "pause.fill" : "headphones")
                     }
-                    .disabled(!hasSpeechKey)
-                    .help(hasSpeechKey ? "Listen to this article (⇧⌘L)" : "Add a \(speechProvider.displayName) key in Settings > Accounts to listen")
+                    .help("Listen to this article (⇧⌘L)")
                 }
             }
             ToolbarItem {
@@ -100,7 +123,38 @@ struct ReaderView: View {
             }
         }
         .task { await load() }
+        .onChange(of: annotationsRevision) { annotationsModel?.reload() }
+        .onChange(of: initialAnnotationTarget) { _, target in
+            if let target { annotationsModel?.jumpTo(blockIndex: target.blockIndex, annotationID: target.annotationID) }
+        }
         .onChange(of: showIssue) { if showIssue { narration?.stop() } }
+        .sheet(isPresented: $showAnnotations) {
+            if let annotationsModel {
+                ArticleAnnotationsSheet(model: annotationsModel) { ann in
+                    annotationsModel.jumpTo(ann)
+                }
+                .ayuTheme()
+            }
+        }
+        .sheet(item: $editingAnnotation) { ann in
+            AnnotationNoteEditor(
+                title: ann.isArticleNote ? "Edit Article Note" : "Highlight Note",
+                quote: ann.anchor?.quote,
+                initialNote: ann.note ?? "",
+                onSave: { text in
+                    if annotationsModel?.updateNote(annotationID: ann.id, note: text) == nil {
+                        return annotationsModel?.errorMessage ?? "Could not save note."
+                    }
+                    onChanged()
+                    return nil
+                },
+                onDelete: {
+                    annotationsModel?.delete(annotationID: ann.id)
+                    onChanged()
+                }
+            )
+            .ayuTheme()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellListen)) { _ in
             if case .ready(let doc) = phase, canListen(doc), hasSpeechKey { listen() }
         }
@@ -113,11 +167,33 @@ struct ReaderView: View {
         let overlay = n.map { NarrationOverlay(script: $0.session.script, current: $0.currentWord, words: overlayWords) }
         ScrollProgressView(initialProgress: doc.item.progress,
                            following: n != nil && following,
+                           scrollTarget: annotationsModel?.scrollTarget,
                            onUserScroll: { if n != nil { following = false } },
                            onProgress: { p in progressChanged(p) }) {
             VStack(alignment: .leading, spacing: 20) {
                 ArticleHeader(item: doc.item)
-                MarkdownBody(blocks: blocks, overlay: overlay, imageBase: url.deletingLastPathComponent()) { w in following = true; narration?.play(fromWord: w) }
+                MarkdownBody(
+                    blocks: blocks,
+                    overlay: overlay,
+                    imageBase: url.deletingLastPathComponent(),
+                    annotations: doc.item.type.supportsAnnotations ? annotationsModel?.overlay : nil,
+                    scrollTarget: doc.item.type.supportsAnnotations ? annotationsModel?.scrollTarget : nil,
+                    onHighlight: doc.item.type.supportsAnnotations ? { anchor in
+                        _ = annotationsModel?.addHighlight(anchor: anchor)
+                        onChanged()
+                    } : nil,
+                    onAnnotate: doc.item.type.supportsAnnotations ? { anchor in
+                        if let created = annotationsModel?.addHighlight(anchor: anchor) {
+                            editingAnnotation = created
+                            onChanged()
+                        }
+                    } : nil,
+                    onSelectAnnotation: doc.item.type.supportsAnnotations ? { id in
+                        if let ann = annotationsModel?.annotations.first(where: { $0.id == id }) {
+                            editingAnnotation = ann
+                        }
+                    } : nil
+                ) { w in following = true; narration?.play(fromWord: w) }
             }
             .padding(.horizontal, 32).padding(.vertical, 40)
             .padding(.bottom, n == nil ? 0 : 40)
@@ -157,6 +233,13 @@ struct ReaderView: View {
             status = doc.item.status
             lastProgress = doc.item.progress
             blocks = ArticleBlocks.blocks(for: doc.body, title: doc.item.title)
+            if doc.item.type.supportsAnnotations {
+                let model = ArticleAnnotationsModel(itemID: doc.item.id, library: libraryFolder, index: index)
+                if let initialAnnotationTarget {
+                    model.jumpTo(blockIndex: initialAnnotationTarget.blockIndex, annotationID: initialAnnotationTarget.annotationID)
+                }
+                annotationsModel = model
+            }
             phase = .ready(doc)
         } catch {
             phase = .failed("Could not open this item: \(error.localizedDescription)")

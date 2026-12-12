@@ -59,7 +59,7 @@ final class MagazineController {
             await MainActor.run {
                 self.running = false
                 defer { if self.runAgain { self.runAgain = false; self.run() } }
-                if s.missingKey { self.status = "No API key set; imported issues will be split once a key is added." }
+                if s.missingKey { self.status = nil }
                 else if s.failed > 0 { self.status = "\(s.failed) issue(s) could not be split; will retry." }
                 else if s.articles > 0 { self.status = "Split \(s.imported.count) issue(s) into \(s.articles) article(s)." }
                 if s.articles > 0 { self.onNewArticles() }
