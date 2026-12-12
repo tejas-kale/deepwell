@@ -11,15 +11,18 @@
 
   // Readability mutates the document it is given, so always work on a clone.
   const clone = doc.cloneNode(true);
+  const headingSelector = "h1, h2, h3, h4, h5, h6";
+  const headingIdAttribute = "data-deepwell-heading-id";
   // Readability drops elements whose class or id looks like page chrome ("header", "social", ...). Substack marks
   // every section heading class="header-anchor-post", so all headings vanished. Headings are never chrome
   // inside an article; clear those attributes so they survive.
-  clone.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((h) => {
+  clone.querySelectorAll(headingSelector).forEach((h) => {
     h.querySelectorAll('a[href^="#"]').forEach((anchor) => {
       if (h.id && anchor.getAttribute("href") === "#" + h.id && anchor.textContent.trim() === "§") {
         anchor.remove();
       }
     });
+    h.setAttribute(headingIdAttribute, h.id);
     h.removeAttribute("class");
     h.removeAttribute("id");
   });
@@ -39,8 +42,27 @@
     content.append(...note.childNodes);
     note.replaceWith(content);
   });
-  const article = new Readability(clone, { keepClasses: false }).parse();
+  const article = new Readability(clone, { keepClasses: false, serializer: (node) => node }).parse();
   if (!article || !article.content) return null;
+
+  const page = new URL(url);
+  page.hash = "";
+  const headingIds = new Set(Array.from(article.content.querySelectorAll(headingSelector),
+    (heading) => heading.getAttribute(headingIdAttribute)).filter(Boolean));
+  const encodeId = (id) => encodeURIComponent(id).replace(/[()]/g, (c) => c === "(" ? "%28" : "%29");
+  const linkedHeadingIds = new Set();
+  for (const link of article.content.querySelectorAll('a[href*="#"]')) {
+    try {
+      const target = new URL(link.getAttribute("href"), doc.baseURI || url);
+      const id = decodeURIComponent(target.hash.slice(1));
+      target.hash = "";
+      if (target.href !== page.href || !headingIds.has(id)) continue;
+      link.setAttribute("href", "#" + encodeId(id));
+      linkedHeadingIds.add(id);
+    } catch {
+      // An invalid URL or fragment cannot target a heading.
+    }
+  }
 
   const td = new TurndownService({
     headingStyle: "atx",
@@ -50,6 +72,14 @@
     linkStyle: "inlined",
   });
   if (gfm) td.use(gfm);
+  // An empty fragment link records the original ID without adding any visible heading text.
+  td.addRule("anchoredHeading", {
+    filter: (node) => linkedHeadingIds.has(node.getAttribute(headingIdAttribute)) && /^H[1-6]$/.test(node.nodeName),
+    replacement: (content, node) => {
+      const prefix = "#".repeat(Number(node.nodeName[1]));
+      return "\n\n" + prefix + " [](#" + encodeId(node.getAttribute(headingIdAttribute)) + ") " + content + "\n\n";
+    },
+  });
   // GFM tables need a heading row; infoboxes and layout tables don't have one and
   // would otherwise be left as raw HTML. Flatten those to a plain list of rows.
   td.addRule("headinglessTable", {

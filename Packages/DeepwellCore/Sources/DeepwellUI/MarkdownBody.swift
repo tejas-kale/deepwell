@@ -24,6 +24,7 @@ public struct MarkdownBody: View {
     /// The folder of the item file: relative image links (a magazine article's photos in `issues/<id>/`) resolve
     /// against it.
     var imageBase: URL?
+    @Environment(\.articleScroll) private var articleScroll
 
     init(markdown: String) { blocks = ArticleBlocks.blocks(for: markdown) }
     public init(blocks: [ArticleBlock], overlay: NarrationOverlay?, imageBase: URL? = nil, onWord: @escaping (Int) -> Void) {
@@ -53,28 +54,36 @@ public struct MarkdownBody: View {
     }
 
     public var body: some View {
+        let sectionTargets = ArticleBlocks.sectionTargets(in: blocks)
         VStack(alignment: .leading, spacing: 18) {
             ForEach(Self.groups(blocks)) { g in
                 if g.tight, case .quote = g.blocks[0].1 {
                     quote(g.blocks)
                 } else {
+                    let isContents = g.tight && ArticleBlocks.isContentsList(g.blocks.map(\.1), sectionTargets: sectionTargets)
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(g.blocks, id: \.0) { i, block in blockView(i, block) }
+                        ForEach(g.blocks, id: \.0) { i, block in blockView(i, block, hidesListMarker: isContents) }
                     }
                 }
             }
         }
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
-            guard url.scheme == NarrationMark.scheme, let w = Int(url.host ?? "") else { return .systemAction }
-            onWord(w)
-            return .handled
+            if url.scheme == NarrationMark.scheme, let w = Int(url.host ?? "") {
+                onWord(w)
+                return .handled
+            }
+            if let fragment = ArticleBlocks.sectionFragment(in: url), let target = sectionTargets[fragment], let articleScroll {
+                articleScroll.scroll(target)
+                return .handled
+            }
+            return .systemAction
         })
     }
 
-    private func blockView(_ i: Int, _ block: ArticleBlock) -> some View {
+    private func blockView(_ i: Int, _ block: ArticleBlock, hidesListMarker: Bool = false) -> some View {
         let mark = NarrationMark(overlay, block: i)
-        return BlockView(block: block, mark: mark, imageBase: imageBase).equatable()
+        return BlockView(block: block, mark: mark, imageBase: imageBase, hidesListMarker: hidesListMarker).equatable()
             // Anchor bounds are the block's real frame. A GeometryReader in the background is offered the scroll
             // view's flexible height and reports the whole article, which sent read-along to the bottom.
             .anchorPreference(key: SpokenWordAnchorKey.self, value: .bounds) { anchor in
@@ -141,26 +150,30 @@ private struct BlockView: View, Equatable {
     let block: ArticleBlock
     let mark: NarrationMark?
     let imageBase: URL?
+    let hidesListMarker: Bool
 
     var body: some View {
         switch block {
-        case .heading(let level, let text):
+        case .heading(let level, let text, _):
             inline(text).font(.system(level == 1 ? .title : level == 2 ? .title2 : .title3, design: .serif).bold()).padding(.top, 14)
         case .paragraph(let text):
             inline(text).font(MarkdownBody.bodyFont).lineSpacing(MarkdownBody.bodyLineSpacing)
         case .bullet(let text, let indent):
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(indent == 0 ? "•" : "◦").foregroundStyle(.secondary)
+                if !hidesListMarker { Text(indent == 0 ? "•" : "◦").foregroundStyle(.secondary) }
                 inline(text).lineSpacing(MarkdownBody.bodyLineSpacing)
             }
             .font(MarkdownBody.bodyFont)
-            .padding(.leading, CGFloat(indent) * 22 + 6)
-        case .numbered(let n, let text):
+            .padding(.leading, CGFloat(indent) * 22 + (hidesListMarker ? 0 : 6))
+        case .numbered(let n, let text, let indent):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(n).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 22, alignment: .trailing)
+                if !hidesListMarker {
+                    Text(n).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 22, alignment: .trailing)
+                }
                 inline(text).lineSpacing(MarkdownBody.bodyLineSpacing)
             }
             .font(MarkdownBody.bodyFont)
+            .padding(.leading, CGFloat(indent) * 22)
         case .quote(let text):
             inline(text).font(MarkdownBody.bodyFont.italic()).lineSpacing(MarkdownBody.bodyLineSpacing).foregroundStyle(.secondary)
         case .code(let text):
