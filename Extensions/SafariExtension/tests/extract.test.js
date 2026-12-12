@@ -132,3 +132,33 @@ test("clipped contents retains nested links and the original heading IDs", () =>
   assert.match(result.markdown, /^## \[\]\(#second\) Second$/m);
   assert.match(result.markdown, /^### \[\]\(#next-detail\) Next detail$/m);
 });
+
+test("citations keep their note paragraph destinations and unrelated links", () => {
+  const url = "https://example.test/analytics";
+  const prose = "<p>" + "The rollout changed the distribution of request latency. ".repeat(12) + "</p>";
+  const html = `<article><h1>Analytics</h1>${prose}
+    <p>Evidence<sup><a href="#note-1">1</a>, <a href="${url}#note-2">2</a></sup>.
+      <a href="https://elsewhere.test/#note-1">Another article</a></p>
+    <h2>Notes</h2>
+    <p><span id="note-1"><strong>1.</strong></span> First source.</p>
+    <p id="note-2"><strong>2.</strong> Second source.</p>${prose}</article>`;
+  const dom = new JSDOM(html, { url });
+  const result = extract(dom.window.document, url, { Readability, TurndownService, gfm });
+  assert.match(result.markdown, /Evidence\[1\]\(#note-1\), \[2\]\(#note-2\)/);
+  assert.match(result.markdown, /\[Another article\]\(https:\/\/elsewhere\.test\/#note-1\)/);
+  assert.match(result.markdown, /^\[\]\(#note-1\) \*\*1\.\*\* First source\.$/m);
+  assert.match(result.markdown, /^\[\]\(#note-2\) \*\*2\.\*\* Second source\.$/m);
+});
+
+test("marked example keeps a distinct label above its supporting list", () => {
+  const url = "https://example.test/analytics";
+  const prose = "<p>" + "The rollout changed the distribution of request latency. ".repeat(12) + "</p>";
+  const html = `<article><h1>Analytics</h1>${prose}<ul><li>
+    <details><summary data-show="Show how"><span class="tag tag-example">Example</span> A chart shows the shift.</summary>
+      <ul><li>Compare the <em>medians</em>.</li></ul></details>
+    </li><li>Example sentence with no badge.</li></ul>${prose}</article>`;
+  const dom = new JSDOM(html, { url });
+  const result = extract(dom.window.document, url, { Readability, TurndownService, gfm });
+  assert.match(result.markdown, /^- +\*\*Example\*\* A chart shows the shift\.\n\n? {4}- +Compare the \*medians\*\.$/m);
+  assert.match(result.markdown, /^- +Example sentence with no badge\.$/m);
+});

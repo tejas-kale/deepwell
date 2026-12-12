@@ -48,6 +48,55 @@ final class ArticleRenderingTests: XCTestCase {
                                                      sectionTargets: targets))
     }
 
+    func testCitationsResolveNotesInNewAndExistingClips() throws {
+        let blocks = ArticleBlocks.blocks(for: """
+        Evidence[1](#note-1), [2](#note-2). [Source](https://elsewhere.test/#note-1).
+
+        **2.** An unrelated number.
+
+        ## Notes
+
+        [](#note-1) **1.** First source.
+
+        **2.** Second source.
+        """)
+        let inline = try XCTUnwrap(blocks[0].inlineMarkdown)
+        let links = ArticleBlocks.attributed(inline).runs.compactMap(\.link)
+        let targets = ArticleBlocks.sectionTargets(in: blocks)
+        XCTAssertEqual(links.map { ArticleBlocks.sectionFragment(in: $0).flatMap { targets[$0] } }, [3, 4, nil])
+        XCTAssertEqual(blocks[3].inlineMarkdown, "**1.** First source.")
+    }
+
+    func testDuplicateLegacyNoteNumbersHaveNoDestination() {
+        let blocks = ArticleBlocks.blocks(for: """
+        Evidence[1](#note-1).
+
+        ## Notes
+
+        **1.** A source.
+
+        **1.** Another source.
+        """)
+        XCTAssertNil(ArticleBlocks.sectionTargets(in: blocks)["note-1"])
+    }
+
+    func testSavedExampleKeepsItsLabelAndNestedSupportingPoints() {
+        let blocks = ArticleBlocks.blocks(for: """
+        - Example A chart shows the shift.
+            - Compare the *medians*.
+        - Example usage:
+            - Pass the chart to the renderer.
+        - Example Sentence without a supporting list.
+        """)
+        XCTAssertEqual(blocks, [
+            .bullet("**Example** A chart shows the shift.", indent: 0),
+            .bullet("Compare the *medians*.", indent: 2),
+            .bullet("Example usage:", indent: 0),
+            .bullet("Pass the chart to the renderer.", indent: 2),
+            .bullet("Example Sentence without a supporting list.", indent: 0),
+        ])
+    }
+
     func testImportedTableKeepsRowsAndInlineFormatting() {
         let markdown = #"""
         Latency changed.

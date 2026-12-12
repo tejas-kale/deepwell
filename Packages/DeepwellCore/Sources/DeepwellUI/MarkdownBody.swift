@@ -55,12 +55,16 @@ public struct MarkdownBody: View {
 
     public var body: some View {
         let sectionTargets = ArticleBlocks.sectionTargets(in: blocks)
+        let headingTargets = sectionTargets.filter { entry in
+            if case .heading = blocks[entry.value] { return true }
+            return false
+        }
         VStack(alignment: .leading, spacing: 18) {
             ForEach(Self.groups(blocks)) { g in
                 if g.tight, case .quote = g.blocks[0].1 {
                     quote(g.blocks)
                 } else {
-                    let isContents = g.tight && ArticleBlocks.isContentsList(g.blocks.map(\.1), sectionTargets: sectionTargets)
+                    let isContents = g.tight && ArticleBlocks.isContentsList(g.blocks.map(\.1), sectionTargets: headingTargets)
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(g.blocks, id: \.0) { i, block in blockView(i, block, hidesListMarker: isContents) }
                     }
@@ -73,7 +77,8 @@ public struct MarkdownBody: View {
                 onWord(w)
                 return .handled
             }
-            if let fragment = ArticleBlocks.sectionFragment(in: url), let target = sectionTargets[fragment], let articleScroll {
+            if let fragment = ArticleBlocks.sectionFragment(in: url) {
+                guard let target = sectionTargets[fragment], let articleScroll else { return .discarded }
                 articleScroll.scroll(target)
                 return .handled
             }
@@ -156,12 +161,12 @@ private struct BlockView: View, Equatable {
         switch block {
         case .heading(let level, let text, _):
             inline(text).font(.system(level == 1 ? .title : level == 2 ? .title2 : .title3, design: .serif).bold()).padding(.top, 14)
-        case .paragraph(let text):
+        case .paragraph(let text, _):
             inline(text).font(MarkdownBody.bodyFont).lineSpacing(MarkdownBody.bodyLineSpacing)
         case .bullet(let text, let indent):
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if !hidesListMarker { Text(indent == 0 ? "•" : "◦").foregroundStyle(.secondary) }
-                inline(text).lineSpacing(MarkdownBody.bodyLineSpacing)
+                inline(text, stylesExample: true).lineSpacing(MarkdownBody.bodyLineSpacing)
             }
             .font(MarkdownBody.bodyFont)
             .padding(.leading, CGFloat(indent) * 22 + (hidesListMarker ? 0 : 6))
@@ -170,7 +175,7 @@ private struct BlockView: View, Equatable {
                 if !hidesListMarker {
                     Text(n).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 22, alignment: .trailing)
                 }
-                inline(text).lineSpacing(MarkdownBody.bodyLineSpacing)
+                inline(text, stylesExample: true).lineSpacing(MarkdownBody.bodyLineSpacing)
             }
             .font(MarkdownBody.bodyFont)
             .padding(.leading, CGFloat(indent) * 22)
@@ -223,8 +228,15 @@ private struct BlockView: View, Equatable {
     }
 
     /// While narrating, words are seek links: keep them in the text colour rather than the link tint.
-    private func inline(_ s: String) -> some View {
+    private func inline(_ s: String, stylesExample: Bool = false) -> some View {
         var a = ArticleBlocks.attributed(s)
+        if stylesExample, let label = a.runs.first,
+           label.inlinePresentationIntent?.contains(.stronglyEmphasized) == true,
+           a[label.range].characters.elementsEqual(ArticleBlocks.exampleLabel) {
+            let range = label.range
+            a[range].font = .caption.weight(.semibold)
+            a[range].backgroundColor = Ayu.accent.opacity(0.18)
+        }
         mark?.apply(to: &a)
         return Text(a)
             .tint(mark?.words != nil ? Ayu.text : Ayu.accent)

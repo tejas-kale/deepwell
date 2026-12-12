@@ -42,25 +42,42 @@
     content.append(...note.childNodes);
     note.replaceWith(content);
   });
+  // Keep the label's emphasis when Readability removes the site's badge classes.
+  clone.querySelectorAll("details > summary > span.tag-example").forEach((label) => {
+    if (label.textContent.trim() !== "Example") return;
+    const strong = clone.createElement("strong");
+    strong.textContent = label.textContent;
+    label.replaceWith(strong);
+  });
   const article = new Readability(clone, { keepClasses: false, serializer: (node) => node }).parse();
   if (!article || !article.content) return null;
 
   const page = new URL(url);
   page.hash = "";
-  const headingIds = new Set(Array.from(article.content.querySelectorAll(headingSelector),
-    (heading) => heading.getAttribute(headingIdAttribute)).filter(Boolean));
+  const targetBlocks = new Map();
+  for (const block of article.content.querySelectorAll(headingSelector + ", p")) {
+    const id = block.nodeName === "P"
+      ? block.id || block.querySelector(":scope > span:first-child[id]")?.id
+      : block.getAttribute(headingIdAttribute);
+    if (id && !targetBlocks.has(id)) targetBlocks.set(id, block);
+  }
   const encodeId = (id) => encodeURIComponent(id).replace(/[()]/g, (c) => c === "(" ? "%28" : "%29");
-  const linkedHeadingIds = new Set();
+  const blockAnchorAttribute = "data-deepwell-block-anchor";
+  article.content.querySelectorAll("[" + blockAnchorAttribute + "]").forEach((node) => {
+    node.removeAttribute(blockAnchorAttribute);
+  });
   for (const link of article.content.querySelectorAll('a[href*="#"]')) {
     try {
       const target = new URL(link.getAttribute("href"), doc.baseURI || url);
       const id = decodeURIComponent(target.hash.slice(1));
       target.hash = "";
-      if (target.href !== page.href || !headingIds.has(id)) continue;
-      link.setAttribute("href", "#" + encodeId(id));
-      linkedHeadingIds.add(id);
+      const block = targetBlocks.get(id);
+      if (target.href !== page.href || !block) continue;
+      const href = "#" + encodeId(id);
+      link.setAttribute("href", href);
+      block.setAttribute(blockAnchorAttribute, href);
     } catch {
-      // An invalid URL or fragment cannot target a heading.
+      // Ignore malformed URLs and fragments.
     }
   }
 
@@ -72,12 +89,12 @@
     linkStyle: "inlined",
   });
   if (gfm) td.use(gfm);
-  // An empty fragment link records the original ID without adding any visible heading text.
-  td.addRule("anchoredHeading", {
-    filter: (node) => linkedHeadingIds.has(node.getAttribute(headingIdAttribute)) && /^H[1-6]$/.test(node.nodeName),
+  // An empty fragment link records the original ID without adding visible text.
+  td.addRule("anchoredBlock", {
+    filter: (node) => node.hasAttribute(blockAnchorAttribute),
     replacement: (content, node) => {
-      const prefix = "#".repeat(Number(node.nodeName[1]));
-      return "\n\n" + prefix + " [](#" + encodeId(node.getAttribute(headingIdAttribute)) + ") " + content + "\n\n";
+      const prefix = node.nodeName === "P" ? "" : "#".repeat(Number(node.nodeName[1])) + " ";
+      return "\n\n" + prefix + "[](" + node.getAttribute(blockAnchorAttribute) + ") " + content + "\n\n";
     },
   });
   // GFM tables need a heading row; infoboxes and layout tables don't have one and
