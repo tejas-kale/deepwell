@@ -15,7 +15,9 @@ final class MobileAppModel {
     private(set) var phase = Phase.opening
     private(set) var library: FocusLibrary?
     /// The last ingestion's result in words (Settings shows it), e.g. "Saved 2 items from the share sheet."
-    private(set) var captureStatus: String?
+    private(set) var captureStatus: String? { didSet { captureStatusDate = .now } }
+    /// When `captureStatus` last changed, so Settings can show whichever of it and the tagging result is newer.
+    private(set) var captureStatusDate: Date?
     let settings = MobileSettings()
     let tagger: PhoneTagger
 
@@ -113,6 +115,7 @@ final class MobileAppModel {
     func becameActive() {
         if phase == .ready, let library { library.refresh(); ingestCaptures() } else { open() }
         settings.reloadKeys()   // a key entered on the Mac may have arrived through iCloud Keychain
+        settings.refreshFromCloud()
         tagger.kick()
         runNudge()              // foreground; the refresh above runs it again with the re-read pick
     }

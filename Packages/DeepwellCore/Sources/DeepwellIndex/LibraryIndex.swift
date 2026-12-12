@@ -37,12 +37,31 @@ public struct ItemFilter: Equatable, Sendable {
     }
 }
 
+/// One row of the annotation index: an active annotation plus its owning item's title, path and type.
+public struct IndexedAnnotation: Equatable, Sendable, Identifiable {
+    public var annotation: Annotation
+    public var itemTitle: String
+    public var itemPath: String
+    public var itemType: ItemType
+    public var snippet: String?
+
+    public var id: String { annotation.id }
+
+    public init(annotation: Annotation, itemTitle: String, itemPath: String, itemType: ItemType, snippet: String? = nil) {
+        self.annotation = annotation
+        self.itemTitle = itemTitle
+        self.itemPath = itemPath
+        self.itemType = itemType
+        self.snippet = snippet
+    }
+}
+
 /// SQLite index of the library (list + full-text search). Lives in Application Support, never in iCloud,
 /// and holds nothing that cannot be rebuilt from the Markdown files (see `LibrarySync`).
 public final class LibraryIndex: @unchecked Sendable {
     private let db: SQLiteDB
     private let lock = NSLock()
-    private static let schemaVersion = 3
+    private static let schemaVersion = 4
     private static let sep = "\u{1F}"
 
     public static func defaultIndexURL(fileManager fm: FileManager = .default) throws -> URL {
@@ -68,6 +87,9 @@ public final class LibraryIndex: @unchecked Sendable {
             // The index is a cache: on any schema change just drop it and let the sync rebuild it.
             try db.exec("DROP TABLE IF EXISTS items")
             try db.exec("DROP TABLE IF EXISTS items_fts")
+            try db.exec("DROP TABLE IF EXISTS annotations")
+            try db.exec("DROP TABLE IF EXISTS annotations_fts")
+            try db.exec("DROP TABLE IF EXISTS annotation_files")
             try db.exec("""
                 CREATE TABLE items (
                   rowid INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,6 +103,29 @@ public final class LibraryIndex: @unchecked Sendable {
                 """)
             try db.exec("CREATE INDEX items_captured ON items(captured_at DESC)")
             try db.exec("CREATE VIRTUAL TABLE items_fts USING fts5(title, body, tokenize='unicode61 remove_diacritics 2')")
+            try db.exec("""
+                CREATE TABLE annotations (
+                  rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+                  id TEXT NOT NULL UNIQUE,
+                  item_id TEXT NOT NULL,
+                  block_index INTEGER,
+                  range_start INTEGER,
+                  range_end INTEGER,
+                  quote TEXT,
+                  note TEXT,
+                  created_at REAL NOT NULL,
+                  updated_at REAL NOT NULL
+                )
+                """)
+            try db.exec("CREATE INDEX annotations_item ON annotations(item_id)")
+            try db.exec("CREATE INDEX annotations_updated ON annotations(updated_at DESC)")
+            try db.exec("CREATE VIRTUAL TABLE annotations_fts USING fts5(quote, note, item_title, tokenize='unicode61 remove_diacritics 2')")
+            try db.exec("""
+                CREATE TABLE annotation_files (
+                  item_id TEXT PRIMARY KEY,
+                  mtime REAL NOT NULL
+                )
+                """)
             try db.exec("PRAGMA user_version = \(Self.schemaVersion)")
         }
     }
@@ -119,6 +164,111 @@ public final class LibraryIndex: @unchecked Sendable {
         try locked {
             try db.exec("DELETE FROM items")
             try db.exec("DELETE FROM items_fts")
+            try db.exec("DELETE FROM annotations")
+            try db.exec("DELETE FROM annotations_fts")
+            try db.exec("DELETE FROM annotation_files")
+        }
+    }
+
+    // MARK: Annotations
+
+    public func upsertAnnotations(itemID: String, document: AnnotationDocument, modified: Date) throws {
+        try locked {
+            try db.transaction {
+                try deleteAnnotationsLocked(itemID: itemID)
+                let title = try db.query("SELECT title FROM items WHERE id = ? LIMIT 1", [.text(itemID)]) { $0.text(0) ?? "" }.first ?? ""
+                for ann in document.activeAnnotations {
+                    try db.exec("""
+                        INSERT INTO annotations (id, item_id, block_index, range_start, range_end, quote, note, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, [
+                            .text(ann.id), .text(ann.itemID),
+                            int(ann.anchor?.blockIndex), int(ann.anchor?.start), int(ann.anchor?.end),
+                            text(ann.anchor?.quote), text(ann.note),
+                            .double(ann.createdAt.timeIntervalSince1970),
+                            .double(ann.updatedAt.timeIntervalSince1970),
+                        ])
+                    let rowid = try db.query("SELECT last_insert_rowid()") { $0.int(0) }[0]
+                    try db.exec("INSERT INTO annotations_fts(rowid, quote, note, item_title) VALUES (?, ?, ?, ?)",
+                                [.int(rowid), .text(ann.anchor?.quote ?? ""), .text(ann.note ?? ""), .text(title)])
+                }
+                try db.exec("INSERT OR REPLACE INTO annotation_files (item_id, mtime) VALUES (?, ?)",
+                            [.text(itemID), .double(modified.timeIntervalSince1970)])
+            }
+        }
+    }
+
+    public func removeAnnotations(itemID: String) throws {
+        try locked {
+            try db.transaction {
+                try deleteAnnotationsLocked(itemID: itemID)
+                try db.exec("DELETE FROM annotation_files WHERE item_id = ?", [.text(itemID)])
+            }
+        }
+    }
+
+    public func indexedAnnotationModificationDates() throws -> [String: Date] {
+        try locked {
+            let rows = try db.query("SELECT item_id, mtime FROM annotation_files") { ($0.text(0) ?? "", $0.double(1)) }
+            return Dictionary(rows.map { ($0.0, Date(timeIntervalSince1970: $0.1)) }, uniquingKeysWith: { a, _ in a })
+        }
+    }
+
+    /// Active annotations for one article, ordered cleanly (article notes first, then by block and offset).
+    public func annotations(forItemID itemID: String) throws -> [Annotation] {
+        try locked {
+            let rows = try db.query("""
+                SELECT id, item_id, block_index, range_start, range_end, quote, note, created_at, updated_at
+                FROM annotations
+                WHERE item_id = ?
+                """, [.text(itemID)]) { Self.decodeAnnotation($0) }
+            return AnnotationDocument(itemID: itemID, annotations: rows).activeAnnotations
+        }
+    }
+
+    /// Active annotations across the library, newest first. Only annotations whose owning item exists are returned.
+    public func listAnnotations(limit: Int = 500) throws -> [IndexedAnnotation] {
+        try locked {
+            try db.query("""
+                SELECT a.id, a.item_id, a.block_index, a.range_start, a.range_end, a.quote, a.note, a.created_at, a.updated_at,
+                       i.title, i.path, i.type
+                FROM annotations a
+                JOIN items i ON i.id = a.item_id
+                ORDER BY a.updated_at DESC, a.id
+                LIMIT ?
+                """, [.int(Int64(limit))]) { Self.decodeIndexedAnnotation($0, snippet: nil) }
+        }
+    }
+
+    /// Full-text search over highlighted passages, notes, and their owning article titles.
+    public func searchAnnotations(_ text: String, limit: Int = 200) throws -> [IndexedAnnotation] {
+        guard let match = Self.matchExpression(text) else { return try listAnnotations(limit: limit) }
+        return try locked {
+            try db.query("""
+                SELECT a.id, a.item_id, a.block_index, a.range_start, a.range_end, a.quote, a.note, a.created_at, a.updated_at,
+                       i.title, i.path, i.type,
+                       snippet(annotations_fts, 1, '[', ']', '…', 12)
+                FROM annotations_fts
+                JOIN annotations a ON a.rowid = annotations_fts.rowid
+                JOIN items i ON i.id = a.item_id
+                WHERE annotations_fts MATCH ?
+                ORDER BY bm25(annotations_fts, 2.0, 3.0, 1.0), a.updated_at DESC
+                LIMIT ?
+                """, [.text(match), .int(Int64(limit))]) { Self.decodeIndexedAnnotation($0, snippet: $0.text(12)) }
+        }
+    }
+
+    public var annotationCount: Int {
+        (try? locked {
+            try db.query("SELECT count(*) FROM annotations a JOIN items i ON i.id = a.item_id") { Int($0.int(0)) }.first ?? 0
+        }) ?? 0
+    }
+
+    private func deleteAnnotationsLocked(itemID: String) throws {
+        let rowids = try db.query("SELECT rowid FROM annotations WHERE item_id = ?", [.text(itemID)]) { $0.int(0) }
+        for r in rowids {
+            try db.exec("DELETE FROM annotations_fts WHERE rowid = ?", [.int(r)])
+            try db.exec("DELETE FROM annotations WHERE rowid = ?", [.int(r)])
         }
     }
 
@@ -236,6 +386,34 @@ public final class LibraryIndex: @unchecked Sendable {
         item.summary = r.text(14)
         let new = r.text(13) ?? ""
         return IndexedItem(relativePath: r.text(0) ?? "", item: item, snippet: snippet, newTags: new.isEmpty ? [] : new.components(separatedBy: sep))
+    }
+
+    private static func decodeAnnotation(_ r: SQLiteDB.Row) -> Annotation {
+        let anchor: AnnotationAnchor?
+        if !r.isNull(2), !r.isNull(3), !r.isNull(4) {
+            anchor = AnnotationAnchor(blockIndex: Int(r.int(2)), start: Int(r.int(3)), end: Int(r.int(4)), quote: r.text(5) ?? "")
+        } else {
+            anchor = nil
+        }
+        return Annotation(
+            id: r.text(0) ?? "",
+            itemID: r.text(1) ?? "",
+            anchor: anchor,
+            note: r.text(6),
+            createdAt: Date(timeIntervalSince1970: r.double(7)),
+            updatedAt: Date(timeIntervalSince1970: r.double(8))
+        )
+    }
+
+    private static func decodeIndexedAnnotation(_ r: SQLiteDB.Row, snippet: String?) -> IndexedAnnotation {
+        let ann = decodeAnnotation(r)
+        return IndexedAnnotation(
+            annotation: ann,
+            itemTitle: r.text(9) ?? "",
+            itemPath: r.text(10) ?? "",
+            itemType: ItemType(rawValue: r.text(11) ?? "") ?? .article,
+            snippet: snippet
+        )
     }
 
     private func text(_ s: String?) -> SQLiteDB.Value { s.map { .text($0) } ?? .null }

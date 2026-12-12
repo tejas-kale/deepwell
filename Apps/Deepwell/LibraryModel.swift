@@ -11,13 +11,14 @@ import DeepwellMagazines
 enum LibrarySection: Hashable {
     case focus
     case all
+    case annotations
     case type(ItemType)
     case status(ItemStatus)
     case tag(String)
 
     var filter: ItemFilter {
         switch self {
-        case .focus, .all: ItemFilter()
+        case .focus, .all, .annotations: ItemFilter()
         case .type(let t): ItemFilter(type: t)
         case .status(let s): ItemFilter(status: s)
         case .tag(let t): ItemFilter(tag: t)
@@ -40,6 +41,10 @@ final class LibraryModel {
     private var byPath: [String: IndexedItem] = [:]
     /// Bumped on every reload, so views can refresh things derived from item status (the week's progress).
     private(set) var revision = 0
+    private(set) var focusRevision = 0
+    private(set) var annotationsRevision = 0
+    private(set) var annotationCount = 0
+    private(set) var annotationsModel: LibraryAnnotationsModel?
 
     let folder: URL
     let location: LibraryLocation
@@ -59,6 +64,7 @@ final class LibraryModel {
             let index = try LibraryIndex(url: LibraryIndex.defaultIndexURL())
             self.index = index
             self.sync = LibrarySync(root: folder, index: index)
+            self.annotationsModel = LibraryAnnotationsModel(index: index, library: folder)
         } catch {
             errorMessage = "Could not open the index: \(error.localizedDescription)"
             return
@@ -80,6 +86,11 @@ final class LibraryModel {
             Task { @MainActor in
                 if !failures.isEmpty { self?.errorMessage = "Could not merge iCloud conflicts in: \(failures.joined(separator: ", "))" }
                 self?.scheduleSync()
+            }
+        }, onSharedStateChange: { [weak self] in
+            Task { @MainActor in
+                self?.focusRevision += 1
+                self?.annotationsRevision += 1
             }
         })
     }
@@ -153,6 +164,9 @@ final class LibraryModel {
         } catch {
             errorMessage = "Query failed: \(error.localizedDescription)"
         }
+        annotationCount = index.annotationCount
+        annotationsModel?.reload()
+        annotationsRevision += 1
         revision += 1
     }
 }

@@ -11,15 +11,18 @@
 
   // Readability mutates the document it is given, so always work on a clone.
   const clone = doc.cloneNode(true);
+  const headingSelector = "h1, h2, h3, h4, h5, h6";
+  const headingIdAttribute = "data-deepwell-heading-id";
   // Readability drops elements whose class or id looks like page chrome ("header", "social", ...). Substack marks
   // every section heading class="header-anchor-post", so all headings vanished. Headings are never chrome
   // inside an article; clear those attributes so they survive.
-  clone.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((h) => {
+  clone.querySelectorAll(headingSelector).forEach((h) => {
     h.querySelectorAll('a[href^="#"]').forEach((anchor) => {
       if (h.id && anchor.getAttribute("href") === "#" + h.id && anchor.textContent.trim() === "§") {
         anchor.remove();
       }
     });
+    h.setAttribute(headingIdAttribute, h.id);
     h.removeAttribute("class");
     h.removeAttribute("id");
   });
@@ -39,8 +42,44 @@
     content.append(...note.childNodes);
     note.replaceWith(content);
   });
-  const article = new Readability(clone, { keepClasses: false }).parse();
+  // Keep the label's emphasis when Readability removes the site's badge classes.
+  clone.querySelectorAll("details > summary > span.tag-example").forEach((label) => {
+    if (label.textContent.trim() !== "Example") return;
+    const strong = clone.createElement("strong");
+    strong.textContent = label.textContent;
+    label.replaceWith(strong);
+  });
+  const article = new Readability(clone, { keepClasses: false, serializer: (node) => node }).parse();
   if (!article || !article.content) return null;
+
+  const page = new URL(url);
+  page.hash = "";
+  const targetBlocks = new Map();
+  for (const block of article.content.querySelectorAll(headingSelector + ", p")) {
+    const id = block.nodeName === "P"
+      ? block.id || block.querySelector(":scope > span:first-child[id]")?.id
+      : block.getAttribute(headingIdAttribute);
+    if (id && !targetBlocks.has(id)) targetBlocks.set(id, block);
+  }
+  const encodeId = (id) => encodeURIComponent(id).replace(/[()]/g, (c) => c === "(" ? "%28" : "%29");
+  const blockAnchorAttribute = "data-deepwell-block-anchor";
+  article.content.querySelectorAll("[" + blockAnchorAttribute + "]").forEach((node) => {
+    node.removeAttribute(blockAnchorAttribute);
+  });
+  for (const link of article.content.querySelectorAll('a[href*="#"]')) {
+    try {
+      const target = new URL(link.getAttribute("href"), doc.baseURI || url);
+      const id = decodeURIComponent(target.hash.slice(1));
+      target.hash = "";
+      const block = targetBlocks.get(id);
+      if (target.href !== page.href || !block) continue;
+      const href = "#" + encodeId(id);
+      link.setAttribute("href", href);
+      block.setAttribute(blockAnchorAttribute, href);
+    } catch {
+      // Ignore malformed URLs and fragments.
+    }
+  }
 
   const td = new TurndownService({
     headingStyle: "atx",
@@ -50,6 +89,14 @@
     linkStyle: "inlined",
   });
   if (gfm) td.use(gfm);
+  // An empty fragment link records the original ID without adding visible text.
+  td.addRule("anchoredBlock", {
+    filter: (node) => node.hasAttribute(blockAnchorAttribute),
+    replacement: (content, node) => {
+      const prefix = node.nodeName === "P" ? "" : "#".repeat(Number(node.nodeName[1])) + " ";
+      return "\n\n" + prefix + "[](" + node.getAttribute(blockAnchorAttribute) + ") " + content + "\n\n";
+    },
+  });
   // GFM tables need a heading row; infoboxes and layout tables don't have one and
   // would otherwise be left as raw HTML. Flatten those to a plain list of rows.
   td.addRule("headinglessTable", {

@@ -2,6 +2,101 @@ import XCTest
 @testable import DeepwellModel
 
 final class ArticleRenderingTests: XCTestCase {
+    func testClippedContentsDistinguishesNestedEntriesFromTopLevelEntries() {
+        let blocks = ArticleBlocks.blocks(for: """
+        ## Contents
+
+        1.  [First section](#first)
+            1.  [First detail](#detail)
+        2.  [Second section](#second)
+            1.  [Second detail](#second-detail)
+        """)
+
+        XCTAssertEqual(blocks, [
+            .heading(2, "Contents"),
+            .numbered("1.", "[First section](#first)"),
+            .numbered("1.", "[First detail](#detail)", indent: 2),
+            .numbered("2.", "[Second section](#second)"),
+            .numbered("1.", "[Second detail](#second-detail)", indent: 2),
+        ])
+    }
+
+    func testClippedContentsTargetsOriginalHeadingIDsAndOlderUnambiguousHeadings() {
+        let blocks = ArticleBlocks.blocks(for: """
+        ## Contents
+
+        1.  [Overview](#intro)
+            1.  [**Detail**](#r%C3%A9sults)
+        2.  [Next steps.](#next)
+        3.  [Duplicate](#unknown)
+
+        ## [](#intro) Introduction
+        ### [](#r%C3%A9sults) Results
+        ## Next steps
+        ## [](#other) Duplicate
+        ## Duplicate
+        """)
+
+        let targets = ArticleBlocks.sectionTargets(in: blocks)
+        XCTAssertEqual(targets, ["intro": 5, "résults": 6, "next": 7, "other": 8])
+        XCTAssertEqual(ArticleBlocks.sectionLink(in: blocks[2])?.fragment, "résults")
+        XCTAssertEqual(blocks[6].inlineMarkdown, "Results")
+        let contents = Array(blocks[1...4])
+        XCTAssertTrue(ArticleBlocks.isContentsList(contents, sectionTargets: targets))
+        XCTAssertFalse(ArticleBlocks.isContentsList(contents, sectionTargets: [:]))
+        XCTAssertFalse(ArticleBlocks.isContentsList(contents + [.numbered("4.", "[External](https://example.test)")],
+                                                     sectionTargets: targets))
+    }
+
+    func testCitationsResolveNotesInNewAndExistingClips() throws {
+        let blocks = ArticleBlocks.blocks(for: """
+        Evidence[1](#note-1), [2](#note-2). [Source](https://elsewhere.test/#note-1).
+
+        **2.** An unrelated number.
+
+        ## Notes
+
+        [](#note-1) **1.** First source.
+
+        **2.** Second source.
+        """)
+        let inline = try XCTUnwrap(blocks[0].inlineMarkdown)
+        let links = ArticleBlocks.attributed(inline).runs.compactMap(\.link)
+        let targets = ArticleBlocks.sectionTargets(in: blocks)
+        XCTAssertEqual(links.map { ArticleBlocks.sectionFragment(in: $0).flatMap { targets[$0] } }, [3, 4, nil])
+        XCTAssertEqual(blocks[3].inlineMarkdown, "**1.** First source.")
+    }
+
+    func testDuplicateLegacyNoteNumbersHaveNoDestination() {
+        let blocks = ArticleBlocks.blocks(for: """
+        Evidence[1](#note-1).
+
+        ## Notes
+
+        **1.** A source.
+
+        **1.** Another source.
+        """)
+        XCTAssertNil(ArticleBlocks.sectionTargets(in: blocks)["note-1"])
+    }
+
+    func testSavedExampleKeepsItsLabelAndNestedSupportingPoints() {
+        let blocks = ArticleBlocks.blocks(for: """
+        - Example A chart shows the shift.
+            - Compare the *medians*.
+        - Example usage:
+            - Pass the chart to the renderer.
+        - Example Sentence without a supporting list.
+        """)
+        XCTAssertEqual(blocks, [
+            .bullet("**Example** A chart shows the shift.", indent: 0),
+            .bullet("Compare the *medians*.", indent: 2),
+            .bullet("Example usage:", indent: 0),
+            .bullet("Pass the chart to the renderer.", indent: 2),
+            .bullet("Example Sentence without a supporting list.", indent: 0),
+        ])
+    }
+
     func testImportedTableKeepsRowsAndInlineFormatting() {
         let markdown = #"""
         Latency changed.

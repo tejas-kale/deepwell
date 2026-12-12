@@ -6,6 +6,10 @@
 #   scripts/release.sh --platform ios  the same for the iOS app (one .ipa, iPhone and iPad)
 #   scripts/release.sh --export-only   bump, archive, export and check the package locally; no App Store Connect
 #   scripts/release.sh --keep-build    reuse the current build number (e.g. re-run after a failed archive or upload)
+#   scripts/release.sh --build N       use build number N instead of bumping (the nightly workflow; see docs/ci.md)
+#
+# DW_SIGNING=manual signs with the Apple Distribution identity in the keychain and the App Store profiles in
+# Config/profiles/ instead of the Apple ID in Xcode (CI has no Apple ID; see docs/ci.md). The API key then only uploads.
 #
 # App Store Connect API key, never committed:
 #   ASC_KEY_ID      key id (10 characters)
@@ -25,6 +29,7 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 OUT=build/release
 EXPORT_ONLY=0
 KEEP_BUILD=0
+FIXED_BUILD=""
 PLATFORM=mac
 while (( $# )); do
   case "$1" in
@@ -32,13 +37,15 @@ while (( $# )); do
     --keep-build) KEEP_BUILD=1 ;;
     --platform) shift; PLATFORM="${1:-}" ;;
     --platform=*) PLATFORM="${1#--platform=}" ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    --build) shift; FIXED_BUILD="${1:-}" ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "error: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
 done
 
 die() { echo "error: $*" >&2; exit 1; }
+[[ -z "$FIXED_BUILD" || "$FIXED_BUILD" =~ ^[0-9]+$ ]] || die "--build needs a whole number (got '$FIXED_BUILD')"
 case "$PLATFORM" in
   mac) SCHEME=Deepwell; DEST='generic/platform=macOS'; ALTOOL_TYPE=macos
        ARCHIVE="$OUT/Deepwell.xcarchive"; EXPORT="$OUT/export"; UPLOADED="$OUT/uploaded" ;;
@@ -81,10 +88,61 @@ if [[ $EXPORT_ONLY == 0 ]]; then
   export API_PRIVATE_KEYS_DIR="$KEYDIR"
 fi
 
+# --- Manual signing (CI): install this platform's profiles and map each bundle ID to its profile. ------------
+SIGN_ARGS=(-allowProvisioningUpdates)
+EXPORT_ARGS=(-allowProvisioningUpdates)
+EXPORT_SIGNING="<key>signingStyle</key><string>automatic</string>"
+if [[ "${DW_SIGNING:-}" == manual ]]; then
+  case "$PLATFORM" in ios) want=iOS; idkey=application-identifier ;; mac) want=OSX; idkey=com.apple.application-identifier ;; esac
+  mkdir -p "$OUT"
+  XCCONFIG="$OUT/signing-$PLATFORM.xcconfig"
+  {
+    echo "CODE_SIGN_STYLE = Manual"
+    echo "CODE_SIGN_IDENTITY = Apple Distribution"
+    # Each target looks up its own profile by bundle ID; Swift package targets find none, which is what they need.
+    echo 'PROVISIONING_PROFILE_SPECIFIER = $(DW_PROFILE_$(PRODUCT_BUNDLE_IDENTIFIER:c99extidentifier))'
+  } > "$XCCONFIG"
+  map="" found=0
+  shopt -s nullglob
+  for f in Config/profiles/*.mobileprovision Config/profiles/*.provisionprofile; do
+    plist="$OUT/profile.plist"
+    security cms -D -i "$f" > "$plist" 2>/dev/null || die "$f is not a provisioning profile"
+    [[ $(/usr/libexec/PlistBuddy -c "Print :Platform:0" "$plist") == "$want" ]] || continue
+    name=$(/usr/libexec/PlistBuddy -c "Print :Name" "$plist")
+    uuid=$(/usr/libexec/PlistBuddy -c "Print :UUID" "$plist")
+    appid=$(/usr/libexec/PlistBuddy -c "Print :Entitlements:$idkey" "$plist"); appid=${appid#*.}
+    expires=$(/usr/libexec/PlistBuddy -c "Print :ExpirationDate" "$plist")
+    echo "    profile $appid: \"$name\" (expires $expires)"
+    for d in ~/Library/MobileDevice/"Provisioning Profiles" ~/Library/Developer/Xcode/UserData/"Provisioning Profiles"; do
+      mkdir -p "$d"; cp "$f" "$d/$uuid.${f##*.}"
+    done
+    echo "DW_PROFILE_${appid//[^A-Za-z0-9_]/_} = $name" >> "$XCCONFIG"
+    map+="<key>$appid</key><string>$name</string>"
+    found=$((found + 1))
+  done
+  shopt -u nullglob
+  rm -f "$OUT/profile.plist"
+  (( found > 0 )) || die "no $want profiles in Config/profiles/"
+  SIGN_ARGS=(-xcconfig "$XCCONFIG")
+  EXPORT_ARGS=()
+  EXPORT_SIGNING="<key>signingStyle</key><string>manual</string>
+	<key>signingCertificate</key><string>Apple Distribution</string>
+	<key>provisioningProfiles</key><dict>$map</dict>"
+  if [[ $PLATFORM == mac ]]; then
+    installer=$(security find-identity -v | sed -nE 's/^ *[0-9]+\) ([0-9A-F]{40}) "(3rd Party Mac Developer Installer|Mac Installer Distribution).*/\1/p' | head -1)
+    [[ -n "$installer" ]] || die "no Mac Installer Distribution identity in the keychain"
+    EXPORT_SIGNING+="
+	<key>installerSigningCertificate</key><string>$installer</string>"
+  fi
+fi
+
 # --- Build number -------------------------------------------------------------------------------------------
 BUILD=$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"?([0-9]+)"?.*/\1/p' project.yml | head -1)
 [[ -n "$BUILD" ]] || die "CURRENT_PROJECT_VERSION not found in project.yml"
-if [[ $KEEP_BUILD == 0 ]]; then
+if [[ -n "$FIXED_BUILD" ]]; then
+  BUILD=$FIXED_BUILD
+  sed -i '' -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*).*/\1\"$BUILD\"/" project.yml
+elif [[ $KEEP_BUILD == 0 ]]; then
   BUILD=$((BUILD + 1))
   sed -i '' -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*).*/\1\"$BUILD\"/" project.yml
 elif [[ $EXPORT_ONLY == 0 ]] && grep -qx "$BUILD" "$UPLOADED" 2>/dev/null; then
@@ -105,7 +163,7 @@ echo "==> Archiving (Release)"
 # The iOS development profile needs a registered iPhone or iPad (see docs/ios.md).
 if ! xcodebuild -project Deepwell.xcodeproj -scheme "$SCHEME" -configuration Release \
   -destination "$DEST" -archivePath "$ARCHIVE" \
-  -allowProvisioningUpdates \
+  "${SIGN_ARGS[@]}" \
   DEVELOPMENT_TEAM="$TEAM" archive -quiet; then
   [[ $PLATFORM == ios ]] && die "archive failed. If it says \"Your team has no devices\", connect your iPhone or iPad,
        open Deepwell.xcodeproj in Xcode, pick the device as the DeepwellMobile run destination and build once
@@ -124,7 +182,7 @@ cat > "$OUT/ExportOptions.plist" <<PLIST
 	<key>method</key><string>app-store-connect</string>
 	<key>destination</key><string>export</string>
 	<key>teamID</key><string>$TEAM</string>
-	<key>signingStyle</key><string>automatic</string>
+	$EXPORT_SIGNING
 	<key>uploadSymbols</key><true/>
 	<key>manageAppVersionAndBuildNumber</key><false/>
 </dict>
@@ -134,10 +192,11 @@ PLIST
 echo "==> Exporting for App Store Connect"
 # Signing goes through the Apple ID signed in to Xcode (Account Holder), which may use Apple's cloud-managed
 # distribution certificates. The API key is deliberately not passed here: an App Manager key may not use cloud
-# signing ("Cloud signing permission error"). The key is used only by altool below.
+# signing ("Cloud signing permission error"). The key is used only by altool below. DW_SIGNING=manual (CI) signs with
+# the keychain identity and the profiles mapped above instead.
 xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$EXPORT" \
   -exportOptionsPlist "$OUT/ExportOptions.plist" \
-  -allowProvisioningUpdates -quiet \
+  ${EXPORT_ARGS[@]+"${EXPORT_ARGS[@]}"} -quiet \
   || die "export failed. Check Xcode > Settings > Accounts is signed in to the $TEAM Account Holder, then re-run with --keep-build."
 if [[ $PLATFORM == ios ]]; then
   PKG=$(ls "$EXPORT"/*.ipa 2>/dev/null | head -1)

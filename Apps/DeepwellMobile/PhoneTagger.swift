@@ -23,7 +23,9 @@ final class PhoneTagger {
     @ObservationIgnored private var service: (model: String, service: TaggingService)?
     @ObservationIgnored private var running: Task<TaggingService.RunSummary, Never>?
 
-    private(set) var lastStatus: String?
+    private(set) var lastStatus: String? { didSet { lastStatusDate = .now } }
+    /// When `lastStatus` last changed (Settings shows the newer of it and the capture status).
+    private(set) var lastStatusDate: Date?
     var waiting: Int { ledger.pending.count }
 
     init(store: LibraryFolderStore, settings: MobileSettings, defaults: UserDefaults) {
@@ -68,7 +70,7 @@ final class PhoneTagger {
     }
 
     private static func describe(_ s: TaggingService.RunSummary) -> String? {
-        if s.missingKey { return "No Anthropic key: captured items stay untagged until you add one." }
+        if s.missingKey { return nil }
         if let until = s.pausedUntil { return "Tagging paused until \(until.formatted(date: .omitted, time: .shortened))." }
         if s.failed > 0 { return "\(s.failed) item(s) could not be tagged (\(s.lastError ?? "unknown error")); will retry." }
         if !s.tagged.isEmpty { return "Tagged \(s.tagged.count) item(s)." }

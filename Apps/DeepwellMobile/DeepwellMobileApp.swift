@@ -2,8 +2,7 @@ import SwiftUI
 import AVFoundation
 import DeepwellNarration
 
-/// The iPhone/iPad companion (ticket 15): this week's Current Focus from the Mac's pick, and the shared reader.
-/// It reads `.deepwell/menu.json` and never writes it; item status and progress go through `ItemFileUpdater`.
+/// The iPhone/iPad companion for Current Focus, Library and the shared reader.
 @main
 struct DeepwellMobileApp: App {
     @State private var model: MobileAppModel

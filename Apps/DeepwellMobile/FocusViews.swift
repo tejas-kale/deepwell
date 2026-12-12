@@ -7,16 +7,17 @@ import DeepwellNarration
 
 /// What the iPad sidebar (and the iPhone tab bar) offers. Library (browse, filter, search, tags) is ticket 19.
 enum MobileSection: String, Hashable, CaseIterable, Identifiable {
-    case focus, library, settings
+    case focus, library, annotations, settings
+    static let padSections: [MobileSection] = [.focus, .library, .annotations]
     var id: Self { self }
     var title: String {
         switch self {
-        case .focus: "Current Focus"; case .library: "Library"; case .settings: "Settings"
+        case .focus: "Current Focus"; case .library: "Library"; case .annotations: "Annotations"; case .settings: "Settings"
         }
     }
     var symbol: String {
         switch self {
-        case .focus: "scope"; case .library: "books.vertical"; case .settings: "gearshape"
+        case .focus: "scope"; case .library: "books.vertical"; case .annotations: "highlighter"; case .settings: "gearshape"
         }
     }
 }
@@ -27,24 +28,50 @@ struct FocusQueueList: View {
     let library: FocusLibrary
     /// iPad: the selected row drives the reader column. iPhone: nil, rows push with NavigationLink.
     var selection: Binding<String?>?
+    @State private var sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
+    @State private var draft: ManualFocusDraft?
+    @State private var reviewing = false
 
     var body: some View {
         Group {
             if let focus = library.focus {
                 if let queue = focus.queue, let progress = focus.progress {
                     list(queue: queue, progress: progress)
+                } else if library.focusSession?.snapshot?.isSyncingFocus == true {
+                    ProgressView("Syncing Current Focus from iCloud…")
                 } else {
-                    ContentUnavailableView {
-                        Label("Build a menu on your Mac", systemImage: "menucard")
-                    } description: {
-                        Text("Open Deepwell on your Mac, build this week's menu and pick a bundle. It appears here.")
+                    VStack(spacing: 12) {
+                        if showsFocusStatus { focusBanner }
+                        ContentUnavailableView {
+                            Label("No Current Focus", systemImage: "scope")
+                        } description: {
+                            Text("Create a manual focus here or pick a bundle from the Weekly Menu on your Mac.")
+                        }
                     }
                 }
             } else {
-                ProgressView("Reading this week's pick…")
+                VStack(spacing: 12) {
+                    if showsFocusStatus { focusBanner }
+                    ProgressView("Loading Current Focus…")
+                }
             }
         }
         .navigationTitle("Current Focus")
+        .toolbar {
+            if library.focusSession?.snapshot?.offersNewFocus == true {
+                ToolbarItem(placement: .primaryAction) {
+                    NewFocusButton(enabled: library.focusSession?.isSaving != true, action: beginNewFocus)
+                }
+            }
+        }
+        .modifier(FocusSheets(library: library, sizing: sizing, draft: $draft, reviewing: $reviewing))
+        .task {
+            NSUbiquitousKeyValueStore.default.synchronize()
+            sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSUbiquitousKeyValueStore.didChangeExternallyNotification)) { _ in
+            sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
+        }
         .refreshable { library.refresh() }
     }
 
@@ -78,7 +105,15 @@ struct FocusQueueList: View {
         let left = progress.rows.reduce(0.0) { $0 + Double($1.entry.minutes) * (1 - $1.progress) }
         return Section {
             VStack(alignment: .leading, spacing: 8) {
-                Text(queue.topic).font(.title3.weight(.semibold))
+                if showsFocusStatus { focusBanner }
+                HStack {
+                    Text(queue.topic).font(.title3.weight(.semibold))
+                    Spacer()
+                    if library.focusSession?.snapshot?.offersEditFocus == true {
+                        Button(ManualFocusSheetActions.editFocusTitle, action: beginEdit)
+                            .buttonStyle(.borderless)
+                    }
+                }
                 ProgressView(value: progress.fraction).tint(Ayu.accent)
                 Text("\(progress.doneCount) of \(progress.rows.count) done · \(Int(progress.fraction * 100))% · \(Self.minutes(Int(left.rounded()))) left of \(Self.minutes(total))")
                     .font(.caption).foregroundStyle(.secondary)
@@ -108,7 +143,7 @@ struct FocusQueueList: View {
                     Text(row.entry.reason).font(.callout).foregroundStyle(.secondary)
                 }
                 if row.status == nil {
-                    Text(library.isIndexing ? "Loading from iCloud…" : "No longer in the library")
+                    Text(library.isIndexing || library.pendingDownloads > 0 ? "Loading from iCloud…" : "No longer in the library")
                         .font(.caption).foregroundStyle(Ayu.red)
                 }
             }
@@ -118,8 +153,42 @@ struct FocusQueueList: View {
         .accessibilityLabel("\(n + 1). \(row.entry.title)")
     }
 
+    private var showsFocusStatus: Bool {
+        library.focusSession?.snapshot?.needsFocusAttention == true
+    }
+
+    @ViewBuilder private var focusBanner: some View {
+        if let session = library.focusSession {
+            ManualFocusBanner(session: session, reviewing: $reviewing)
+        }
+    }
+
+    private func beginNewFocus() {
+        draft = library.focusSession?.snapshot?.newFocusDraft()
+    }
+
+    private func beginEdit() {
+        draft = library.focusSession?.snapshot?.editFocusDraft()
+    }
+
     static func minutes(_ m: Int) -> String {
         m < 60 ? "\(m) min" : (m % 60 == 0 ? "\(m / 60) h" : "\(m / 60) h \(m % 60) min")
+    }
+}
+
+private struct FocusSheets: ViewModifier {
+    let library: FocusLibrary
+    let sizing: FocusSizing
+    @Binding var draft: ManualFocusDraft?
+    @Binding var reviewing: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let session = library.focusSession {
+            content.manualFocusSheets(draft: $draft, reviewing: $reviewing, session: session,
+                                      items: { library.allItems }, sizing: { sizing })
+        } else {
+            content
+        }
     }
 }
 
@@ -162,6 +231,7 @@ struct PinBadge: View {
                 .accessibilityLabel("Downloaded")
         case .downloading:
             Image(systemName: "arrow.down.circle.dotted").foregroundStyle(Ayu.accent)
+                // ui-smells: allow pulse — indicates an active iCloud download
                 .symbolEffect(.pulse)
                 .accessibilityLabel("Downloading")
         case .notDownloaded:

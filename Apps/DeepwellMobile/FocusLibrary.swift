@@ -10,14 +10,14 @@ import DeepwellUI
 import DeepwellNarration
 
 /// The phone's view of the library: the per-device SQLite index (Application Support, built from the container and
-/// kept current by `LibraryWatcher`'s NSMetadataQuery) and the Mac's pick from `.deepwell/menu.json` (read only).
+/// kept current by `LibraryWatcher`'s NSMetadataQuery) and the active Current Focus.
 @Observable
 @MainActor
 final class FocusLibrary {
     let location: LibraryLocation
     var folder: URL { location.url }
 
-    /// nil until menu.json has been read once.
+    /// nil until Current Focus has loaded once.
     private(set) var focus: CurrentFocus?
 
     // Library tab (ticket 19): the whole index, filtered and searched like the Mac's list.
@@ -29,19 +29,23 @@ final class FocusLibrary {
     private(set) var errorMessage: String?
     /// True until the first index sync after launch has finished: rows for items not indexed yet say "Loading".
     private(set) var isIndexing = true
+    /// Number of evicted iCloud files still downloading as of the latest sync pass.
+    private(set) var pendingDownloads = 0
     /// Ticket 20: issues handed to the Mac (a `.pending.json` marker) that have no articles yet: "Splitting on Mac".
     private(set) var pendingIssues: [PendingIssue] = []
     /// Ticket 17: how each Current Focus item's files stand on this device (kept downloaded for offline use), by item id.
     private(set) var pinStates: [String: OfflinePins.State] = [:]
 
     @ObservationIgnored private var byID: [String: IndexedItem] = [:]
-    @ObservationIgnored private var allItems: [Item] = []
-    @ObservationIgnored private var index: LibraryIndex?
+    private(set) var allItems: [Item] = []
+    private(set) var focusSession: FocusSession?
+    private(set) var index: LibraryIndex?
+    private(set) var annotationsModel: LibraryAnnotationsModel?
+    private(set) var annotationsRevision = 0
     @ObservationIgnored private var sync: LibrarySync?
     @ObservationIgnored private var watcher: LibraryWatcher?
     @ObservationIgnored private var menuPresenter: SharedFilePresenter?
     @ObservationIgnored private var syncTask: Task<Void, Never>?
-    @ObservationIgnored private var focusTask: Task<Void, Never>?
     @ObservationIgnored private var pinTask: Task<Void, Never>?
     @ObservationIgnored private var pinned: [OfflinePins.Pin] = []
 
@@ -49,7 +53,7 @@ final class FocusLibrary {
     @ObservationIgnored private let onFocusLoaded: @MainActor () -> Void
 
     /// `onSynced`: after each index sync (files arrived or changed), e.g. to tag what this device captured.
-    /// `onFocusLoaded`: after each read of `menu.json` (`focus` is then set), e.g. to schedule the reading nudge.
+    /// `onFocusLoaded`: when the active focus changes, e.g. to schedule the reading nudge.
     init(location: LibraryLocation, onSynced: @escaping @MainActor () -> Void = {},
          onFocusLoaded: @escaping @MainActor () -> Void = {}) {
         self.location = location
@@ -59,13 +63,14 @@ final class FocusLibrary {
             let index = try LibraryIndex(url: LibraryIndex.defaultIndexURL())
             self.index = index
             self.sync = LibrarySync(root: location.url, index: index)
+            self.annotationsModel = LibraryAnnotationsModel(index: index, library: location.url)
+            focusSession = FocusSession(index: index, location: location) { [weak self] in self?.updateFocus() }
         } catch {
             errorMessage = "Could not open the index: \(error.localizedDescription)"
             return
         }
         reloadItems()
         scheduleSync()
-        loadFocus()
         watcher = LibraryWatcher(location: location, onChange: { [weak self] in
             Task { @MainActor in self?.scheduleSync() }
         }, onConflicts: { [weak self] urls in
@@ -81,18 +86,22 @@ final class FocusLibrary {
                 self?.scheduleSync()
             }
         }, onSharedStateChange: { [weak self] in
-            Task { @MainActor in self?.loadFocus() }
+            Task { @MainActor in
+                self?.focusSession?.refresh()
+                self?.annotationsRevision += 1
+            }
         })
-        // A second signal for a new pick: iCloud coordinates its writes of menu.json, which reaches this presenter.
+        // Also observe legacy picks written to menu.json.
         menuPresenter = SharedFilePresenter(url: MenuStore.url(inLibrary: location.url)) { [weak self] in
-            Task { @MainActor in self?.loadFocus() }
+            Task { @MainActor in self?.focusSession?.refresh() }
         }
     }
 
     func stop() {
         watcher?.stop(); watcher = nil
         menuPresenter?.stop(); menuPresenter = nil
-        syncTask?.cancel(); focusTask?.cancel(); pinTask?.cancel()
+        focusSession?.stop()
+        syncTask?.cancel(); pinTask?.cancel()
     }
 
     func entry(id: String) -> IndexedItem? { byID[id] }
@@ -101,7 +110,7 @@ final class FocusLibrary {
     /// Foreground, pull to refresh: re-scan the files and re-read the pick.
     func refresh() {
         scheduleSync()
-        loadFocus()
+        focusSession?.refresh()
         pinned = []   // ask iCloud again: it may have evicted something while the app was away
     }
 
@@ -117,7 +126,12 @@ final class FocusLibrary {
         syncTask = Task { [weak self] in
             let result: Result<SyncReport, Error> = await Task.detached { Result { try sync.sync() } }.value
             guard let self, !Task.isCancelled else { return }
-            if case .failure(let e) = result { self.errorMessage = "Sync failed: \(e.localizedDescription)" }
+            switch result {
+            case .success(let report):
+                self.pendingDownloads = report.placeholders
+            case .failure(let e):
+                self.errorMessage = "Sync failed: \(e.localizedDescription)"
+            }
             self.isIndexing = false
             self.reloadItems()
             self.loadPendingIssues()
@@ -142,20 +156,14 @@ final class FocusLibrary {
         }
     }
 
-    /// Reads `.deepwell/menu.json` (coordinated, so an evicted copy is downloaded first) off the main thread.
-    private func loadFocus() {
-        let folder = folder
-        focusTask?.cancel()
-        focusTask = Task { [weak self] in
-            let queue = await Task.detached { CurrentFocus.load(library: folder, items: []).queue }.value
-            guard let self, !Task.isCancelled else { return }
-            self.focus = CurrentFocus(queue: queue, items: self.allItems)
-            self.pinFocus()
-            self.onFocusLoaded()
-        }
+    private func updateFocus() {
+        guard let snapshot = focusSession?.snapshot else { return }
+        focus = CurrentFocus(queue: snapshot.queue, items: allItems)
+        pinFocus()
+        onFocusLoaded()
     }
 
-    /// Offline pinning (ticket 17): when the queue (menu.json) or the items' paths change, asks iCloud to download each
+    /// Offline pinning (ticket 17): when the queue or the items' paths change, asks iCloud to download each
     /// queue item's `.md` and `.narration/` folder, then checks back (3 s, backing off to a minute) until all are local,
     /// asking again for anything still not downloading. iOS has no API to stop it evicting them later; each change,
     /// foreground and pull to refresh asks again.
@@ -195,6 +203,8 @@ final class FocusLibrary {
         } catch {
             errorMessage = "Query failed: \(error.localizedDescription)"
         }
+        annotationsModel?.reload()
+        annotationsRevision += 1
         reloadLibrary()
     }
 
@@ -239,7 +249,6 @@ extension FocusLibrary: TagsModel {
 }
 
 /// Calls `onChange` when the file at `url` is written by another process (iCloud delivering a new version).
-/// The phone never writes menu.json, so every `presentedItemDidChange` is the Mac's write arriving.
 final class SharedFilePresenter: NSObject, NSFilePresenter, @unchecked Sendable {
     let presentedItemURL: URL?
     let presentedItemOperationQueue = OperationQueue()

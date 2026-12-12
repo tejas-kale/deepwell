@@ -430,3 +430,18 @@ extension JSONDecoder {
         return d
     }
 }
+
+extension NarrationSettings {
+    /// True when the voice isn't one of `voicesByModel`'s voices for this model (typed in by hand).
+    public var isCustomVoice: Bool {
+        !Self.voicesByModel.contains { $0.model == model && $0.voices.contains(voice) }
+    }
+
+    /// "<voice> · <model name>" for a settings row. Listed voices drop their ":<model>" suffix
+    /// ("en-US-Harper:MAI-Voice-2" reads "en-US-Harper"); a custom voice shows its whole ID.
+    public var summary: String {
+        let modelName = Self.voicesByModel.first { $0.model == model }?.name ?? model
+        let voiceName = isCustomVoice ? voice : (voice.components(separatedBy: ":").first ?? voice)
+        return "\(voiceName) · \(modelName)"
+    }
+}

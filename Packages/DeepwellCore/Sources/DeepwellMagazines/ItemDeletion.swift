@@ -26,8 +26,12 @@ public enum ItemDeletion {
     public static func delete(relativePath: String, inLibrary library: URL, disposal: Disposal = .trash,
                               fileManager fm: FileManager = .default) throws -> Outcome {
         let url = library.appendingPathComponent(relativePath)
-        let issueID = (try? String(contentsOf: url, encoding: .utf8)).flatMap { try? FrontmatterCodec.decode($0) }?.item.issueID
+        let decodedItem = (try? String(contentsOf: url, encoding: .utf8)).flatMap { try? FrontmatterCodec.decode($0) }?.item
+        let issueID = decodedItem?.issueID
         try dispose(url, disposal, fm)
+        if let itemID = decodedItem?.id {
+            AnnotationStore(library: library).removeFile(itemID: itemID, fileManager: fm)
+        }
         guard let issueID, !IssueStore.isSplit(issueID, inLibrary: library, fileManager: fm) else { return Outcome() }
         if let original = IssueStore.url(for: issueID, in: library, fileManager: fm) { try dispose(original, disposal, fm) }
         let images = IssueStore.imagesFolder(for: issueID, in: library)

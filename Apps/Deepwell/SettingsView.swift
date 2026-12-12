@@ -6,7 +6,9 @@ import DeepwellMenu
 import DeepwellNarration
 import DeepwellTagging
 
-/// The Mac's Settings window: General, AI (both API keys), Weekly Menu, Kindle, Listen.
+private let settingsTabWidth: CGFloat = 500
+
+/// The Mac's Settings window: General, Weekly Menu, Listen, Kindle, Accounts.
 struct SettingsView: View {
     let tagging: TaggingController
     let kindle: KindleController
@@ -17,10 +19,10 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             GeneralSettingsView(preferences: preferences).tabItem { Label("General", systemImage: "gearshape") }
-            AISettingsView(tagging: tagging, openRouter: OpenRouterAccount.shared, gemini: GeminiAccount.shared).tabItem { Label("AI", systemImage: "sparkles") }
             MenuSettingsView(preferences: preferences).tabItem { Label("Weekly Menu", systemImage: "square.stack") }
-            KindleSettingsView(kindle: kindle).tabItem { Label("Kindle", systemImage: "book") }
             ListenSettingsView(preferences: preferences, libraryFolder: libraryFolder).tabItem { Label("Listen", systemImage: "headphones") }
+            KindleSettingsView(kindle: kindle).tabItem { Label("Kindle", systemImage: "book") }
+            AccountsSettingsView(tagging: tagging, openRouter: OpenRouterAccount.shared, gemini: GeminiAccount.shared).tabItem { Label("Accounts", systemImage: "key") }
         }
         .ayuTheme()
     }
@@ -39,17 +41,37 @@ private struct GeneralSettingsView: View {
                 Text("Off: the item is saved in the background and you stay where you are.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
+            Section {
+                Toggle("Nudge me when I fall behind", isOn: $preferences.nudge.enabled)
+                DatePicker("Nudge time", selection: nudgeTime, displayedComponents: .hourAndMinute)
+                    .disabled(!preferences.nudge.enabled)
+            } header: {
+                Text("Nudges")
+            } footer: {
+                Text("One evening notification when your focus falls behind the week's pace, synced to your iPhone through iCloud.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
+        .frame(width: settingsTabWidth)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The nudge time (minutes after midnight) as a time of day today, for the picker.
+    private var nudgeTime: Binding<Date> {
+        Binding(
+            get: { preferences.nudge.time(on: Date(), calendar: .current) ?? Date() },
+            set: { preferences.nudge.minuteOfDay = NudgeSettings.minuteOfDay(of: $0, calendar: .current) })
     }
 }
 
-/// How Build Menu / Rebuild works: model, effort, prompt and sizing, which apply to the next build. Also the reading
-/// nudge switch and time, which apply at the next nudge check on the Mac and the iPhone.
+/// How Build Menu / Rebuild works: common model and sizing controls in the tab, with the prompt editor and advanced
+/// limits behind sheets.
 private struct MenuSettingsView: View {
     @Bindable var preferences: Preferences
+    @State private var showPromptSheet = false
+    @State private var showAdvancedSheet = false
     private static let models = [("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5")]
 
     var body: some View {
@@ -63,157 +85,291 @@ private struct MenuSettingsView: View {
                 Picker("Effort", selection: $preferences.menu.effort) {
                     ForEach(MenuSettings.efforts, id: \.self) { Text($0.capitalized).tag($0) }
                 }
-            } header: {
-                Text("Model")
-            } footer: {
-                Text("Thinking shares the 16k-token reply budget: high or max effort can run out before the answer.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section {
-                NumberRow("Longest bundle", value: $preferences.menu.maxBundleMinutes,
-                          in: max(15, z.minBundleMinutes)...1200, unit: "min")
-                NumberRow("Shortest bundle", value: $preferences.menu.minBundleMinutes,
-                          in: 15...z.maxBundleMinutes, unit: "min")
-                NumberRow("Fewest items per bundle", value: $preferences.menu.minItems, in: 1...50, unit: "items")
-                NumberRow("Most bundles to choose from", value: $preferences.menu.maxBundles, in: 1...10, unit: "bundles")
-            } header: {
-                Text("Bundle size")
-            } footer: {
-                Text("Bundles over the maximum lose their deepest items; bundles under either minimum are dropped.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section("Library") {
-                NumberRow("Reading speed", value: $preferences.menu.wordsPerMinute, in: 50...1000, unit: "words/min")
-                NumberRow("Items sent to the model", value: $preferences.menu.maxCandidates, in: 10...2000, unit: "newest")
-                NumberRow("Recent topics to avoid", value: $preferences.menu.recentPicks, in: 0...52, unit: "picks")
-            }
-
-            Section {
-                TextEditor(text: $preferences.menu.promptTemplate)
-                    .font(.body.monospaced())
-                    .frame(height: 180)
-                HStack {
-                    Spacer()
-                    Button("Restore Default Prompt") { preferences.menu.promptTemplate = MenuPrompt.defaultTemplate }
-                        .disabled(z.promptTemplate == MenuPrompt.defaultTemplate)
+                LabeledContent("Bundle length") {
+                    HStack(spacing: 6) {
+                        TextField("Shortest bundle",
+                                  value: Binding(
+                                      get: { z.minBundleMinutes },
+                                      set: { preferences.menu.minBundleMinutes = min(max($0, 15), preferences.menu.maxBundleMinutes) }),
+                                  format: .number.grouping(.never))
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 52)
+                        Text("to").foregroundStyle(.secondary)
+                        TextField("Longest bundle",
+                                  value: Binding(
+                                      get: { z.maxBundleMinutes },
+                                      set: { preferences.menu.maxBundleMinutes = min(max($0, max(15, preferences.menu.minBundleMinutes)), 1200) }),
+                                  format: .number.grouping(.never))
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 52)
+                        Text("min").foregroundStyle(.secondary).frame(width: 72, alignment: .leading)
+                    }
                 }
-            } header: {
-                Text("Prompt")
+                NumberRow("Bundles to choose from", value: $preferences.menu.maxBundles, in: 1...10, unit: "bundles")
+                NumberRow("Reading speed", value: $preferences.menu.wordsPerMinute, in: 50...1000, unit: "words/min")
             } footer: {
-                Text("{max_minutes}, {min_minutes}, {min_items} and {max_bundles} are filled in from the sizes above. "
-                     + "The item list and recently picked topics are sent after it. Replies are always JSON.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section {
-                Toggle("Nudge me when I fall behind", isOn: $preferences.nudge.enabled)
-                DatePicker("Nudge time", selection: nudgeTime, displayedComponents: .hourAndMinute)
-                    .disabled(!preferences.nudge.enabled)
-            } header: {
-                Text("Nudges")
-            } footer: {
-                Text("One evening notification when the current focus falls behind the week's pace. "
-                     + "Your iPhone follows these settings through iCloud.")
+                Text("Bundles longer than this lose their deepest items.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
             HStack {
+                Button("Edit Prompt…") { showPromptSheet = true }
                 Spacer()
-                Button("Restore All Defaults") {
-                    preferences.menu = MenuSettings()
-                    preferences.nudge = NudgeSettings()
-                }
-                .disabled(z == MenuSettings() && preferences.nudge == NudgeSettings())
+                Button("Advanced…") { showAdvancedSheet = true }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 640)
-    }
-
-    /// The nudge time (minutes after midnight) as a time of day today, for the picker.
-    private var nudgeTime: Binding<Date> {
-        Binding(
-            get: { preferences.nudge.time(on: Date(), calendar: .current) ?? Date() },
-            set: { preferences.nudge.minuteOfDay = NudgeSettings.minuteOfDay(of: $0, calendar: .current) })
+        .frame(width: settingsTabWidth)
+        .fixedSize(horizontal: false, vertical: true)
+        .sheet(isPresented: $showPromptSheet) { MenuPromptSheet(preferences: preferences) }
+        .sheet(isPresented: $showAdvancedSheet) { MenuAdvancedSheet(preferences: preferences) }
     }
 }
 
-/// The AI tab: the Anthropic, OpenRouter and Gemini keys, all synced iCloud Keychain items (docs/tagging.md, Keys).
-/// One tab since ticket 18; each key behaves exactly as it did in its own tab.
-private struct AISettingsView: View {
-    let tagging: TaggingController
-    let openRouter: OpenRouterAccount
-    let gemini: GeminiAccount
+private struct MenuPromptSheet: View {
+    @Bindable var preferences: Preferences
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        Form {
-            AnthropicKeySection(tagging: tagging)
-            OpenRouterKeySection(account: openRouter)
-            GeminiKeySection(account: gemini)
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    TextEditor(text: $preferences.menu.promptTemplate)
+                        .font(.body.monospaced())
+                        .frame(height: 220)
+                } header: {
+                    Text("Prompt")
+                } footer: {
+                    Text("{max_minutes}, {min_minutes}, {min_items} and {max_bundles} are filled in from the sizes above. "
+                         + "The item list and recently picked topics are sent after it. Replies are always JSON.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+            HStack {
+                Button("Restore Default Prompt") { preferences.menu.promptTemplate = MenuPrompt.defaultTemplate }
+                    .disabled(preferences.menu.promptTemplate == MenuPrompt.defaultTemplate)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding()
         }
-        .formStyle(.grouped)
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: settingsTabWidth)
         .ayuTheme()
     }
 }
 
-/// One Anthropic key: when one is stored it is shown masked with Replace and Remove; otherwise a field to add it.
-private struct AnthropicKeySection: View {
+private struct MenuAdvancedSheet: View {
+    @Bindable var preferences: Preferences
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    NumberRow("Fewest items per bundle", value: $preferences.menu.minItems, in: 1...50, unit: "items")
+                    NumberRow("Items sent to the model", value: $preferences.menu.maxCandidates, in: 10...2000, unit: "newest")
+                    NumberRow("Recent topics to avoid", value: $preferences.menu.recentPicks, in: 0...52, unit: "picks")
+                } header: {
+                    Text("Advanced")
+                } footer: {
+                    Text("Thinking shares the 16k-token reply budget: high or max effort can run out before the answer.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+            HStack {
+                Button("Restore All Defaults") {
+                    preferences.menu = MenuSettings()
+                    preferences.nudge = NudgeSettings()
+                }
+                .disabled(preferences.menu == MenuSettings() && preferences.nudge == NudgeSettings())
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+        .frame(width: settingsTabWidth)
+        .ayuTheme()
+    }
+}
+
+/// One synced API key provider as Accounts shows and edits it.
+private struct AccountEntry: Identifiable {
+    let id: String
+    let name: String
+    let caption: String
+    let prompt: String
+    let removeMessage: String
+    let hasKey: Bool
+    let hint: String?
+    let save: (String) throws -> Void
+    let remove: () throws -> Void
+}
+
+/// The Accounts tab: the Anthropic, OpenRouter and Google AI Studio keys, all synced iCloud Keychain items (docs/tagging.md, Keys).
+private struct AccountsSettingsView: View {
     let tagging: TaggingController
+    let openRouter: OpenRouterAccount
+    let gemini: GeminiAccount
+    @State private var editingAccount: AccountEntry?
+
+    private var accounts: [AccountEntry] {
+        [
+            AccountEntry(
+                id: "anthropic",
+                name: "Anthropic",
+                caption: "Tagging, weekly menu",
+                prompt: "sk-ant-…",
+                removeMessage: "New captures stay untagged until you add a key again.",
+                hasKey: tagging.hasKey,
+                hint: tagging.keyHint,
+                save: tagging.saveKey,
+                remove: tagging.removeKey
+            ),
+            AccountEntry(
+                id: "openRouter",
+                name: "OpenRouter",
+                caption: "Listen, Kindle covers",
+                prompt: "sk-or-…",
+                removeMessage: "Listen (OpenRouter models) and Kindle cover art stop until you add a key again.",
+                hasKey: openRouter.hasKey,
+                hint: openRouter.keyHint,
+                save: openRouter.save,
+                remove: openRouter.remove
+            ),
+            AccountEntry(
+                id: "gemini",
+                name: "Google AI Studio",
+                caption: "Listen with Gemini voices",
+                prompt: "AIza…",
+                removeMessage: "Listen with Gemini voices stops until you add a key again.",
+                hasKey: gemini.hasKey,
+                hint: gemini.keyHint,
+                save: gemini.save,
+                remove: gemini.remove
+            )
+        ]
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(accounts) { account in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(account.name)
+                            Text(account.caption)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if account.hasKey {
+                            Text(account.hint ?? "Added")
+                                .font(.body.monospaced())
+                                .foregroundStyle(.secondary)
+                            Button("Edit…") { editingAccount = account }
+                        } else {
+                            Button("Add Key…") { editingAccount = account }
+                        }
+                    }
+                }
+            } footer: {
+                Text("Keys sync through iCloud Keychain.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: settingsTabWidth)
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear {
+            tagging.refreshKey()
+            openRouter.reload()
+            gemini.reload()
+        }
+        .sheet(item: $editingAccount) { account in
+            AccountKeySheet(account: account)
+        }
+    }
+}
+
+private struct AccountKeySheet: View {
+    let account: AccountEntry
+
+    @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
-    @State private var replacing = false
     @State private var confirmRemove = false
     @State private var error: String?
 
-    private var editing: Bool { !tagging.hasKey || replacing }
+    private var draftIsEmpty: Bool { draft.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
-        Section {
-            if editing {
-                SecureField("API key", text: $draft, prompt: Text("sk-ant-…"))
-                    .onSubmit(save)
-                HStack {
-                    Spacer()
-                    if replacing { Button("Cancel") { replacing = false; draft = "" } }
-                    Button(replacing ? "Replace Key" : "Save Key", action: save)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            } else {
-                LabeledContent("API key") {
-                    Text(tagging.keyHint ?? "Stored").font(.body.monospaced()).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Spacer()
-                    Button("Remove…", role: .destructive) { confirmRemove = true }
-                    Button("Replace…") { replacing = true }
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    SecureField("API key", text: $draft, prompt: Text(account.prompt))
+                        .onSubmit { if !draftIsEmpty { save() } }
+                    if let error { Text(error).foregroundStyle(Ayu.red) }
+                } header: {
+                    Text(account.name)
+                } footer: {
+                    Text(account.caption)
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if let error { Text(error).foregroundStyle(Ayu.red) }
-        } header: {
-            Text("Anthropic")
-        } footer: {
-            Text("Used for tagging, magazine splitting and the weekly menu. Stored in iCloud Keychain, so your iPhone and iPad have it too.")
-                .font(.caption).foregroundStyle(.secondary)
+            .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+            HStack {
+                if account.hasKey {
+                    Button("Remove Key…", role: .destructive) { confirmRemove = true }
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(draftIsEmpty)
+            }
+            .padding()
         }
-        .onAppear { tagging.refreshKey() }
-        .confirmationDialog("Remove the stored API key?", isPresented: $confirmRemove) {
+        .frame(width: 420)
+        .ayuTheme()
+        .confirmationDialog("Remove the \(account.name) API key?", isPresented: $confirmRemove) {
             Button("Remove Key", role: .destructive) {
-                do { try tagging.removeKey(); error = nil } catch { self.error = "Keychain error: \(error.localizedDescription)" }
+                do {
+                    try account.remove()
+                    error = nil
+                    dismiss()
+                } catch {
+                    self.error = "Keychain error: \(error.localizedDescription)"
+                }
             }
         } message: {
-            Text("New captures stay untagged until you add a key again.")
+            Text(account.removeMessage)
         }
     }
 
     private func save() {
-        guard !draft.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        guard !draftIsEmpty else { return }
         do {
-            try tagging.saveKey(draft)   // updates the one Keychain item in place
-            draft = ""; replacing = false; error = nil
+            try account.save(draft)
+            error = nil
+            dismiss()
         } catch {
             self.error = "Keychain error: \(error.localizedDescription)"
         }
@@ -223,6 +379,7 @@ private struct AnthropicKeySection: View {
 /// Kindle delivery: addresses and SMTP server (UserDefaults) and SMTP password (Keychain).
 private struct KindleSettingsView: View {
     @Bindable var kindle: KindleController
+    @State private var showMailServer = false
 
     var body: some View {
         Form {
@@ -232,35 +389,67 @@ private struct KindleSettingsView: View {
             } header: {
                 Text("Send to Kindle")
             } footer: {
-                Text("Add the sender to Amazon's Approved Personal Document E-mail List (Manage Your Content and Devices > Preferences).")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("SMTP server") {
-                TextField("Server", text: $kindle.settings.smtp.host)
-                Picker("Security", selection: Binding(get: { kindle.settings.smtp.security }, set: { s in
-                    kindle.settings.smtp.security = s
-                    kindle.settings.smtp.port = s == .startTLS ? 587 : 465
-                })) {
-                    Text("STARTTLS").tag(SMTPSettings.Security.startTLS)
-                    Text("SSL/TLS").tag(SMTPSettings.Security.implicitTLS)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Add the sender to Amazon’s Approved Personal Document E-mail List in Manage Your Content and Devices → Preferences.")
+                    Text(OpenRouterAccount.shared.hasKey
+                         ? "Covers use your OpenRouter key when one is set."
+                         : "Add an OpenRouter key in Accounts for generated covers.")
                 }
-                TextField("Port", value: $kindle.settings.smtp.port, format: .number.grouping(.never))
-                TextField("Username", text: $kindle.settings.smtp.username, prompt: Text("same as sender"))
-                SecretRow(label: "Password", prompt: "Gmail app password", stored: kindle.hasPassword,
-                          save: kindle.savePassword, remove: kindle.removePassword)
+                .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                LabeledContent("OpenRouter key", value: OpenRouterAccount.shared.hasKey ? "Set" : "Not set")
-            } header: {
-                Text("Cover art")
-            } footer: {
-                Text("Optional. Uses the OpenRouter key in Settings > AI. Without one, or if image generation fails, a plain cover is used.")
-                    .font(.caption).foregroundStyle(.secondary)
+                LabeledContent("Mail server") {
+                    Text(kindle.settings.smtp.host.isEmpty ? "Not set up" : kindle.settings.smtp.host)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button("Configure…") { showMailServer = true }
+                }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
+        .frame(width: settingsTabWidth)
         .fixedSize(horizontal: false, vertical: true)
+        .onAppear { OpenRouterAccount.shared.reload() }
+        .sheet(isPresented: $showMailServer) { MailServerSheet(kindle: kindle) }
+    }
+}
+
+private struct MailServerSheet: View {
+    @Bindable var kindle: KindleController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section("Mail server") {
+                    TextField("Server", text: $kindle.settings.smtp.host)
+                    Picker("Security", selection: Binding(get: { kindle.settings.smtp.security }, set: { security in
+                        kindle.settings.smtp.security = security
+                        kindle.settings.smtp.port = security == .startTLS ? 587 : 465
+                    })) {
+                        Text("STARTTLS").tag(SMTPSettings.Security.startTLS)
+                        Text("SSL/TLS").tag(SMTPSettings.Security.implicitTLS)
+                    }
+                    TextField("Port", value: $kindle.settings.smtp.port, format: .number.grouping(.never))
+                    TextField("Username", text: $kindle.settings.smtp.username, prompt: Text("same as sender"))
+                    SecretRow(label: "Password", prompt: "Gmail app password", stored: kindle.hasPassword,
+                              save: kindle.savePassword, remove: kindle.removePassword)
+                }
+            }
+            .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+        .frame(width: settingsTabWidth)
+        .ayuTheme()
     }
 }
 
@@ -331,47 +520,24 @@ private struct SecretRow: View {
     }
 }
 
-/// The one OpenRouter key: Kindle cover art and Listen.
-private struct OpenRouterKeySection: View {
-    let account: OpenRouterAccount
-
-    var body: some View {
-        Section {
-            SecretRow(label: "API key", prompt: "sk-or-…", stored: account.hasKey, save: account.save, remove: account.remove)
-        } header: {
-            Text("OpenRouter")
-        } footer: {
-            Text("Used for Listen (OpenRouter models) and Kindle cover art. Stored in iCloud Keychain, so your iPhone and iPad have it too.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .onAppear { account.reload() }
-    }
-}
-
-/// The Google AI Studio key: Gemini TTS models for Listen.
-private struct GeminiKeySection: View {
-    let account: GeminiAccount
-
-    var body: some View {
-        Section {
-            SecretRow(label: "API key", prompt: "AIza…", stored: account.hasKey, save: account.save, remove: account.remove)
-        } header: {
-            Text("Google AI Studio (Gemini)")
-        } footer: {
-            Text("Used for Listen with Gemini TTS models. Stored in iCloud Keychain, so your iPhone and iPad have it too.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .onAppear { account.reload() }
-    }
-}
-
 /// Listen: speech model and voice, and the pronunciation map.
 private struct ListenSettingsView: View {
     @Bindable var preferences: Preferences
     let libraryFolder: URL?
+    @State private var editingCustomVoice = false
 
     private var voices: [String] {
         NarrationSettings.voicesByModel.first { $0.model == preferences.narration.model }?.voices ?? []
+    }
+
+    private var voiceSelection: Binding<String?> {
+        Binding {
+            let voice = preferences.narration.voice
+            return editingCustomVoice || !voices.contains(voice) ? nil : voice
+        } set: { voice in
+            editingCustomVoice = voice == nil
+            if let voice { preferences.narration.voice = voice }
+        }
     }
 
     var body: some View {
@@ -379,21 +545,25 @@ private struct ListenSettingsView: View {
         Form {
             Section {
                 Picker("Model", selection: Binding(get: { n.model }, set: { m in
+                    editingCustomVoice = false
                     preferences.narration = NarrationSettings(model: m, voice: NarrationSettings.defaultVoice(for: m))
                 })) {
                     ForEach(NarrationSettings.voicesByModel, id: \.model) { Text($0.name).tag($0.model) }
                     if !NarrationSettings.voicesByModel.contains(where: { $0.model == n.model }) { Text(n.model).tag(n.model) }
                 }
-                Picker("Voice", selection: $preferences.narration.voice) {
+                Picker("Voice", selection: voiceSelection) {
                     ForEach(voices, id: \.self) { Text($0.components(separatedBy: ":").first ?? $0).tag($0) }
-                    if !voices.contains(n.voice) { Text(n.voice).tag(n.voice) }
+                    Text("Custom…").tag(nil as String?)
                 }
-                TextField("Voice ID", text: $preferences.narration.voice)
-                    .font(.body.monospaced())
+                if voiceSelection.wrappedValue == nil {
+                    TextField("Voice ID", text: $preferences.narration.voice)
+                        .font(.body.monospaced())
+                        .onAppear { editingCustomVoice = true }
+                }
             } header: {
                 Text("Voice")
             } footer: {
-                Text("Any OpenRouter or Gemini speech voice ID can be typed in. Changing the voice re-narrates articles as you listen to them.")
+                Text("Changing the voice regenerates narration as you listen.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -406,13 +576,12 @@ private struct ListenSettingsView: View {
             } header: {
                 Text("Pronunciations")
             } footer: {
-                Text("Whole words, any case. Saved as pronunciations.yml in the library (readcast's format), so it syncs. "
-                     + "Built-in entries are greyed out; overriding one copies it to your list.")
+                Text("Pronunciations match whole words in any case and sync with your library.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 620)
+        .frame(width: settingsTabWidth, height: 620)
     }
 }
 
@@ -421,69 +590,164 @@ private struct PronunciationEditor: View {
     let store: PronunciationStore
     let settings: NarrationSettings
 
-    struct Row: Identifiable, Equatable { let id = UUID(); var written: String; var spoken: String }
+    private struct Row: Identifiable, Equatable {
+        enum ID: Hashable {
+            case user(UUID)
+            case bundled(String)
+        }
+
+        let id: ID
+        var written: String
+        var spoken: String
+
+        init(id: ID = .user(UUID()), written: String, spoken: String) {
+            self.id = id
+            self.written = written
+            self.spoken = spoken
+        }
+    }
+
+    private struct Cell: Hashable {
+        let row: Row.ID
+        let column: WritableKeyPath<Row, String>
+    }
 
     @State private var rows: [Row] = []
     @State private var search = ""
+    @State private var selection: Row.ID?
+    @State private var pendingFocus: Cell?
+    @FocusState private var focusedCell: Cell?
     @State private var loaded = false
     @State private var error: String?
-    @State private var previewing: UUID?
+    @State private var previewing: Row.ID?
     @State private var audio: AVAudioPlayer?
 
-    private var userKeys: Set<String> { Set(rows.map { $0.written.lowercased() }) }
-    private func matches(_ w: String, _ s: String) -> Bool {
-        search.isEmpty || w.localizedCaseInsensitiveContains(search) || s.localizedCaseInsensitiveContains(search)
+    private func matches(_ row: Row) -> Bool {
+        search.isEmpty || row.written.localizedCaseInsensitiveContains(search)
+            || row.spoken.localizedCaseInsensitiveContains(search)
     }
-    private var bundled: [(String, String)] {
-        PronunciationStore.bundled.filter { !userKeys.contains($0.key.lowercased()) && matches($0.key, $0.value) }
+
+    private var visibleUserRows: [Row] {
+        rows.filter { matches($0) || $0.written.isEmpty || focusedCell?.row == $0.id }
+    }
+
+    private var visibleRows: [Row] {
+        let userKeys = Set(rows.map { $0.written.lowercased() })
+        let bundled = PronunciationStore.bundled
+            .filter { !userKeys.contains($0.key.lowercased()) }
             .sorted { $0.key.lowercased() < $1.key.lowercased() }
+            .map { Row(id: .bundled($0.key), written: $0.key, spoken: $0.value) }
+            .filter(matches)
+        return visibleUserRows + bundled
+    }
+
+    private var selectedUserRow: Row.ID? {
+        visibleUserRows.first { $0.id == selection }?.id
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                TextField("Search", text: $search, prompt: Text("Search pronunciations"))
-                Button { rows.insert(Row(written: "", spoken: ""), at: 0); search = "" } label: { Label("Add", systemImage: "plus") }
-            }
-            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
-                GridRow {
-                    Text("Written").font(.caption).foregroundStyle(.secondary)
-                    Text("Spoken").font(.caption).foregroundStyle(.secondary)
-                    Color.clear.frame(width: 1, height: 1)
-                }
-                ForEach($rows) { $row in
-                    if matches(row.written, row.spoken) || row.written.isEmpty {
-                        GridRow {
-                            TextField("Written", text: $row.written, prompt: Text("beehiiv")).labelsHidden()
-                            TextField("Spoken", text: $row.spoken, prompt: Text("beehive")).labelsHidden()
-                            HStack(spacing: 4) {
-                                previewButton(row.id, row.spoken)
-                                Button { rows.removeAll { $0.id == row.id } } label: { Image(systemName: "minus.circle") }
-                                    .buttonStyle(.borderless).help("Remove")
-                            }
+            TextField("Search pronunciations", text: $search)
+                .textFieldStyle(.roundedBorder)
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    Table(visibleRows, selection: $selection) {
+                        TableColumn("Written") { row in cell(row, "Written", \.written) }
+                        TableColumn("Spoken") { row in cell(row, "Spoken", \.spoken) }
+                        TableColumn("") { row in previewButton(row.id, row.spoken) }
+                            .width(28)
+                    }
+                    .frame(minHeight: 220)
+                    .contextMenu(forSelectionType: Row.ID.self) { ids in
+                        if case let .bundled(written)? = ids.first {
+                            Button("Override") { override(written) }
                         }
+                    } primaryAction: { ids in
+                        if case let .bundled(written)? = ids.first { override(written) }
+                    }
+                    .onChange(of: pendingFocus) { _, cell in
+                        guard let cell else { return }
+                        proxy.scrollTo(cell.row)
                     }
                 }
-                ForEach(bundled, id: \.0) { w, s in
-                    GridRow {
-                        Text(w).foregroundStyle(.tertiary)
-                        Text(s).foregroundStyle(.tertiary)
-                        HStack(spacing: 4) {
-                            previewButton(nil, s)
-                            Button("Override") { rows.insert(Row(written: w, spoken: s), at: 0) }
-                                .buttonStyle(.borderless).font(.caption)
-                        }
+                Divider()
+                HStack(spacing: 0) {
+                    barButton("Add pronunciation", symbol: "plus") {
+                        search = ""
+                        insert(Row(written: "", spoken: ""), focus: \.written)
                     }
+                    Divider().frame(height: 20)
+                    barButton("Remove pronunciation", symbol: "minus") {
+                        guard let id = selectedUserRow else { return }
+                        rows.removeAll { $0.id == id }
+                        selection = nil
+                    }
+                    .disabled(selectedUserRow == nil)
+                    Spacer()
                 }
             }
+            .border(.separator)
             if let error { Text(error).foregroundStyle(Ayu.red).font(.caption) }
         }
         .onAppear {
             guard !loaded else { return }
-            rows = store.load().sorted { $0.key.lowercased() < $1.key.lowercased() }.map { Row(written: $0.key, spoken: $0.value) }
+            rows = store.load().sorted { $0.key.lowercased() < $1.key.lowercased() }
+                .map { Row(written: $0.key, spoken: $0.value) }
             loaded = true
         }
+        .onChange(of: focusedCell) { _, cell in
+            if let cell { selection = cell.row }
+        }
         .onChange(of: rows) { save() }
+    }
+
+    @ViewBuilder
+    private func cell(_ row: Row, _ label: String, _ column: WritableKeyPath<Row, String>) -> some View {
+        switch row.id {
+        case .user:
+            let target = Cell(row: row.id, column: column)
+            TextField(label, text: Binding {
+                rows.first { $0.id == row.id }?[keyPath: column] ?? ""
+            } set: { value in
+                if let index = rows.firstIndex(where: { $0.id == row.id }) {
+                    rows[index][keyPath: column] = value
+                }
+            })
+            .labelsHidden()
+            .textFieldStyle(.plain)
+            .focused($focusedCell, equals: target)
+            .task(id: pendingFocus) {
+                if pendingFocus == target {
+                    focusedCell = target
+                    pendingFocus = nil
+                }
+            }
+        case .bundled:
+            Text(row[keyPath: column]).foregroundStyle(.secondary)
+        }
+    }
+
+    private func barButton(_ label: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(label, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .frame(width: 28, height: 22)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+        .help(label)
+    }
+
+    private func insert(_ row: Row, focus: WritableKeyPath<Row, String>) {
+        rows.insert(row, at: 0)
+        selection = row.id
+        pendingFocus = Cell(row: row.id, column: focus)
+    }
+
+    private func override(_ written: String) {
+        guard let spoken = PronunciationStore.bundled[written],
+              !rows.contains(where: { $0.written.lowercased() == written.lowercased() }) else { return }
+        insert(Row(written: written, spoken: spoken), focus: \.spoken)
     }
 
     private var hasSpeechKey: Bool {
@@ -500,17 +764,18 @@ private struct PronunciationEditor: View {
         }
     }
 
-    private func previewButton(_ id: UUID?, _ spoken: String) -> some View {
+    private func previewButton(_ id: Row.ID, _ spoken: String) -> some View {
         Button { preview(id, spoken) } label: {
-            if previewing == id && previewing != nil { ProgressView().controlSize(.mini) } else { Image(systemName: "play.circle") }
+            if previewing == id { ProgressView().controlSize(.mini) } else { Image(systemName: "play.circle") }
         }
         .buttonStyle(.borderless)
+        .accessibilityLabel("Preview pronunciation")
         .disabled(spoken.trimmingCharacters(in: .whitespaces).isEmpty || !hasSpeechKey)
         .help(hasSpeechKey ? "Hear it in the current voice" : "Add a \(settings.provider.displayName) key to preview")
     }
 
-    private func preview(_ id: UUID?, _ spoken: String) {
-        previewing = id ?? UUID()
+    private func preview(_ id: Row.ID, _ spoken: String) {
+        previewing = id
         Task {
             defer { previewing = nil }
             do {

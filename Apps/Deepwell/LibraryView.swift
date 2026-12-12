@@ -8,8 +8,10 @@ import DeepwellMenu
 extension Notification.Name {
     /// Library > Weekly Menu: show the menu in the Current Focus column.
     static let deepwellOpenMenu = Notification.Name("deepwell.openMenu")
-    /// Library > Build New Focus: rebuild the menu and show it, ready to pick the new focus.
+    /// Library > Build New Focus > Automatic: rebuild the menu and show it, ready to pick the new focus.
     static let deepwellBuildFocus = Notification.Name("deepwell.buildFocus")
+    /// Library > Build New Focus > Manual: open the New Focus sheet.
+    static let deepwellNewManualFocus = Notification.Name("deepwell.newManualFocus")
     static let deepwellManageTags = Notification.Name("deepwell.manageTags")
     static let deepwellRebuildIndex = Notification.Name("deepwell.rebuildIndex")
     /// Library > Send Focus to Kindle.
@@ -22,11 +24,13 @@ struct LibraryView: View {
     @State private var selection: String?
     @State private var menu: MenuController?
     @State private var nudge: NudgeController?
-    @State private var browsingMenu = false
+    @State private var focusFlow = MacBuildFocusState()
+    @State private var reviewingFocus = false
     @State private var showTags = false
     @State private var columns = NavigationSplitViewVisibility.all
     @FocusState private var pane: Pane?
     @State private var scroller = ReaderScroller()
+    @State private var pendingAnnotationTarget: AnnotationScrollTarget?
     /// Set when the focus was already sent once: asks before sending again.
     @State private var resendDate: Date?
 
@@ -50,18 +54,39 @@ struct LibraryView: View {
                 .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
         } content: {
             Group {
-                if showsFocus, let menu {
-                    CurrentFocusView(controller: menu, library: model, selection: $selection, browsingMenu: $browsingMenu, pane: $pane)
+                if model.section == .annotations, let annotationsModel = model.annotationsModel {
+                    LibraryAnnotationsView(model: annotationsModel) { hit in
+                        if let anchor = hit.annotation.anchor {
+                            pendingAnnotationTarget = AnnotationScrollTarget(blockIndex: anchor.blockIndex, annotationID: hit.annotation.id)
+                        } else {
+                            pendingAnnotationTarget = nil
+                        }
+                        selection = hit.itemPath
+                    }
+                    .focused($pane, equals: .list)
+                    .ayuSurface(Ayu.panel)
+                } else if showsFocus, let menu {
+                    CurrentFocusView(controller: menu, library: model, selection: $selection,
+                                     browsingMenu: $focusFlow.browsingMenu, draft: $focusFlow.manualDraft,
+                                     reviewing: $reviewingFocus, pane: $pane)
+                        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 } else {
                     ItemList(model: model, selection: $selection, pane: $pane)
+                        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 }
             }
             .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 600)
-            .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
         } detail: {
             Group {
                 if let path = selection, let entry = model.entry(path: path) {
-                    ReaderView(entry: entry, url: model.fileURL(for: entry), libraryFolder: model.folder) { model.scheduleSync() }
+                    ReaderView(
+                        entry: entry,
+                        url: model.fileURL(for: entry),
+                        libraryFolder: model.folder,
+                        index: model.index,
+                        initialAnnotationTarget: pendingAnnotationTarget,
+                        annotationsRevision: model.annotationsRevision
+                    ) { model.scheduleSync() }
                         .id(entry.relativePath)
                 } else {
                     Text("Select an item").foregroundStyle(.secondary)
@@ -78,24 +103,42 @@ struct LibraryView: View {
         }
         .ayuTheme()
         .task(id: model.index != nil) {
-            if menu == nil, let i = model.index { menu = MenuController(index: i, library: model.folder) }
-            // Reading nudge (docs/menu.md, Nudges): the launch check runs once the queue and the items are known.
-            if nudge == nil, let menu {
-                nudge = NudgeController {
-                    menu.refresh()
-                    return menu.currentFocus
-                }
+            if menu == nil, let i = model.index { menu = MenuController(index: i, location: model.location) }
+            if focusFlow.flushPendingAutomatic(isReady: menu != nil) {
+                openMenu()
+                menu?.rebuild()
+            }
+            if focusFlow.flushPendingManual(snapshot: menu?.focusSession.snapshot, isSaving: menu?.focusSession.isSaving ?? false) {
+                showCurrentFocus(browsingMenu: false)
             }
             if let id = UserNotificationNudgeScheduler.pendingItemID { openNudgeItem(id) }
+        }
+        .onChange(of: menu?.focusSession.snapshot != nil) { _, ready in
+            guard ready else { return }
+            if focusFlow.flushPendingManual(snapshot: menu?.focusSession.snapshot, isSaving: menu?.focusSession.isSaving ?? false) {
+                showCurrentFocus(browsingMenu: false)
+            }
+        }
+        .task(id: menu?.state.queue != nil) {
+            // Wait for the first queue so the launch nudge can evaluate its actual pace.
+            if nudge == nil, let menu, menu.state.queue != nil {
+                nudge = NudgeController { await menu.focusForNudge() }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenNudgeItem)) { n in
             if let id = n.object as? String { openNudgeItem(id) }
         }
-        .onChange(of: model.revision) { menu?.refresh() }   // the week's progress follows item status
+        .onChange(of: model.revision) { menu?.refreshItems() }
+        .onChange(of: model.focusRevision) { menu?.focusSession.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenMenu)) { _ in openMenu() }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellBuildFocus)) { _ in
             openMenu()
-            menu?.rebuild()   // no-op while a build is already running
+            if focusFlow.triggerAutomatic(isReady: menu != nil) {
+                menu?.rebuild()   // no-op while a build is already running
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .deepwellNewManualFocus)) { _ in
+            openManualFocus()
         }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellManageTags)) { _ in showTags = true }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellRebuildIndex)) { _ in model.rebuildIndex() }
@@ -112,6 +155,10 @@ struct LibraryView: View {
             Text("It was already sent on \(resendDate?.formatted(date: .abbreviated, time: .shortened) ?? "").")
         }
         .sheet(isPresented: $showTags) { TagsView(model: model).ayuTheme() }
+        .modifier(MacFocusSheets(menu: menu, draft: $focusFlow.manualDraft, reviewing: $reviewingFocus) {
+            focusFlow.didSaveFocus()
+            showCurrentFocus(browsingMenu: false)
+        })
         .safeAreaInset(edge: .bottom) {
             if let msg = model.errorMessage { Text(msg).font(.caption).foregroundStyle(Ayu.red).padding(4) }
             else if let s = kindle.status {
@@ -127,7 +174,7 @@ struct LibraryView: View {
 
     private func sendToKindle(force: Bool = false) {
         guard let q = menu?.state.queue else {
-            kindle.notify("Pick a focus bundle first (Library > Weekly Menu).")
+            kindle.notify("Choose a Current Focus first.")
             return
         }
         if !force, let sent = kindle.lastSent(q) { resendDate = sent; return }
@@ -146,12 +193,40 @@ struct LibraryView: View {
 
     private func openMenu() { showCurrentFocus(browsingMenu: true) }
 
+    private func openManualFocus() {
+        let shouldRevealConflict = focusFlow.triggerManual(
+            snapshot: menu?.focusSession.snapshot,
+            isSaving: menu?.focusSession.isSaving ?? false
+        )
+        menu?.refresh()
+        if shouldRevealConflict {
+            showCurrentFocus(browsingMenu: false)
+        }
+    }
+
     /// The Current Focus column, freshly refreshed and out of any search; `browsingMenu` shows the menu in it.
     private func showCurrentFocus(browsingMenu: Bool) {
         menu?.refresh()
         model.searchText = ""
         model.section = .focus
-        self.browsingMenu = browsingMenu
+        focusFlow.browsingMenu = browsingMenu
+    }
+}
+
+private struct MacFocusSheets: ViewModifier {
+    let menu: MenuController?
+    @Binding var draft: ManualFocusDraft?
+    @Binding var reviewing: Bool
+    let onSaved: () -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let menu {
+            content.manualFocusSheets(draft: $draft, reviewing: $reviewing, session: menu.focusSession,
+                                      items: { menu.items }, sizing: { FocusSizing(Preferences.shared.menu) },
+                                      onSaved: onSaved)
+        } else {
+            content
+        }
     }
 }
 
@@ -174,6 +249,9 @@ private struct SidebarView: View {
                 Label("All Captures", systemImage: "tray.full")
                     .badge(model.allItems.count)
                     .tag(LibrarySection.all)
+                Label("Annotations", systemImage: "highlighter")
+                    .badge(model.annotationCount)
+                    .tag(LibrarySection.annotations)
             }
             Section("Type") {
                 ForEach(ItemType.allCases, id: \.self) { t in

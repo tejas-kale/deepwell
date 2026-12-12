@@ -12,6 +12,14 @@ private struct MetricsKey: PreferenceKey {
     static func reduce(value: inout Metrics, nextValue: () -> Metrics) { value = nextValue() }
 }
 
+struct ArticleScrollAction {
+    let scroll: (Int) -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var articleScroll: ArticleScrollAction?
+}
+
 /// ScrollView that reports how far (0...1) the user has scrolled and restores the saved position.
 ///
 /// While narrating with `following` on, it keeps the spoken word (`SpokenWordYKey`) in a comfortable band: when the word
@@ -21,14 +29,17 @@ private struct MetricsKey: PreferenceKey {
 public struct ScrollProgressView<Content: View>: View {
     let initialProgress: Double
     var following = false
+    var scrollTarget: AnnotationScrollTarget? = nil
     var onUserScroll: () -> Void = {}
     let onProgress: (Double) -> Void
     let content: Content
 
-    public init(initialProgress: Double, following: Bool = false, onUserScroll: @escaping () -> Void = {},
+    public init(initialProgress: Double, following: Bool = false, scrollTarget: AnnotationScrollTarget? = nil,
+                onUserScroll: @escaping () -> Void = {},
                 onProgress: @escaping (Double) -> Void, @ViewBuilder content: () -> Content) {
         self.initialProgress = initialProgress
         self.following = following
+        self.scrollTarget = scrollTarget
         self.onUserScroll = onUserScroll
         self.onProgress = onProgress
         self.content = content()
@@ -41,6 +52,8 @@ public struct ScrollProgressView<Content: View>: View {
     @State private var wordY: CGFloat?
     /// Last offset we asked the scroller for, so a repeat of the same word doesn't restart the animation.
     @State private var lastFollowTarget: CGFloat?
+    /// Last annotation jump id we scrolled to using its exact passage geometry.
+    @State private var handledAnnotationJumpID: UUID?
     @State private var scroller = NativeScroller()
 
     public var body: some View {
@@ -48,6 +61,10 @@ public struct ScrollProgressView<Content: View>: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     content
+                        .environment(\.articleScroll, ArticleScrollAction { index in
+                            onUserScroll()
+                            proxy.scrollTo(MarkdownBody.blockID(index), anchor: .top)
+                        })
                         .coordinateSpace(name: readerContentSpace)
                         .backgroundPreferenceValue(SpokenWordAnchorKey.self) { spoken in
                             GeometryReader { g in
@@ -59,6 +76,29 @@ public struct ScrollProgressView<Content: View>: View {
                                 Color.clear
                                     .preference(key: MetricsKey.self, value: Metrics(offset: -g.frame(in: .named("reader")).minY, content: g.size.height))
                                     .preference(key: SpokenWordYKey.self, value: wordY)
+                            }
+                        }
+                        .backgroundPreferenceValue(AnnotationTargetAnchorKey.self) { targetMark in
+                            GeometryReader { g in
+                                let targetY: CGFloat? = targetMark.flatMap { mark in
+                                    let frame = g[mark.anchor]
+                                    return AnnotationScrollPosition.targetOffset(
+                                        blockMinY: frame.minY,
+                                        blockHeight: frame.height,
+                                        passageFraction: mark.fraction,
+                                        viewport: outer.size.height,
+                                        contentHeight: g.size.height
+                                    )
+                                }
+                                Color.clear
+                                    .onChange(of: targetMark?.targetID, initial: true) { _, newID in
+                                        guard let newID, newID != handledAnnotationJumpID, let y = targetY else { return }
+                                        handledAnnotationJumpID = newID
+                                        onUserScroll()
+                                        DispatchQueue.main.async {
+                                            _ = scroller.scroll(to: y, force: true)
+                                        }
+                                    }
                             }
                         }
                         .background(ScrollViewFinder(scroller: scroller, onUserScroll: { onUserScroll() }))
@@ -76,6 +116,17 @@ public struct ScrollProgressView<Content: View>: View {
                         lastFollowTarget = nil
                     }
                 }
+                .onChange(of: scrollTarget) { _, target in
+                    guard let target else { return }
+                    onUserScroll()
+                    DispatchQueue.main.async {
+                        if handledAnnotationJumpID != target.id {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                proxy.scrollTo(MarkdownBody.blockID(target.blockIndex), anchor: .top)
+                            }
+                        }
+                    }
+                }
                 .onPreferenceChange(MetricsKey.self) { m in
                     offset = m.offset
                     contentHeight = m.content
@@ -84,8 +135,14 @@ public struct ScrollProgressView<Content: View>: View {
                     if !restored {
                         guard m.content > 0 else { return }
                         restored = true
-                        // Restore: scroll so the saved fraction sits at the top.
-                        if initialProgress > 0, initialProgress < 1, scrollable > 0 {
+                        if let target = scrollTarget {
+                            DispatchQueue.main.async {
+                                if handledAnnotationJumpID != target.id {
+                                    proxy.scrollTo(MarkdownBody.blockID(target.blockIndex), anchor: .top)
+                                }
+                            }
+                        } else if initialProgress > 0, initialProgress < 1, scrollable > 0 {
+                            // Restore: scroll so the saved fraction sits at the top.
                             DispatchQueue.main.async {
                                 proxy.scrollTo("content", anchor: UnitPoint(x: 0.5, y: initialProgress))
                             }

@@ -17,7 +17,7 @@ final class NudgeController {
     private static let onTimeWindow: TimeInterval = longestTimerSleep + 60
     private static let oneDay: TimeInterval = 24 * 60 * 60
 
-    private let focus: @MainActor () -> CurrentFocus
+    private let focus: @MainActor () async -> CurrentFocus
     private let store = NSUbiquitousKeyValueStore.default
     private let scheduler = UserNotificationNudgeScheduler.shared
     /// The launch, wake and timer tasks. A `let` of a `Sendable` type, so the nonisolated `deinit` can cancel them
@@ -31,7 +31,7 @@ final class NudgeController {
     private var nudge: ReadingNudge { ReadingNudge(store: store, scheduler: scheduler) }
 
     /// `focus`: the current queue and its progress, fresh at each call.
-    init(focus: @escaping @MainActor () -> CurrentFocus) {
+    init(focus: @escaping @MainActor () async -> CurrentFocus) {
         self.focus = focus
         Preferences.shared.mirrorNudge()   // this Mac's nudge settings are in the store before the first read
         let enabled = nudge.settings.enabled
@@ -95,7 +95,7 @@ final class NudgeController {
         isRunning = true
         defer { isRunning = false }
         store.synchronize()
-        await nudge.run(focus: focus(), role: .mac, trigger: trigger)
+        await nudge.run(focus: await focus(), role: .mac, trigger: trigger)
     }
 
     /// The next time of day after `date` that matches the nudge time.

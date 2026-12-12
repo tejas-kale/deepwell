@@ -21,8 +21,9 @@ the Kindle tab in `SettingsView.swift`, `sendToKindle()` in `LibraryView.swift`.
 - **Delivery** (`SMTP.swift`): SMTP over `URLSessionStreamTask` (STARTTLS on 587 or implicit TLS on 465), AUTH PLAIN,
   MIME multipart with the EPUB as base64. Defaults: smtp.gmail.com:587 STARTTLS; use a Gmail app password. The sender
   must be on Amazon's Approved Personal Document E-mail List.
-- **Settings > Kindle:** Kindle address, sender, server/security/port/username in UserDefaults (`kindle.settings`);
-  SMTP password (`com.tejaskale.deepwell.smtp`) and OpenRouter key (`com.tejaskale.deepwell.openrouter`) in Keychain.
+- **Settings > Kindle:** Set the Kindle address and sender, then choose Configure… in Mail server to edit the
+  server, security, port and username. These settings are saved in UserDefaults (`kindle.settings`).
+  The SMTP password (`com.tejaskale.deepwell.smtp`) and OpenRouter key (`com.tejaskale.deepwell.openrouter`) are stored in Keychain.
 - **Re-send:** sends are remembered per focus (keyed by its pick time, UserDefaults `kindle.sentFocus`); sending the
   same focus again asks first.
 

@@ -1,4 +1,5 @@
 import XCTest
+import DeepwellIndex
 import DeepwellModel
 @testable import DeepwellMenu
 
@@ -84,6 +85,39 @@ final class ReadingNudgeTests: XCTestCase {
     }
 
     // MARK: Pace
+
+    func testManualEditUsesOriginalPaceAndReplacementStartsAgain() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let index = try LibraryIndex()
+        let capture = Item(id: "long", type: .article, title: "Long Read", durationMinutes: 60)
+        try index.upsert(path: "long.md", document: ItemDocument(item: capture, body: ""), modified: nov(16, 0))
+        let store = MenuStore(url: folder.appendingPathComponent("menu.json"))
+        let started = nov(16, 0)
+        let today = nov(18, 20)
+        let first = MenuService(index: index, store: store, now: { started })
+        let later = MenuService(index: index, store: store, now: { today })
+        let sizing = FocusSizing(minimum: 60, maximum: 60, wordsPerMinute: 100)
+
+        var draft = first.manualDraft(editing: false)
+        draft.title = "Original"
+        draft.itemIDs = ["long"]
+        try first.saveManual(draft, sizing: sizing)
+        draft = later.manualDraft(editing: true)
+        draft.title = "Renamed"
+        let edit = try later.saveManual(draft, sizing: sizing)
+        await run(CurrentFocus(queue: edit.queue, items: [capture]))
+        XCTAssertEqual(scheduler.delivered.map(\.title), ["Behind on Renamed this week"])
+
+        kv = FakeKeyValueStore()
+        scheduler = RecordingScheduler()
+        draft = later.manualDraft(editing: false)
+        draft.title = "Replacement"
+        draft.itemIDs = ["long"]
+        let replacement = try later.saveManual(draft, sizing: sizing)
+        await run(CurrentFocus(queue: replacement.queue, items: [capture]))
+        XCTAssertTrue(scheduler.delivered.isEmpty)
+    }
 
     // Picked Monday 00:00, now Wednesday 20:00: 68 h of 168 h elapsed, expected share 0.405.
     func testBehindJustOverTheMargin() async {

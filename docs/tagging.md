@@ -40,10 +40,9 @@ The release script's App Store Connect key (`deepwell.asc-api-key`) is not an ap
 - **Mac reads through `SyncedKeyWithLocalFallback`:** synced item, else the old device-local one, so a key whose
   migration failed still works. Saving writes the synced item and then drops the old one; Remove deletes both.
 - **iOS** reads and writes the synced items directly (it never had device-local ones).
-- **Mac Settings > AI** (one tab since ticket 18, replacing the Anthropic and OpenRouter tabs): the Anthropic key
-  (masked hint, Replace…/Remove… with a confirmation) and the OpenRouter key ("Stored in Keychain", Replace/Remove),
-  each with its iCloud Keychain footer. Storage, `MacKeys` and the migration are unchanged. Kindle's cover-art note
-  points at Settings > AI.
+- **Mac Settings > Accounts** (replacing the old AI tab): one grouped list for Anthropic, OpenRouter and Google AI
+  Studio, each showing its masked hint and Edit… (or Add Key…) to open a sheet with a SecureField, Save/Cancel and
+  Remove Key… behind a confirmation, plus an iCloud Keychain footer. Storage, `MacKeys` and the migration are unchanged.
 - Key status is re-read when Settings opens, on each Mac tagging pass and when the phone app becomes active, because
   iCloud Keychain delivers a key from the other device in the background.
 
