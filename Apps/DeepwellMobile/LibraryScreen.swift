@@ -14,10 +14,17 @@ struct LibraryScreen: View {
 
     private var searching: Bool { !library.searchText.trimmingCharacters(in: .whitespaces).isEmpty }
     private var filtered: Bool { library.filter != ItemFilter() }
+    private var showsEmptyDownloadOverlay: Bool {
+        library.libraryItems.isEmpty && !searching && !filtered && library.pendingIssues.isEmpty
+            && !library.isIndexing && library.pendingDownloads > 0
+    }
 
     var body: some View {
         list
             .ayuSurface(Ayu.panel)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                downloadBanner
+            }
             .overlay {
                 if library.libraryItems.isEmpty && (searching || filtered || library.pendingIssues.isEmpty) {
                     if searching || filtered {
@@ -48,14 +55,12 @@ struct LibraryScreen: View {
     @ViewBuilder private var list: some View {
         if let selection {
             List(selection: selection) {
-                downloadStatus
                 filterSummary
                 if !searching && !filtered { PendingIssuesSection(library: library) }
                 ForEach(library.libraryItems, id: \.item.id) { e in row(e).tag(e.item.id) }
             }
         } else {
             List {
-                downloadStatus
                 filterSummary
                 if !searching && !filtered { PendingIssuesSection(library: library) }
                 ForEach(library.libraryItems, id: \.item.id) { e in NavigationLink(value: e.item.id) { row(e) } }
@@ -63,19 +68,19 @@ struct LibraryScreen: View {
         }
     }
 
-    @ViewBuilder private var downloadStatus: some View {
-        if library.pendingDownloads > 0, !library.libraryItems.isEmpty || !library.pendingIssues.isEmpty {
-            Section {
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(library.pendingDownloads == 1
-                         ? "Downloading 1 item from iCloud…"
-                         : "Downloading \(library.pendingDownloads) items from iCloud…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+    @ViewBuilder private var downloadBanner: some View {
+        if library.pendingDownloads > 0 && !showsEmptyDownloadOverlay {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Downloading library from iCloud…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.bar)
         }
     }
 

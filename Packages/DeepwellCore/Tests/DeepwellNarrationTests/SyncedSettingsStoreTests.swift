@@ -92,21 +92,33 @@ final class SyncedSettingsStoreTests: XCTestCase {
         XCTAssertTrue(cloud.values.isEmpty)
     }
 
-    func testFallsBackToLocalDefaultsAndMigratesThemWhenCloudIsEmpty() throws {
+    func testFallsBackToLocalDefaultsWithoutWritingToCloudAndUpdatesWhenCloudArrives() throws {
         let cloud = InMemoryKeyValueStore()
         let center = NotificationCenter()
         let local = makeDefaults()
-        let existingNarration = NarrationSettings(model: "microsoft/mai-voice-2", voice: "en-US-Harper:MAI-Voice-2")
+        let localNarration = NarrationSettings(model: "microsoft/mai-voice-2", voice: "en-US-Harper:MAI-Voice-2")
         local.set("claude-sonnet-5-5", forKey: SyncedSettingsStore.taggingModelKey)
-        local.set(try JSONEncoder().encode(existingNarration), forKey: SyncedSettingsStore.narrationKey)
+        local.set(try JSONEncoder().encode(localNarration), forKey: SyncedSettingsStore.narrationKey)
 
         let store = SyncedSettingsStore(cloud: cloud, local: local, notificationCenter: center)
         XCTAssertEqual(store.taggingModel, "claude-sonnet-5-5")
-        XCTAssertEqual(store.narration, existingNarration)
-        XCTAssertEqual(cloud.values[SyncedSettingsStore.taggingModelKey] as? String, "claude-sonnet-5-5")
-        let cloudNarration = (cloud.values[SyncedSettingsStore.narrationKey] as? Data)
+        XCTAssertEqual(store.narration, localNarration)
+        XCTAssertEqual(cloud.setCount, 0, "launch must not overwrite iCloud with a stale local preference")
+        XCTAssertTrue(cloud.values.isEmpty)
+
+        // When iCloud delivers values after initialisation, they supersede the local fallback.
+        let cloudNarration = NarrationSettings(model: "gemini-3.8-flash-tts", voice: "Zephyr")
+        cloud.values[SyncedSettingsStore.taggingModelKey] = "claude-haiku-5-5"
+        cloud.values[SyncedSettingsStore.narrationKey] = try JSONEncoder().encode(cloudNarration)
+        center.post(name: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: cloud)
+
+        XCTAssertEqual(store.taggingModel, "claude-haiku-5-5")
+        XCTAssertEqual(store.narration, cloudNarration)
+        XCTAssertEqual(local.string(forKey: SyncedSettingsStore.taggingModelKey), "claude-haiku-5-5")
+        let cachedNarration = local.data(forKey: SyncedSettingsStore.narrationKey)
             .flatMap { try? JSONDecoder().decode(NarrationSettings.self, from: $0) }
-        XCTAssertEqual(cloudNarration, existingNarration)
+        XCTAssertEqual(cachedNarration, cloudNarration)
+        XCTAssertEqual(cloud.setCount, 0)
     }
 
     func testRefreshFromCloudSynchronizesAndAppliesRemoteValues() throws {

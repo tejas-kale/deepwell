@@ -29,6 +29,7 @@ struct FocusRevisions {
     let local: URL?
     let device: UUID
     private static let prefix = "focus-revision-"
+    private static let pendingMarker = ".revisions-pending"
 
     private struct Listing {
         var revisions: [UUID: FocusRevision] = [:]
@@ -37,7 +38,10 @@ struct FocusRevisions {
 
     func read(synchronize: Bool) -> (revisions: [UUID: FocusRevision], waiting: Bool) {
         let cached = local.map { readDirectory($0, cloud: false).revisions } ?? [:]
-        guard synchronize || local == nil else { return (cached, false) }
+        guard synchronize || local == nil else {
+            let pending = local.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent(Self.pendingMarker).path) } ?? false
+            return (cached, pending)
+        }
         let synced = readDirectory(shared, cloud: local != nil, known: cached)
         if let local {
             for revision in synced.revisions.values where cached[revision.id] == nil { try? write(revision, to: local) }
@@ -45,7 +49,17 @@ struct FocusRevisions {
             for revision in cached.values where !synced.present.contains(revision.id) { try? write(revision, to: shared) }
         }
         let available = synced.revisions.merging(cached) { shared, _ in shared }
-        return (available, !synced.present.isSubset(of: Set(available.keys)))
+        let waiting = !synced.present.isSubset(of: Set(available.keys))
+        if let local {
+            let marker = local.appendingPathComponent(Self.pendingMarker)
+            if waiting {
+                try? FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+                try? Data().write(to: marker, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: marker)
+            }
+        }
+        return (available, waiting)
     }
 
     func append(_ revision: FocusRevision) throws {

@@ -55,37 +55,13 @@ public final class SyncedSettingsStore {
         self.local = local
         self.notificationCenter = notificationCenter
 
-        cloud.synchronize()
+        self.taggingModel = Self.nonEmptyString(local.string(forKey: Self.taggingModelKey))
+            ?? AnthropicTaggingModel.defaultModel
+        self.narration = local.data(forKey: Self.narrationKey)
+            .flatMap { try? JSONDecoder().decode(NarrationSettings.self, from: $0) }
+            ?? NarrationSettings()
 
-        var migratedToCloud = false
-
-        if let remoteModel = Self.nonEmptyString(cloud.object(forKey: Self.taggingModelKey)) {
-            self.taggingModel = remoteModel
-            local.set(remoteModel, forKey: Self.taggingModelKey)
-        } else if let localModel = Self.nonEmptyString(local.string(forKey: Self.taggingModelKey)) {
-            self.taggingModel = localModel
-            cloud.set(localModel, forKey: Self.taggingModelKey)
-            migratedToCloud = true
-        } else {
-            self.taggingModel = AnthropicTaggingModel.defaultModel
-        }
-
-        if let remoteData = cloud.object(forKey: Self.narrationKey) as? Data,
-           let remoteNarration = try? JSONDecoder().decode(NarrationSettings.self, from: remoteData) {
-            self.narration = remoteNarration
-            local.set(remoteData, forKey: Self.narrationKey)
-        } else if let localData = local.data(forKey: Self.narrationKey),
-                  let localNarration = try? JSONDecoder().decode(NarrationSettings.self, from: localData) {
-            self.narration = localNarration
-            cloud.set(localData, forKey: Self.narrationKey)
-            migratedToCloud = true
-        } else {
-            self.narration = NarrationSettings()
-        }
-
-        if migratedToCloud {
-            cloud.synchronize()
-        }
+        refreshFromCloud()
 
         observer = notificationCenter.addObserver(
             forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,

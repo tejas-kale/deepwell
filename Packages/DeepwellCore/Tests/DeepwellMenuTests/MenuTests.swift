@@ -524,12 +524,24 @@ final class ServiceTests: XCTestCase {
         XCTAssertTrue(pending.snapshot.hasUnavailableVersions)
         XCTAssertTrue(pending.snapshot.isSyncingFocus)
 
+        // Going offline before the revision arrives must not expose the cached legacy queue.
+        let offline = newDevice.currentFocus(synchronize: false)
+        XCTAssertNil(offline.snapshot.queue)
+        XCTAssertNil(offline.state.queue)
+        XCTAssertTrue(offline.snapshot.hasUnavailableVersions)
+        XCTAssertTrue(offline.snapshot.isSyncingFocus)
+
         try FileManager.default.moveItem(at: stub, to: file)
         let resolved = newDevice.currentFocus()
         XCTAssertEqual(resolved.snapshot.queue?.topic, "Latest revision focus")
         XCTAssertEqual(resolved.state.queue?.topic, "Latest revision focus")
         XCTAssertFalse(resolved.snapshot.hasUnavailableVersions)
         XCTAssertFalse(resolved.snapshot.isSyncingFocus)
+
+        let offlineAfterSync = newDevice.currentFocus(synchronize: false)
+        XCTAssertEqual(offlineAfterSync.snapshot.queue?.topic, "Latest revision focus")
+        XCTAssertFalse(offlineAfterSync.snapshot.hasUnavailableVersions)
+        XCTAssertFalse(offlineAfterSync.snapshot.isSyncingFocus)
     }
 
     func testMissingParentRevisionDoesNotFallBackToStaleLegacyMenuQueue() throws {
