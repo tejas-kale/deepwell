@@ -494,6 +494,86 @@ final class ServiceTests: XCTestCase {
         XCTAssertFalse(downloaded.hasUnavailableVersions)
     }
 
+    func testEvictedRevisionDoesNotFallBackToStaleLegacyMenuQueue() throws {
+        let index = try makeIndex()
+        let cloud = tmp.appendingPathComponent("cloud-stale")
+        let shared = cloud.appendingPathComponent("menu.json")
+        let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+        let when = Date(timeIntervalSince1970: 1_762_560_000)
+        let legacyQueue = WeekQueue(weekStart: when, pickedAt: when, topic: "Stale legacy focus",
+                                    entries: [])
+        try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+        try MenuStore(url: shared).save(MenuState(queue: legacyQueue))
+
+        let first = MenuService(index: index, store: MenuStore(url: shared, cache: tmp.appendingPathComponent("first-cache")))
+        var draft = first.manualDraft(editing: false)
+        draft.title = "Latest revision focus"
+        draft.itemIDs = ["c01"]
+        try first.saveManual(draft, sizing: sizing)
+
+        let files = try FileManager.default.contentsOfDirectory(at: cloud, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("focus-revision-") }
+        let file = try XCTUnwrap(files.first)
+        let stub = ICloudPlaceholder.placeholderURL(forReal: file)
+        try FileManager.default.moveItem(at: file, to: stub)
+
+        let newDevice = MenuService(index: index, store: MenuStore(url: shared, cache: tmp.appendingPathComponent("new-device-cache")))
+        let pending = newDevice.currentFocus()
+        XCTAssertNil(pending.snapshot.queue)
+        XCTAssertNil(pending.state.queue)
+        XCTAssertTrue(pending.snapshot.hasUnavailableVersions)
+        XCTAssertTrue(pending.snapshot.isSyncingFocus)
+
+        try FileManager.default.moveItem(at: stub, to: file)
+        let resolved = newDevice.currentFocus()
+        XCTAssertEqual(resolved.snapshot.queue?.topic, "Latest revision focus")
+        XCTAssertEqual(resolved.state.queue?.topic, "Latest revision focus")
+        XCTAssertFalse(resolved.snapshot.hasUnavailableVersions)
+        XCTAssertFalse(resolved.snapshot.isSyncingFocus)
+    }
+
+    func testMissingParentRevisionDoesNotFallBackToStaleLegacyMenuQueue() throws {
+        let index = try makeIndex()
+        let cloud = tmp.appendingPathComponent("cloud-missing-parent")
+        let shared = cloud.appendingPathComponent("menu.json")
+        let sizing = FocusSizing(minimum: 45, maximum: 100, wordsPerMinute: 100)
+        let when = Date(timeIntervalSince1970: 1_762_560_000)
+        let legacyQueue = WeekQueue(weekStart: when, pickedAt: when, topic: "Stale legacy focus",
+                                    entries: [])
+        try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+        try MenuStore(url: shared).save(MenuState(queue: legacyQueue))
+
+        let first = MenuService(index: index, store: MenuStore(url: shared, cache: tmp.appendingPathComponent("first-cache-mp")))
+        var draft1 = first.manualDraft(editing: false)
+        draft1.title = "First revision"
+        draft1.itemIDs = ["c00"]
+        let snap1 = try first.saveManual(draft1, sizing: sizing)
+        let parentID = try XCTUnwrap(snap1.revision)
+
+        var draft2 = first.manualDraft(editing: false)
+        draft2.title = "Second revision"
+        draft2.itemIDs = ["c01"]
+        try first.saveManual(draft2, sizing: sizing)
+
+        // Remove the parent revision file so the child has a missing parent.
+        let parentFile = cloud.appendingPathComponent("focus-revision-\(parentID.uuidString).json")
+        let backupParent = tmp.appendingPathComponent("parent-backup.json")
+        try FileManager.default.moveItem(at: parentFile, to: backupParent)
+
+        let newDevice = MenuService(index: index, store: MenuStore(url: shared, cache: tmp.appendingPathComponent("new-device-mp")))
+        let pending = newDevice.currentFocus()
+        XCTAssertNil(pending.snapshot.queue)
+        XCTAssertNil(pending.state.queue)
+        XCTAssertTrue(pending.snapshot.hasUnavailableVersions)
+        XCTAssertTrue(pending.snapshot.isSyncingFocus)
+
+        try FileManager.default.moveItem(at: backupParent, to: parentFile)
+        let resolved = newDevice.currentFocus()
+        XCTAssertEqual(resolved.snapshot.queue?.topic, "Second revision")
+        XCTAssertFalse(resolved.snapshot.hasUnavailableVersions)
+        XCTAssertFalse(resolved.snapshot.isSyncingFocus)
+    }
+
     func testTheSameChoiceMadeBeforeSyncConvergesAcrossDevices() throws {
         let index = try makeIndex()
         let cloud = tmp.appendingPathComponent("cloud")

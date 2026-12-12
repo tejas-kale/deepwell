@@ -25,6 +25,8 @@ struct LibraryScreen: View {
                                                description: Text(filtered ? "Try clearing the filters." : ""))
                     } else if library.isIndexing {
                         ProgressView("Loading the library…")
+                    } else if library.pendingDownloads > 0 {
+                        ProgressView("Downloading library from iCloud…")
                     } else {
                         ContentUnavailableView("No items yet", systemImage: "tray",
                                                description: Text("Share a page or a link to Deepwell to save it."))
@@ -46,15 +48,33 @@ struct LibraryScreen: View {
     @ViewBuilder private var list: some View {
         if let selection {
             List(selection: selection) {
+                downloadStatus
                 filterSummary
                 if !searching && !filtered { PendingIssuesSection(library: library) }
                 ForEach(library.libraryItems, id: \.item.id) { e in row(e).tag(e.item.id) }
             }
         } else {
             List {
+                downloadStatus
                 filterSummary
                 if !searching && !filtered { PendingIssuesSection(library: library) }
                 ForEach(library.libraryItems, id: \.item.id) { e in NavigationLink(value: e.item.id) { row(e) } }
+            }
+        }
+    }
+
+    @ViewBuilder private var downloadStatus: some View {
+        if library.pendingDownloads > 0, !library.libraryItems.isEmpty || !library.pendingIssues.isEmpty {
+            Section {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(library.pendingDownloads == 1
+                         ? "Downloading 1 item from iCloud…"
+                         : "Downloading \(library.pendingDownloads) items from iCloud…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }

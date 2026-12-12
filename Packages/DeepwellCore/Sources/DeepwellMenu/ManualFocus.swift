@@ -367,6 +367,8 @@ public struct FocusSnapshot: Equatable, Sendable {
     public var offersResolveFocusChanges: Bool { !choices.isEmpty }
     /// Unavailable versions or a conflict, shown with the focus rather than in the New Focus row.
     public var needsFocusAttention: Bool { hasUnavailableVersions || offersResolveFocusChanges }
+    /// True when revision files are still syncing from iCloud and no resolved focus head is available yet.
+    public var isSyncingFocus: Bool { queue == nil && hasUnavailableVersions }
 
     /// A blank draft when New Focus is available. Nil while revisions conflict.
     public func newFocusDraft() -> ManualFocusDraft? {

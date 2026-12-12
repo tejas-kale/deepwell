@@ -115,6 +115,7 @@ final class MobileAppModel {
     func becameActive() {
         if phase == .ready, let library { library.refresh(); ingestCaptures() } else { open() }
         settings.reloadKeys()   // a key entered on the Mac may have arrived through iCloud Keychain
+        settings.refreshFromCloud()
         tagger.kick()
         runNudge()              // foreground; the refresh above runs it again with the re-read pick
     }

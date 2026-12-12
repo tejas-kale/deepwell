@@ -8,6 +8,7 @@ import DeepwellNarration
 /// What the iPad sidebar (and the iPhone tab bar) offers. Library (browse, filter, search, tags) is ticket 19.
 enum MobileSection: String, Hashable, CaseIterable, Identifiable {
     case focus, library, annotations, settings
+    static let padSections: [MobileSection] = [.focus, .library, .annotations]
     var id: Self { self }
     var title: String {
         switch self {
@@ -36,6 +37,8 @@ struct FocusQueueList: View {
             if let focus = library.focus {
                 if let queue = focus.queue, let progress = focus.progress {
                     list(queue: queue, progress: progress)
+                } else if library.focusSession?.snapshot?.isSyncingFocus == true {
+                    ProgressView("Syncing Current Focus from iCloud…")
                 } else {
                     VStack(spacing: 12) {
                         if showsFocusStatus { focusBanner }
@@ -140,7 +143,7 @@ struct FocusQueueList: View {
                     Text(row.entry.reason).font(.callout).foregroundStyle(.secondary)
                 }
                 if row.status == nil {
-                    Text(library.isIndexing ? "Loading from iCloud…" : "No longer in the library")
+                    Text(library.isIndexing || library.pendingDownloads > 0 ? "Loading from iCloud…" : "No longer in the library")
                         .font(.caption).foregroundStyle(Ayu.red)
                 }
             }

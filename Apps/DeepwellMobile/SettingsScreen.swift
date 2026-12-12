@@ -2,8 +2,8 @@ import SwiftUI
 import DeepwellModel
 import DeepwellNarration
 
-/// iPhone tab / iPad sidebar row (ticket 16): the tagging model, the Listen model and voice (ticket 17 plays with
-/// these) and the synced keys (set or not, never shown in full). Models and voice are per device for now.
+/// iPhone tab / iPad sheet (ticket 16): the tagging model, the Listen model and voice (synced through iCloud key-value
+/// storage) and the synced keys (set or not, never shown in full).
 /// Apple's settings pattern: one summary row per setting that drills into a detail screen; no editing in the root list.
 struct SettingsScreen: View {
     @Environment(MobileAppModel.self) private var app
@@ -44,7 +44,10 @@ struct SettingsScreen: View {
             }
         }
         .navigationTitle("Settings")
-        .onAppear { settings.reloadKeys() }
+        .onAppear {
+            settings.reloadKeys()
+            settings.refreshFromCloud()
+        }
     }
 
     /// The more recent of the capture and tagging results, as one sentence; nil when neither has happened yet.
