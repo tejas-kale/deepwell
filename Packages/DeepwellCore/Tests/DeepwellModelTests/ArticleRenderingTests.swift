@@ -84,12 +84,16 @@ final class ArticleRenderingTests: XCTestCase {
         let blocks = ArticleBlocks.blocks(for: """
         - Example A chart shows the shift.
             - Compare the *medians*.
-        - Example sentence with no supporting list.
+        - Example usage:
+            - Pass the chart to the renderer.
+        - Example Sentence without a supporting list.
         """)
         XCTAssertEqual(blocks, [
             .bullet("**Example** A chart shows the shift.", indent: 0),
             .bullet("Compare the *medians*.", indent: 2),
-            .bullet("Example sentence with no supporting list.", indent: 0),
+            .bullet("Example usage:", indent: 0),
+            .bullet("Pass the chart to the renderer.", indent: 2),
+            .bullet("Example Sentence without a supporting list.", indent: 0),
         ])
     }
 

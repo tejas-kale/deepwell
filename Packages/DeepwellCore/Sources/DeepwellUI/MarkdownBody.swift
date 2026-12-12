@@ -166,7 +166,7 @@ private struct BlockView: View, Equatable {
         case .bullet(let text, let indent):
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if !hidesListMarker { Text(indent == 0 ? "•" : "◦").foregroundStyle(.secondary) }
-                inline(text).lineSpacing(MarkdownBody.bodyLineSpacing)
+                inline(text, stylesExample: true).lineSpacing(MarkdownBody.bodyLineSpacing)
             }
             .font(MarkdownBody.bodyFont)
             .padding(.leading, CGFloat(indent) * 22 + (hidesListMarker ? 0 : 6))
@@ -175,7 +175,7 @@ private struct BlockView: View, Equatable {
                 if !hidesListMarker {
                     Text(n).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 22, alignment: .trailing)
                 }
-                inline(text).lineSpacing(MarkdownBody.bodyLineSpacing)
+                inline(text, stylesExample: true).lineSpacing(MarkdownBody.bodyLineSpacing)
             }
             .font(MarkdownBody.bodyFont)
             .padding(.leading, CGFloat(indent) * 22)
@@ -228,13 +228,14 @@ private struct BlockView: View, Equatable {
     }
 
     /// While narrating, words are seek links: keep them in the text colour rather than the link tint.
-    private func inline(_ s: String) -> some View {
+    private func inline(_ s: String, stylesExample: Bool = false) -> some View {
         var a = ArticleBlocks.attributed(s)
-        if s.hasPrefix("**Example** ") {
-            let start = a.startIndex
-            let end = a.characters.index(start, offsetBy: "Example".count)
-            a[start..<end].font = .system(size: 13, weight: .semibold)
-            a[start..<end].backgroundColor = Ayu.accent.opacity(0.18)
+        if stylesExample, let label = a.runs.first,
+           label.inlinePresentationIntent?.contains(.stronglyEmphasized) == true,
+           a[label.range].characters.elementsEqual(ArticleBlocks.exampleLabel) {
+            let range = label.range
+            a[range].font = .caption.weight(.semibold)
+            a[range].backgroundColor = Ayu.accent.opacity(0.18)
         }
         mark?.apply(to: &a)
         return Text(a)

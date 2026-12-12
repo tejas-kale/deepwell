@@ -24,6 +24,8 @@ public enum ArticleBlock: Equatable, Sendable {
 }
 
 public enum ArticleBlocks {
+    public static let exampleLabel = "Example"
+
     /// Repair, parse and tidy an item body into the blocks the reader renders.
     public static func blocks(for markdown: String, title: String? = nil) -> [ArticleBlock] {
         var blocks = ArticleCleaner.clean(parse(MarkdownRepair.repair(markdown)))
@@ -44,9 +46,11 @@ public enum ArticleBlocks {
         }
         // Older clips flattened the disclosure to an Example bullet followed by its supporting list.
         for index in blocks.indices.dropLast() {
-            guard case .bullet(let text, let indent) = blocks[index], text.hasPrefix("Example "),
+            guard case .bullet(let text, let indent) = blocks[index], text.hasPrefix(exampleLabel + " "),
                   case .bullet(_, let childIndent) = blocks[index + 1], childIndent > indent else { continue }
-            blocks[index] = .bullet("**Example**" + text.dropFirst("Example".count), indent: indent)
+            let summary = text.dropFirst(exampleLabel.count + 1)
+            guard summary.first?.isUppercase == true else { continue }
+            blocks[index] = .bullet("**\(exampleLabel)** \(summary)", indent: indent)
         }
         return blocks
     }
@@ -61,7 +65,7 @@ public enum ArticleBlocks {
     public static func plainText(_ inline: String) -> String { String(attributed(inline).characters) }
 
     /// Resolve fragment links against original heading and paragraph IDs. Older clips can resolve
-    /// contents links by a unique heading label and numbered citations by a unique number under Notes.
+    /// contents links by a unique heading label and `#note-N` citations by a unique number under Notes.
     public static func sectionTargets(in blocks: [ArticleBlock]) -> [String: Int] {
         var targets: [String: Int] = [:]
         var headingsByLabel: [String: [Int]] = [:]
