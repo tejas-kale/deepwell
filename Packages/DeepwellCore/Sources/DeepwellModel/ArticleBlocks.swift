@@ -78,6 +78,13 @@ public enum ArticleBlocks {
         return label.last == "." ? String(label.dropLast()) : label
     }
 
+    /// Only a list entirely of fragment links, with at least one link to a heading, hides its markers.
+    public static func isContentsList(_ blocks: [ArticleBlock], sectionTargets: [String: Int]) -> Bool {
+        guard !sectionTargets.isEmpty else { return false }
+        let fragments = blocks.compactMap { sectionLink(in: $0)?.fragment }
+        return fragments.count == blocks.count && fragments.contains { sectionTargets[$0] != nil }
+    }
+
     /// A contents entry has one fragment link as its entire list item, possibly with inline formatting.
     public static func sectionLink(in block: ArticleBlock) -> (fragment: String, label: String)? {
         switch block {

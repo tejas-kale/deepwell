@@ -111,15 +111,24 @@ test("clipped contents retains nested links and the original heading IDs", () =>
   const html = `<article><h1>Analytics</h1><h2>Contents</h2>
     <ol style="list-style: none"><li><a href="#section-7">First</a>
       <ol><li><a href="#r%C3%A9sults">Detail</a></li></ol></li>
-      <li><a href="${url}#second">Second</a></li></ol>
+      <li><a href="${url}#second">Second</a>
+        <ol><li><a href="#next-detail">Next detail</a></li></ol></li></ol>
     <h2 id="section-7" class="header-anchor-post">First</h2>${prose}
     <h3 id="résults">Detail</h3>${prose}
-    <h2 id="second">Second</h2>${prose}</article>`;
+    <h2 id="second">Second</h2>${prose}
+    <h3 id="next-detail">Next detail</h3>${prose}</article>`;
   const dom = new JSDOM(html, { url });
   const result = extract(dom.window.document, url, { Readability, TurndownService, gfm });
   assertClean(result);
-  assert.ok(result.markdown.includes("1.  [First](#section-7)\n    1.  [Detail](#r%C3%A9sults)\n2.  [Second](#second)"), result.markdown);
+  const contents = [
+    "1.  [First](#section-7)",
+    "    1.  [Detail](#r%C3%A9sults)",
+    "2.  [Second](#second)",
+    "    1.  [Next detail](#next-detail)",
+  ];
+  assert.ok(result.markdown.includes(contents.join("\n")), result.markdown);
   assert.match(result.markdown, /^## \[\]\(#section-7\) First$/m);
   assert.match(result.markdown, /^### \[\]\(#r%C3%A9sults\) Detail$/m);
   assert.match(result.markdown, /^## \[\]\(#second\) Second$/m);
+  assert.match(result.markdown, /^### \[\]\(#next-detail\) Next detail$/m);
 });

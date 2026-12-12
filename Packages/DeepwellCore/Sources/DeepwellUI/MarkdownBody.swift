@@ -60,8 +60,7 @@ public struct MarkdownBody: View {
                 if g.tight, case .quote = g.blocks[0].1 {
                     quote(g.blocks)
                 } else {
-                    let fragments = g.tight ? g.blocks.compactMap { ArticleBlocks.sectionLink(in: $0.1)?.fragment } : []
-                    let isContents = fragments.count == g.blocks.count && fragments.contains { sectionTargets[$0] != nil }
+                    let isContents = g.tight && ArticleBlocks.isContentsList(g.blocks.map(\.1), sectionTargets: sectionTargets)
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(g.blocks, id: \.0) { i, block in blockView(i, block, hidesListMarker: isContents) }
                     }

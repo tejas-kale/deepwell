@@ -9,12 +9,16 @@ final class ArticleRenderingTests: XCTestCase {
         1.  [First section](#first)
             1.  [First detail](#detail)
         2.  [Second section](#second)
+            1.  [Second detail](#second-detail)
         """)
 
-        XCTAssertEqual(blocks.count, 4)
-        XCTAssertEqual(blocks[1], .numbered("1.", "[First section](#first)"))
-        XCTAssertEqual(blocks[2], .numbered("1.", "[First detail](#detail)", indent: 2))
-        XCTAssertEqual(blocks[3], .numbered("2.", "[Second section](#second)"))
+        XCTAssertEqual(blocks, [
+            .heading(2, "Contents"),
+            .numbered("1.", "[First section](#first)"),
+            .numbered("1.", "[First detail](#detail)", indent: 2),
+            .numbered("2.", "[Second section](#second)"),
+            .numbered("1.", "[Second detail](#second-detail)", indent: 2),
+        ])
     }
 
     func testClippedContentsTargetsOriginalHeadingIDsAndOlderUnambiguousHeadings() {
@@ -33,9 +37,15 @@ final class ArticleRenderingTests: XCTestCase {
         ## Duplicate
         """)
 
-        XCTAssertEqual(ArticleBlocks.sectionTargets(in: blocks), ["intro": 5, "résults": 6, "next": 7, "other": 8])
+        let targets = ArticleBlocks.sectionTargets(in: blocks)
+        XCTAssertEqual(targets, ["intro": 5, "résults": 6, "next": 7, "other": 8])
         XCTAssertEqual(ArticleBlocks.sectionLink(in: blocks[2])?.fragment, "résults")
         XCTAssertEqual(blocks[6].inlineMarkdown, "Results")
+        let contents = Array(blocks[1...4])
+        XCTAssertTrue(ArticleBlocks.isContentsList(contents, sectionTargets: targets))
+        XCTAssertFalse(ArticleBlocks.isContentsList(contents, sectionTargets: [:]))
+        XCTAssertFalse(ArticleBlocks.isContentsList(contents + [.numbered("4.", "[External](https://example.test)")],
+                                                     sectionTargets: targets))
     }
 
     func testImportedTableKeepsRowsAndInlineFormatting() {
