@@ -2,6 +2,42 @@ import XCTest
 @testable import DeepwellModel
 
 final class ArticleRenderingTests: XCTestCase {
+    func testClippedContentsDistinguishesNestedEntriesFromTopLevelEntries() {
+        let blocks = ArticleBlocks.blocks(for: """
+        ## Contents
+
+        1.  [First section](#first)
+            1.  [First detail](#detail)
+        2.  [Second section](#second)
+        """)
+
+        XCTAssertEqual(blocks.count, 4)
+        XCTAssertEqual(blocks[1], .numbered("1.", "[First section](#first)"))
+        XCTAssertEqual(blocks[2], .numbered("1.", "[First detail](#detail)", indent: 2))
+        XCTAssertEqual(blocks[3], .numbered("2.", "[Second section](#second)"))
+    }
+
+    func testClippedContentsTargetsOriginalHeadingIDsAndOlderUnambiguousHeadings() {
+        let blocks = ArticleBlocks.blocks(for: """
+        ## Contents
+
+        1.  [Overview](#intro)
+            1.  [**Detail**](#r%C3%A9sults)
+        2.  [Next steps.](#next)
+        3.  [Duplicate](#unknown)
+
+        ## [](#intro) Introduction
+        ### [](#r%C3%A9sults) Results
+        ## Next steps
+        ## [](#other) Duplicate
+        ## Duplicate
+        """)
+
+        XCTAssertEqual(ArticleBlocks.sectionTargets(in: blocks), ["intro": 5, "résults": 6, "next": 7, "other": 8])
+        XCTAssertEqual(ArticleBlocks.sectionLink(in: blocks[2])?.fragment, "résults")
+        XCTAssertEqual(blocks[6].inlineMarkdown, "Results")
+    }
+
     func testImportedTableKeepsRowsAndInlineFormatting() {
         let markdown = #"""
         Latency changed.

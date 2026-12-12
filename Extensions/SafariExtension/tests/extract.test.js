@@ -104,3 +104,22 @@ test("section permalinks disappear and numbered sidenotes survive as separate te
   assert.match(result.markdown, /^It’s a SEV \\\[1\\\], and the tail doubled\.$/m);
   assert.match(result.markdown, /^\\\[1\\\]\s+SEV means \*Severity\*\.$/m);
 });
+
+test("clipped contents retains nested links and the original heading IDs", () => {
+  const url = "https://example.test/analytics";
+  const prose = "<p>" + "The rollout changed the distribution of request latency. ".repeat(12) + "</p>";
+  const html = `<article><h1>Analytics</h1><h2>Contents</h2>
+    <ol style="list-style: none"><li><a href="#section-7">First</a>
+      <ol><li><a href="#r%C3%A9sults">Detail</a></li></ol></li>
+      <li><a href="${url}#second">Second</a></li></ol>
+    <h2 id="section-7" class="header-anchor-post">First</h2>${prose}
+    <h3 id="résults">Detail</h3>${prose}
+    <h2 id="second">Second</h2>${prose}</article>`;
+  const dom = new JSDOM(html, { url });
+  const result = extract(dom.window.document, url, { Readability, TurndownService, gfm });
+  assertClean(result);
+  assert.ok(result.markdown.includes("1.  [First](#section-7)\n    1.  [Detail](#r%C3%A9sults)\n2.  [Second](#second)"), result.markdown);
+  assert.match(result.markdown, /^## \[\]\(#section-7\) First$/m);
+  assert.match(result.markdown, /^### \[\]\(#r%C3%A9sults\) Detail$/m);
+  assert.match(result.markdown, /^## \[\]\(#second\) Second$/m);
+});

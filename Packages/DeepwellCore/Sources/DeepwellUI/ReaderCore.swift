@@ -12,6 +12,14 @@ private struct MetricsKey: PreferenceKey {
     static func reduce(value: inout Metrics, nextValue: () -> Metrics) { value = nextValue() }
 }
 
+struct ArticleScrollAction {
+    let scroll: (Int) -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var articleScroll: ArticleScrollAction?
+}
+
 /// ScrollView that reports how far (0...1) the user has scrolled and restores the saved position.
 ///
 /// While narrating with `following` on, it keeps the spoken word (`SpokenWordYKey`) in a comfortable band: when the word
@@ -48,6 +56,10 @@ public struct ScrollProgressView<Content: View>: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     content
+                        .environment(\.articleScroll, ArticleScrollAction { index in
+                            onUserScroll()
+                            proxy.scrollTo(MarkdownBody.blockID(index), anchor: .top)
+                        })
                         .coordinateSpace(name: readerContentSpace)
                         .backgroundPreferenceValue(SpokenWordAnchorKey.self) { spoken in
                             GeometryReader { g in

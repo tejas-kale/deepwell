@@ -3,10 +3,10 @@ import Foundation
 /// One block of an article as the reader shows it. Shared by the reader's renderer and narration, so the words that are
 /// spoken are exactly the words on screen.
 public enum ArticleBlock: Equatable, Sendable {
-    case heading(Int, String)
+    case heading(Int, String, id: String? = nil)
     case paragraph(String)
     case bullet(String, indent: Int)
-    case numbered(String, String)
+    case numbered(String, String, indent: Int = 0)
     case quote(String)
     case code(String)
     case rule
@@ -17,7 +17,7 @@ public enum ArticleBlock: Equatable, Sendable {
     /// The block's inline Markdown source (`nil` for code, rules, images and tables).
     public var inlineMarkdown: String? {
         switch self {
-        case .heading(_, let s), .paragraph(let s), .bullet(let s, _), .numbered(_, let s), .quote(let s), .caption(let s): s
+        case .heading(_, let s, _), .paragraph(let s), .bullet(let s, _), .numbered(_, let s, _), .quote(let s), .caption(let s): s
         case .code, .rule, .image, .table: nil
         }
     }
@@ -32,7 +32,7 @@ public enum ArticleBlocks {
         if let title, let first = blocks.first {
             let text: String?
             switch first {
-            case .heading(_, let s), .paragraph(let s): text = s
+            case .heading(_, let s, _), .paragraph(let s): text = s
             default: text = nil
             }
             func normalized(_ s: String) -> String {
@@ -53,6 +53,50 @@ public enum ArticleBlocks {
 
     /// The characters the reader displays for an inline Markdown string. Word ranges in narration count `Character`s of this.
     public static func plainText(_ inline: String) -> String { String(attributed(inline).characters) }
+
+    /// Resolve fragment links against the heading's original ID. Older clips omitted IDs, so a contents
+    /// entry can also use its label when exactly one heading without an ID has that text.
+    public static func sectionTargets(in blocks: [ArticleBlock]) -> [String: Int] {
+        var targets: [String: Int] = [:]
+        var headingsByLabel: [String: [Int]] = [:]
+        for (index, block) in blocks.enumerated() {
+            guard case .heading(_, let text, let id) = block else { continue }
+            if let id, targets[id] == nil { targets[id] = index }
+            headingsByLabel[sectionLabel(plainText(text)), default: []].append(index)
+        }
+        for block in blocks {
+            guard let link = sectionLink(in: block), targets[link.fragment] == nil,
+                  let matches = headingsByLabel[sectionLabel(link.label)], matches.count == 1,
+                  case .heading(_, _, nil) = blocks[matches[0]] else { continue }
+            targets[link.fragment] = matches[0]
+        }
+        return targets
+    }
+
+    private static func sectionLabel(_ text: String) -> String {
+        let label = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return label.last == "." ? String(label.dropLast()) : label
+    }
+
+    /// A contents entry has one fragment link as its entire list item, possibly with inline formatting.
+    public static func sectionLink(in block: ArticleBlock) -> (fragment: String, label: String)? {
+        switch block {
+        case .bullet, .numbered: break
+        default: return nil
+        }
+        guard let inline = block.inlineMarkdown, inline.hasPrefix("["), inline.contains("](#") else { return nil }
+        let text = attributed(inline)
+        guard let url = text.runs.first?.link, let fragment = sectionFragment(in: url),
+              text.runs.allSatisfy({ $0.link == url }) else { return nil }
+        return (fragment, String(text.characters))
+    }
+
+    public static func sectionFragment(in url: URL) -> String? {
+        let relative = url.relativeString
+        guard relative.hasPrefix("#"), relative.count > 1 else { return nil }
+        let fragment = String(relative.dropFirst())
+        return fragment.removingPercentEncoding ?? fragment
+    }
 
     public static func parse(_ md: String) -> [ArticleBlock] {
         var blocks: [ArticleBlock] = []
@@ -99,7 +143,11 @@ public enum ArticleBlocks {
                 let indent = raw.prefix { $0 == " " }.count / 2
                 blocks.append(.bullet(String(m.1), indent: indent)); continue
             }
-            if let m = line.firstMatch(of: #/^(\d+)[.)]\s+(.*)$/#) { flush(); blocks.append(.numbered("\(m.1).", String(m.2))); continue }
+            if let m = line.firstMatch(of: #/^(\d+)[.)]\s+(.*)$/#) {
+                flush()
+                let indent = raw.prefix { $0 == " " }.count / 2
+                blocks.append(.numbered("\(m.1).", String(m.2), indent: indent)); continue
+            }
             para.append(line)
         }
         if let c = code { blocks.append(.code(c.joined(separator: "\n"))) }
@@ -111,6 +159,10 @@ public enum ArticleBlocks {
         let hashes = line.prefix { $0 == "#" }.count
         guard (1...6).contains(hashes), line.dropFirst(hashes).first == " " else { return nil }
         let text = line.dropFirst(hashes).trimmingCharacters(in: .whitespaces)
+        if let match = text.wholeMatch(of: #/\[\]\(#([^\s)]+)\) (.+)/#) {
+            let id = String(match.1)
+            return .heading(hashes, String(match.2), id: id.removingPercentEncoding ?? id)
+        }
         return .heading(hashes, text.replacing(#/^\[§\]\(#[^)]+\)\s*/#, with: ""))
     }
 }
