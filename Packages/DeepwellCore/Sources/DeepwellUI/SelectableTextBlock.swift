@@ -24,6 +24,9 @@ struct TextBlockStyle: Equatable {
         return TextBlockStyle(fontSize: size, isBold: true, isItalic: false, isSecondary: false, lineSpacing: 4, linkTintIsText: false)
     }
 
+    var citationFontSize: CGFloat { max(10, round(fontSize * 0.65)) }
+    var citationBaselineOffset: CGFloat { round(fontSize * 0.3) }
+
     func withNarrationLinks(_ active: Bool) -> TextBlockStyle {
         TextBlockStyle(fontSize: fontSize, isBold: isBold, isItalic: isItalic, isSecondary: isSecondary, lineSpacing: lineSpacing, linkTintIsText: active)
     }
@@ -49,9 +52,10 @@ private func listBadgeRanges(in attr: AttributedString, plain: String) -> [NSRan
     }
 }
 
-private func citationRanges(in attr: AttributedString, plain: String) -> [NSRange] {
-    attr.runs.compactMap { run in
-        guard run.font == MarkdownBody.citationFont else { return nil }
+private func citationRanges(in attr: AttributedString, plain: String, style: TextBlockStyle) -> [NSRange] {
+    let expectedFont = MarkdownBody.citationFont(for: style)
+    return attr.runs.compactMap { run in
+        guard run.font == expectedFont else { return nil }
         return nsRange(for: run.range, in: attr, plain: plain)
     }
 }
@@ -157,11 +161,10 @@ struct SelectableTextBlock: UIViewRepresentable {
         for range in listBadgeRanges(in: attr, plain: plain) {
             mutable.addAttribute(.font, value: badgeFont, range: range)
         }
-        let citationFont = UIFont.systemFont(ofSize: max(10, round(style.fontSize * 0.65)), weight: .medium)
-        let citationOffset = round(style.fontSize * 0.3)
-        for range in citationRanges(in: attr, plain: plain) {
+        let citationFont = UIFont.systemFont(ofSize: style.citationFontSize, weight: .medium)
+        for range in citationRanges(in: attr, plain: plain, style: style) {
             mutable.addAttribute(.font, value: citationFont, range: range)
-            mutable.addAttribute(.baselineOffset, value: citationOffset, range: range)
+            mutable.addAttribute(.baselineOffset, value: style.citationBaselineOffset, range: range)
         }
         mutable.enumerateAttribute(.foregroundColor, in: fullRange) { value, range, _ in
             if value == nil {
@@ -307,11 +310,10 @@ struct SelectableTextBlock: NSViewRepresentable {
         for range in listBadgeRanges(in: attr, plain: plain) {
             mutable.addAttribute(.font, value: badgeFont, range: range)
         }
-        let citationFont = NSFont.systemFont(ofSize: max(10, round(style.fontSize * 0.65)), weight: .medium)
-        let citationOffset = round(style.fontSize * 0.3)
-        for range in citationRanges(in: attr, plain: plain) {
+        let citationFont = NSFont.systemFont(ofSize: style.citationFontSize, weight: .medium)
+        for range in citationRanges(in: attr, plain: plain, style: style) {
             mutable.addAttribute(.font, value: citationFont, range: range)
-            mutable.addAttribute(.baselineOffset, value: citationOffset, range: range)
+            mutable.addAttribute(.baselineOffset, value: style.citationBaselineOffset, range: range)
         }
         mutable.enumerateAttribute(.foregroundColor, in: fullRange) { value, range, _ in
             if value == nil {

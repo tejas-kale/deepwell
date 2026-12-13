@@ -31,8 +31,9 @@ final class MarkdownBodyRenderingTests: XCTestCase {
 
     func testSelectableTextBlockPreservesSolutionBadgeAndSuperscriptCitations() throws {
         let attr = MarkdownBody.styledAttributed(
-            "**Solution** **Evals:** Works best with structured fields.[19](#note-19) And more.[20](#note-20)",
-            stylesListBadge: true
+            "\(ArticleBlocks.badgeMarker)**Solution** **Evals:** Works best with structured fields.[19](#note-19) Evidence [1]. See section [2](#installation).",
+            stylesListBadge: true,
+            headingFragments: ["installation"]
         )
 
         let rendered = SelectableTextBlock.makeNSAttributedString(attr, style: .body)
@@ -40,16 +41,25 @@ final class MarkdownBodyRenderingTests: XCTestCase {
         XCTAssertNotNil(rendered.attribute(.backgroundColor, at: 0, effectiveRange: nil))
         XCTAssertNil(rendered.attribute(.backgroundColor, at: 9, effectiveRange: nil))
 
-        let refIndex = (rendered.string as NSString).range(of: "19").location
+        let nsString = rendered.string as NSString
+        let refIndex = nsString.range(of: "19").location
+        let fnIndex = nsString.range(of: "[1]").location
+        let sectionIndex = nsString.range(of: "2").location
+
         let refOffset = try XCTUnwrap(rendered.attribute(.baselineOffset, at: refIndex, effectiveRange: nil) as? CGFloat)
-        XCTAssertGreaterThan(refOffset, 0)
+        let fnOffset = try XCTUnwrap(rendered.attribute(.baselineOffset, at: fnIndex, effectiveRange: nil) as? CGFloat)
+        XCTAssertEqual(refOffset, TextBlockStyle.body.citationBaselineOffset, accuracy: 0.1)
+        XCTAssertEqual(fnOffset, TextBlockStyle.body.citationBaselineOffset, accuracy: 0.1)
+        XCTAssertNil(rendered.attribute(.baselineOffset, at: sectionIndex, effectiveRange: nil))
 
         #if os(macOS)
         let badgeFont = try XCTUnwrap(rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
         let bodyFont = try XCTUnwrap(rendered.attribute(.font, at: 20, effectiveRange: nil) as? NSFont)
         let refFont = try XCTUnwrap(rendered.attribute(.font, at: refIndex, effectiveRange: nil) as? NSFont)
+        let sectionFont = try XCTUnwrap(rendered.attribute(.font, at: sectionIndex, effectiveRange: nil) as? NSFont)
         XCTAssertLessThan(badgeFont.pointSize, bodyFont.pointSize)
-        XCTAssertLessThan(refFont.pointSize, bodyFont.pointSize)
+        XCTAssertEqual(refFont.pointSize, TextBlockStyle.body.citationFontSize, accuracy: 0.1)
+        XCTAssertEqual(sectionFont.pointSize, bodyFont.pointSize, accuracy: 0.1)
         #endif
     }
 

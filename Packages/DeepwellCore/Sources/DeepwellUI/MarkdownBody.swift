@@ -17,24 +17,29 @@ public struct MarkdownBody: View {
     static let bodyFont = Font.system(size: 17, design: .serif)
     static let bodyLineSpacing: CGFloat = 7
     static let listBadgeFont = Font.caption.weight(.semibold)
-    static let citationFont = Font.system(size: 11, weight: .medium)
-    static let citationBaselineOffset: CGFloat = 5
+    static func citationFont(for style: TextBlockStyle) -> Font {
+        Font.system(size: style.citationFontSize, weight: .medium)
+    }
     static func blockID(_ i: Int) -> String { "block-\(i)" }
 
     static func styledAttributed(
         _ s: String,
+        style: TextBlockStyle = .body,
         stylesListBadge: Bool = false,
+        noteFragments: Set<String> = [],
+        headingFragments: Set<String> = [],
         annotationMark: AnnotationBlockMark? = nil,
         mark: NarrationMark? = nil
     ) -> AttributedString {
         var a = ArticleBlocks.attributed(s)
-        if stylesListBadge, let range = ArticleBlocks.listBadgeRange(in: a) {
+        if stylesListBadge, let range = ArticleBlocks.listBadgeRange(in: s, attributed: a) {
             a[range].font = listBadgeFont
             a[range].backgroundColor = Ayu.accent.opacity(0.18)
         }
-        for range in ArticleBlocks.citationRanges(in: a) {
-            a[range].font = citationFont
-            a[range].baselineOffset = citationBaselineOffset
+        let supFont = citationFont(for: style)
+        for range in ArticleBlocks.citationRanges(in: a, noteFragments: noteFragments, headingFragments: headingFragments) {
+            a[range].font = supFont
+            a[range].baselineOffset = style.citationBaselineOffset
         }
         annotationMark?.apply(to: &a, attachLinks: mark?.words == nil)
         mark?.apply(to: &a)
@@ -104,14 +109,25 @@ public struct MarkdownBody: View {
             if case .heading = blocks[entry.value] { return true }
             return false
         }
+        let headingFragments = Set(headingTargets.keys)
+        let noteFragments = Set(sectionTargets.keys).subtracting(headingFragments)
         VStack(alignment: .leading, spacing: 18) {
             ForEach(Self.groups(blocks)) { g in
                 if g.tight, case .quote = g.blocks[0].1 {
-                    quote(g.blocks, sectionTargets: sectionTargets)
+                    quote(g.blocks, sectionTargets: sectionTargets, noteFragments: noteFragments, headingFragments: headingFragments)
                 } else {
                     let isContents = g.tight && ArticleBlocks.isContentsList(g.blocks.map(\.1), sectionTargets: headingTargets)
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(g.blocks, id: \.0) { i, block in blockView(i, block, hidesListMarker: isContents, sectionTargets: sectionTargets) }
+                        ForEach(g.blocks, id: \.0) { i, block in
+                            blockView(
+                                i,
+                                block,
+                                hidesListMarker: isContents,
+                                sectionTargets: sectionTargets,
+                                noteFragments: noteFragments,
+                                headingFragments: headingFragments
+                            )
+                        }
                     }
                 }
             }
@@ -142,7 +158,14 @@ public struct MarkdownBody: View {
         return false
     }
 
-    private func blockView(_ i: Int, _ block: ArticleBlock, hidesListMarker: Bool = false, sectionTargets: [String: Int] = [:]) -> some View {
+    private func blockView(
+        _ i: Int,
+        _ block: ArticleBlock,
+        hidesListMarker: Bool = false,
+        sectionTargets: [String: Int] = [:],
+        noteFragments: Set<String> = [],
+        headingFragments: Set<String> = []
+    ) -> some View {
         let mark = NarrationMark(overlay, block: i)
         let annotationMark = AnnotationBlockMark(annotations, block: i)
         let jumpFraction: CGFloat? = {
@@ -157,6 +180,8 @@ public struct MarkdownBody: View {
             annotationMark: annotationMark,
             imageBase: imageBase,
             hidesListMarker: hidesListMarker,
+            noteFragments: noteFragments,
+            headingFragments: headingFragments,
             onHighlight: onHighlight,
             onAnnotate: onAnnotate,
             onInternalURL: { url in handleInternalURL(url, sectionTargets: sectionTargets) }
@@ -188,11 +213,18 @@ public struct MarkdownBody: View {
     }
 
     /// Consecutive quote lines form one quote: body-size serif italic beside an accent bar.
-    private func quote(_ blocks: [(Int, ArticleBlock)], sectionTargets: [String: Int]) -> some View {
+    private func quote(
+        _ blocks: [(Int, ArticleBlock)],
+        sectionTargets: [String: Int],
+        noteFragments: Set<String>,
+        headingFragments: Set<String>
+    ) -> some View {
         HStack(alignment: .top, spacing: 14) {
             RoundedRectangle(cornerRadius: 1.5).fill(Ayu.accent.opacity(0.7)).frame(width: 3)
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(blocks, id: \.0) { i, b in blockView(i, b, sectionTargets: sectionTargets) }
+                ForEach(blocks, id: \.0) { i, b in
+                    blockView(i, b, sectionTargets: sectionTargets, noteFragments: noteFragments, headingFragments: headingFragments)
+                }
             }
         }
         .padding(.vertical, 2)
@@ -247,6 +279,8 @@ private struct BlockView: View, Equatable {
     let annotationMark: AnnotationBlockMark?
     let imageBase: URL?
     let hidesListMarker: Bool
+    let noteFragments: Set<String>
+    let headingFragments: Set<String>
     let onHighlight: ((AnnotationAnchor) -> Void)?
     let onAnnotate: ((AnnotationAnchor) -> Void)?
     let onInternalURL: (URL) -> Bool
@@ -258,6 +292,8 @@ private struct BlockView: View, Equatable {
             && lhs.annotationMark == rhs.annotationMark
             && lhs.imageBase == rhs.imageBase
             && lhs.hidesListMarker == rhs.hidesListMarker
+            && lhs.noteFragments == rhs.noteFragments
+            && lhs.headingFragments == rhs.headingFragments
             && (lhs.onHighlight != nil) == (rhs.onHighlight != nil)
     }
 
@@ -321,14 +357,22 @@ private struct BlockView: View, Equatable {
         return URL(string: link.relativeString, relativeTo: base)?.absoluteURL
     }
 
-    private func styledAttributed(_ s: String, stylesListBadge: Bool) -> AttributedString {
-        MarkdownBody.styledAttributed(s, stylesListBadge: stylesListBadge, annotationMark: annotationMark, mark: mark)
+    private func styledAttributed(_ s: String, style: TextBlockStyle, stylesListBadge: Bool) -> AttributedString {
+        MarkdownBody.styledAttributed(
+            s,
+            style: style,
+            stylesListBadge: stylesListBadge,
+            noteFragments: noteFragments,
+            headingFragments: headingFragments,
+            annotationMark: annotationMark,
+            mark: mark
+        )
     }
 
     /// While narrating, words are seek links: keep them in the text colour rather than the link tint.
     @ViewBuilder
     private func inline(_ s: String, style: TextBlockStyle, stylesListBadge: Bool = false) -> some View {
-        let a = styledAttributed(s, stylesListBadge: stylesListBadge)
+        let a = styledAttributed(s, style: style, stylesListBadge: stylesListBadge)
         if let onHighlight, let onAnnotate {
             SelectableTextBlock(
                 blockIndex: blockIndex,

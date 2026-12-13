@@ -89,47 +89,73 @@ final class ArticleRenderingTests: XCTestCase {
         - Example Sentence without a supporting list.
         - Example sentence with lowercase continuation.
         """)
+        let marker = ArticleBlocks.badgeMarker
         XCTAssertEqual(blocks, [
-            .bullet("**Example** A chart shows the shift.", indent: 0),
+            .bullet("\(marker)**Example** A chart shows the shift.", indent: 0),
             .bullet("Compare the *medians*.", indent: 2),
             .bullet("Example usage:", indent: 0),
             .bullet("Pass the chart to the renderer.", indent: 2),
-            .bullet("**Example** Sentence without a supporting list.", indent: 0),
+            .bullet("\(marker)**Example** Sentence without a supporting list.", indent: 0),
             .bullet("Example sentence with lowercase continuation.", indent: 0),
         ])
     }
 
-    func testSavedListBadgesRecoverSolutionAndMatchGeneralBadgePattern() throws {
+    func testSavedListBadgesRecoverSolutionAndMatchExplicitBadgeMarkers() throws {
+        let marker = ArticleBlocks.badgeMarker
         let blocks = ArticleBlocks.blocks(for: """
         2. Solution **Automatically maintaining context with agents:** Orgs found it hard.
-        3. Solution **Evals:** How could orgs trust agents?
+        3. Problem **Why?** Details follow.
+        - \(marker)**Problem** needs a fix.
+        - \(marker)**Étape 2**
+        - **Why?** Details follow.
         - **Where Shift 1 ends:** Leading orgs are nearly there.
-        - **Anthropic** released a new model.
+        - **Monday** We shipped the update.
         """)
         XCTAssertEqual(blocks, [
-            .numbered("2.", "**Solution** **Automatically maintaining context with agents:** Orgs found it hard."),
-            .numbered("3.", "**Solution** **Evals:** How could orgs trust agents?"),
+            .numbered("2.", "\(marker)**Solution** **Automatically maintaining context with agents:** Orgs found it hard."),
+            .numbered("3.", "\(marker)**Problem** **Why?** Details follow."),
+            .bullet("\(marker)**Problem** needs a fix.", indent: 0),
+            .bullet("\(marker)**Étape 2**", indent: 0),
+            .bullet("**Why?** Details follow.", indent: 0),
             .bullet("**Where Shift 1 ends:** Leading orgs are nearly there.", indent: 0),
-            .bullet("**Anthropic** released a new model.", indent: 0),
+            .bullet("**Monday** We shipped the update.", indent: 0),
         ])
 
-        let solutionAttr = ArticleBlocks.attributed(try XCTUnwrap(blocks[0].inlineMarkdown))
-        let solutionBadge = try XCTUnwrap(ArticleBlocks.listBadgeRange(in: solutionAttr))
-        XCTAssertEqual(String(solutionAttr[solutionBadge].characters), "Solution")
+        for (index, expected) in [(0, "Solution"), (1, "Problem"), (2, "Problem"), (3, "Étape 2")] {
+            let raw = try XCTUnwrap(blocks[index].inlineMarkdown)
+            let attr = ArticleBlocks.attributed(raw)
+            let badge = try XCTUnwrap(ArticleBlocks.listBadgeRange(in: raw, attributed: attr))
+            XCTAssertEqual(String(attr[badge].characters), expected)
+        }
+        // Marker must not leak into plain text seen by narration or annotations.
+        XCTAssertEqual(ArticleBlocks.plainText(try XCTUnwrap(blocks[2].inlineMarkdown)), "Problem needs a fix.")
 
-        let leadInAttr = ArticleBlocks.attributed(try XCTUnwrap(blocks[2].inlineMarkdown))
-        XCTAssertNil(ArticleBlocks.listBadgeRange(in: leadInAttr))
-
-        let subjectAttr = ArticleBlocks.attributed(try XCTUnwrap(blocks[3].inlineMarkdown))
-        XCTAssertNil(ArticleBlocks.listBadgeRange(in: subjectAttr))
+        for index in [4, 5, 6] {
+            let raw = try XCTUnwrap(blocks[index].inlineMarkdown)
+            let attr = ArticleBlocks.attributed(raw)
+            XCTAssertNil(ArticleBlocks.listBadgeRange(in: raw, attributed: attr))
+        }
     }
 
-    func testCitationRangesMatchFootnoteReferencesAndSeparatorsOnly() {
-        let prose = ArticleBlocks.attributed(
-            "Curator agents fill in structured fields.[19](#note-19) Evidence[1](#note-1), [2](#note-2). In [2024](https://example.test/2024) see [3](https://example.test/p#note-3)."
-        )
-        let texts = ArticleBlocks.citationRanges(in: prose).map { String(prose[$0].characters) }
-        XCTAssertEqual(texts, ["19", "1", ", ", "2", "3"])
+    func testCitationRangesMatchParsedFootnotesAndIgnoreSectionLinks() throws {
+        let blocks = ArticleBlocks.blocks(for: """
+        ## [](#installation) Installation
+
+        Curator agents fill in structured fields.[19](#note-19) Evidence[1](#fn:1). Also see[1](#note-1), [2](#note-2) and [4](#custom-source). See section [2](#installation). In [2024](https://example.test/2024) check array[0].
+
+        [](#custom-source) **4.** Custom note paragraph.
+        """)
+        let targets = ArticleBlocks.sectionTargets(in: blocks)
+        let headingFragments = Set(targets.filter { if case .heading = blocks[$0.value] { true } else { false } }.keys)
+        let noteFragments = Set(targets.keys).subtracting(headingFragments)
+
+        let bodyAttr = ArticleBlocks.attributed(try XCTUnwrap(blocks[1].inlineMarkdown))
+        let texts = ArticleBlocks.citationRanges(
+            in: bodyAttr,
+            noteFragments: noteFragments,
+            headingFragments: headingFragments
+        ).map { String(bodyAttr[$0].characters) }
+        XCTAssertEqual(texts, ["19", "[1]", "1", ", ", "2", "4"])
 
         let noteLine = ArticleBlocks.attributed("[19](#fnref:19) Source note.")
         XCTAssertEqual(ArticleBlocks.citationRanges(in: noteLine), [])
