@@ -116,11 +116,9 @@ struct LibraryView: View {
     }
 
     private var splitView: some View {
-        NavigationSplitView(columnVisibility: LibrarySplitVisibility.macSplitViewBinding(for: $columns)) {
+        MacLibrarySplitView(columns: $columns) {
             SidebarView(model: model, focusRemaining: menu?.progress.map { p in p.rows.filter { $0.status != nil && $0.status != .done }.count } ?? 0,
                         manageTags: { showTags = true }, pane: $pane)
-                .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
-                .toolbar(removing: .sidebarToggle)
         } content: {
             Group {
                 if model.section == .annotations, let annotationsModel = model.annotationsModel {
@@ -144,7 +142,6 @@ struct LibraryView: View {
                         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 }
             }
-            .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 600)
         } detail: {
             Group {
                 if let path = selection, let entry = model.entry(path: path) {
@@ -170,7 +167,6 @@ struct LibraryView: View {
             .focused($pane, equals: .reader)
             .readerScrollKeys(scroller)
         }
-        .syncMacSplitViewColumns($columns)
     }
 
     @ViewBuilder private var statusBar: some View {
