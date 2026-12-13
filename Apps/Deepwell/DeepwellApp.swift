@@ -1,4 +1,5 @@
 import SwiftUI
+import DeepwellUI
 
 @main
 struct DeepwellApp: App {
@@ -22,6 +23,10 @@ struct DeepwellApp: App {
         }
         .commands {
             CommandGroup(after: .sidebar) {
+                Divider()
+                LibraryPaneLayoutMenuItems(visibility: model.columnVisibility) { layout in
+                    model.setPaneLayout(layout)
+                }
                 Divider()
                 Button("Focus Sidebar") { focus(.sidebar) }.keyboardShortcut("1", modifiers: .command)
                 Button("Focus List") { focus(.list) }.keyboardShortcut("2", modifiers: .command)

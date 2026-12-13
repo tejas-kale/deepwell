@@ -1,6 +1,7 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
+import QuartzCore
 #endif
 
 /// The three library columns, for View > Focus Sidebar / List / Reader (⌘1 / ⌘2 / ⌘3).
@@ -8,8 +9,70 @@ public enum LibraryPane: String, Hashable, Sendable {
     case sidebar, list, reader
 }
 
+/// The three pane layouts for the Mac library window (View menu, ⌃1 / ⌃2 / ⌃3).
+public enum LibraryPaneLayout: String, CaseIterable, Hashable, Sendable {
+    case readerOnly
+    case listAndReader
+    case all
+
+    public var title: String {
+        switch self {
+        case .readerOnly: "Show Reader Only"
+        case .listAndReader: "Show List and Reader"
+        case .all: "Show Sidebar, List and Reader"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .readerOnly: "rectangle"
+        case .listAndReader: "rectangle.split.2x1"
+        case .all: "rectangle.split.3x1"
+        }
+    }
+
+    public var shortcutKey: KeyEquivalent {
+        switch self {
+        case .readerOnly: "1"
+        case .listAndReader: "2"
+        case .all: "3"
+        }
+    }
+
+    public var visibility: NavigationSplitViewVisibility {
+        switch self {
+        case .readerOnly: .detailOnly
+        case .listAndReader: .doubleColumn
+        case .all: .all
+        }
+    }
+
+    public func isSelected(for visibility: NavigationSplitViewVisibility) -> Bool {
+        LibraryPaneLayout(visibility: visibility) == self
+    }
+
+    public init(visibility: NavigationSplitViewVisibility) {
+        switch visibility {
+        case .detailOnly:
+            self = .readerOnly
+        case .doubleColumn:
+            self = .listAndReader
+        default:
+            self = .all
+        }
+    }
+}
+
 /// Column visibility transitions for the Mac three-column library (sidebar | list | reader).
 public enum LibrarySplitVisibility {
+    /// Duration used for animated transitions between Mac split-view pane layouts.
+    public static let transitionDuration: TimeInterval = 0.25
+
+    /// SwiftUI animation matching the AppKit split-view column transition.
+    public static var transitionAnimation: Animation {
+        .easeInOut(duration: transitionDuration)
+    }
+
     /// Selecting or re-activating an item collapses both sidebar and list so the reader takes the full window width.
     /// Clearing selection or selecting a missing row leaves the current visibility untouched.
     public static func afterSelectionChange(
@@ -51,9 +114,10 @@ public enum LibrarySplitVisibility {
 
     #if os(macOS)
     /// Adapts a `NavigationSplitViewVisibility` binding for macOS `NavigationSplitView`.
-    /// On macOS, a three-column `NavigationSplitView` rewrites `.detailOnly` back to `.doubleColumn`;
-    /// presenting `.doubleColumn` to SwiftUI lets `syncMacSplitViewColumns` collapse the middle column
-    /// while still letting the toolbar toggle button restore `.all`.
+    /// On macOS, a three-column `NavigationSplitView` rewrites `.detailOnly` back to `.doubleColumn`
+    /// and can also write stale states back when an animated transition is interrupted. Presenting
+    /// `.doubleColumn` for `.detailOnly` and ignoring SwiftUI write-backs lets `syncMacSplitViewColumns`
+    /// remain the single source of truth syncing `NSSplitViewController` changes back to `visibility`.
     public static func macSplitViewBinding(
         for visibility: Binding<NavigationSplitViewVisibility>
     ) -> Binding<NavigationSplitViewVisibility> {
@@ -61,18 +125,41 @@ public enum LibrarySplitVisibility {
             get: {
                 visibility.wrappedValue == .detailOnly ? .doubleColumn : visibility.wrappedValue
             },
-            set: { newValue in
-                if visibility.wrappedValue == .detailOnly, newValue == .doubleColumn {
-                    return
-                }
-                visibility.wrappedValue = newValue
-            }
+            set: { _ in }
         )
     }
     #endif
 }
 
 #if os(macOS)
+/// View menu layout commands (`Show Reader Only`, `Show List and Reader`, `Show Sidebar, List and Reader`)
+/// with active checkmarks, explicit pane icons, and `⌃1` to `⌃3` shortcuts.
+public struct LibraryPaneLayoutMenuItems: View {
+    let visibility: NavigationSplitViewVisibility
+    let onSelect: (LibraryPaneLayout) -> Void
+
+    public init(
+        visibility: NavigationSplitViewVisibility,
+        onSelect: @escaping (LibraryPaneLayout) -> Void
+    ) {
+        self.visibility = visibility
+        self.onSelect = onSelect
+    }
+
+    public var body: some View {
+        ForEach(LibraryPaneLayout.allCases, id: \.self) { layout in
+            Toggle(isOn: Binding(
+                get: { layout.isSelected(for: visibility) },
+                set: { _ in onSelect(layout) }
+            )) {
+                Label(layout.title, systemImage: layout.systemImage)
+                    .labelStyle(.titleAndIcon)
+            }
+            .keyboardShortcut(layout.shortcutKey, modifiers: .control)
+        }
+    }
+}
+
 public extension View {
     /// Syncs a three-column macOS `NavigationSplitView` with `NSSplitViewController` so `.detailOnly`
     /// collapses both the sidebar and middle list column, and clicking the toolbar toggle restores both.
@@ -118,18 +205,28 @@ private struct MacSplitViewColumnSync: NSViewRepresentable {
         var visibility: Binding<NavigationSplitViewVisibility>
         private weak var splitViewController: NSSplitViewController?
         private var sidebarObservation: NSKeyValueObservation?
-        private var isApplyingFromSwiftUI = false
+        private var hasAppliedInitialVisibility = false
+        private var isAnimatingSidebar = false
+        private var expectedSidebarCollapsed: Bool?
+        private var animationGeneration: UInt64 = 0
 
         init(visibility: Binding<NavigationSplitViewVisibility>) {
             self.visibility = visibility
+        }
+
+        private var effectiveDuration: TimeInterval {
+            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : LibrarySplitVisibility.transitionDuration
         }
 
         func attachAndApply(from probe: NSView) {
             if splitViewController == nil {
                 guard let found = findSplitViewController(from: probe) else { return }
                 attach(to: found)
+                applyCurrentVisibility(animated: false)
+                hasAppliedInitialVisibility = true
+                return
             }
-            applyCurrentVisibility()
+            applyCurrentVisibility(animated: hasAppliedInitialVisibility)
         }
 
         private func attach(to splitVC: NSSplitViewController) {
@@ -145,7 +242,7 @@ private struct MacSplitViewColumnSync: NSViewRepresentable {
             }
         }
 
-        private func applyCurrentVisibility() {
+        private func applyCurrentVisibility(animated: Bool) {
             guard let splitVC = splitViewController, splitVC.splitViewItems.count >= 3 else { return }
             let sidebar = splitVC.splitViewItems[0]
             let content = splitVC.splitViewItems[1]
@@ -166,41 +263,116 @@ private struct MacSplitViewColumnSync: NSViewRepresentable {
                 wantContentCollapsed = false
             }
 
-            guard sidebar.isCollapsed != wantSidebarCollapsed || content.isCollapsed != wantContentCollapsed else { return }
-            isApplyingFromSwiftUI = true
-            defer { isApplyingFromSwiftUI = false }
-            content.isCollapsed = wantContentCollapsed
-            sidebar.isCollapsed = wantSidebarCollapsed
+            animateColumns(
+                sidebar: sidebar,
+                content: content,
+                wantSidebarCollapsed: wantSidebarCollapsed,
+                wantContentCollapsed: wantContentCollapsed,
+                animated: animated
+            )
+        }
+
+        private func animateColumns(
+            sidebar: NSSplitViewItem,
+            content: NSSplitViewItem,
+            wantSidebarCollapsed: Bool?,
+            wantContentCollapsed: Bool?,
+            animated: Bool
+        ) {
+            let sidebarNeedsChange = wantSidebarCollapsed.map { sidebar.isCollapsed != $0 } ?? false
+            let contentNeedsChange = wantContentCollapsed.map { content.isCollapsed != $0 } ?? false
+            guard sidebarNeedsChange || contentNeedsChange else { return }
+
+            let duration = animated ? effectiveDuration : 0
+            animationGeneration &+= 1
+            let generation = animationGeneration
+
+            if duration <= 0 {
+                let wasAnimatingSidebar = isAnimatingSidebar
+                if sidebarNeedsChange { isAnimatingSidebar = true }
+                defer { isAnimatingSidebar = wasAnimatingSidebar }
+                if let wantContentCollapsed, contentNeedsChange {
+                    content.isCollapsed = wantContentCollapsed
+                }
+                if let wantSidebarCollapsed, sidebarNeedsChange {
+                    sidebar.isCollapsed = wantSidebarCollapsed
+                }
+                expectedSidebarCollapsed = nil
+                return
+            }
+
+            if sidebarNeedsChange {
+                isAnimatingSidebar = true
+                expectedSidebarCollapsed = wantSidebarCollapsed
+            }
+
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = duration
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                context.allowsImplicitAnimation = true
+                if let wantContentCollapsed, contentNeedsChange {
+                    content.animator().isCollapsed = wantContentCollapsed
+                }
+                if let wantSidebarCollapsed, sidebarNeedsChange {
+                    sidebar.animator().isCollapsed = wantSidebarCollapsed
+                }
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.finishAnimation(generation: generation)
+                }
+            }
+        }
+
+        private func finishAnimation(generation: UInt64) {
+            guard generation == animationGeneration else { return }
+            let expectedSidebar = expectedSidebarCollapsed
+            isAnimatingSidebar = false
+            expectedSidebarCollapsed = nil
+
+            // Reconcile if the user toggled the sidebar toolbar button while a programmatic animation was in flight.
+            if let expectedSidebar,
+               let splitVC = splitViewController,
+               splitVC.splitViewItems.count >= 3,
+               splitVC.splitViewItems[0].isCollapsed != expectedSidebar {
+                handleSidebarCollapseChange()
+            }
         }
 
         private func handleSidebarCollapseChange() {
-            guard !isApplyingFromSwiftUI,
+            guard !isAnimatingSidebar,
+                  let splitVC = splitViewController,
+                  splitVC.splitViewItems.count >= 3 else { return }
+            let sidebar = splitVC.splitViewItems[0]
+            let content = splitVC.splitViewItems[1]
+
+            if !sidebar.isCollapsed, content.isCollapsed {
+                animateColumns(
+                    sidebar: sidebar,
+                    content: content,
+                    wantSidebarCollapsed: nil,
+                    wantContentCollapsed: false,
+                    animated: true
+                )
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                self?.syncVisibilityFromSplitView()
+            }
+        }
+
+        private func syncVisibilityFromSplitView() {
+            guard !isAnimatingSidebar,
                   let splitVC = splitViewController,
                   splitVC.splitViewItems.count >= 3 else { return }
             let sidebar = splitVC.splitViewItems[0]
             let content = splitVC.splitViewItems[1]
 
             if !sidebar.isCollapsed {
-                if content.isCollapsed {
-                    isApplyingFromSwiftUI = true
-                    content.isCollapsed = false
-                    isApplyingFromSwiftUI = false
-                }
                 if visibility.wrappedValue != .all {
-                    let binding = visibility
-                    DispatchQueue.main.async {
-                        if binding.wrappedValue != .all {
-                            binding.wrappedValue = .all
-                        }
-                    }
+                    visibility.wrappedValue = .all
                 }
             } else if !content.isCollapsed, visibility.wrappedValue != .doubleColumn {
-                let binding = visibility
-                DispatchQueue.main.async {
-                    if binding.wrappedValue != .doubleColumn {
-                        binding.wrappedValue = .doubleColumn
-                    }
-                }
+                visibility.wrappedValue = .doubleColumn
             }
         }
 

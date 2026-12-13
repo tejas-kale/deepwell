@@ -27,7 +27,7 @@ struct LibraryView: View {
     @State private var focusFlow = MacBuildFocusState()
     @State private var reviewingFocus = false
     @State private var showTags = false
-    @State private var columns = NavigationSplitViewVisibility.all
+    @Binding var columns: NavigationSplitViewVisibility
     @FocusState private var pane: Pane?
     @State private var scroller = ReaderScroller()
     @State private var pendingAnnotationTarget: AnnotationScrollTarget?
@@ -38,10 +38,11 @@ struct LibraryView: View {
     let kindle: KindleController
 
     /// The model is made by `AppModel`, never here: this `init` runs on every redraw of `RootView`.
-    init(model: LibraryModel, tagging: TaggingController, kindle: KindleController) {
+    init(model: LibraryModel, tagging: TaggingController, kindle: KindleController, columns: Binding<NavigationSplitViewVisibility>) {
         _model = State(initialValue: model)
         self.tagging = tagging
         self.kindle = kindle
+        _columns = columns
     }
 
     /// Searching from Current Focus searches all captures.
@@ -93,7 +94,7 @@ struct LibraryView: View {
         splitView
             .onChange(of: selection) {
                 let hasItem = selection.flatMap { model.entry(path: $0) } != nil
-                columns = LibrarySplitVisibility.afterSelectionChange(hasSelection: hasItem, current: columns)
+                setColumns(LibrarySplitVisibility.afterSelectionChange(hasSelection: hasItem, current: columns))
             }
             .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenNudgeItem)) { n in
                 if let id = n.object as? String { openNudgeItem(id) }
@@ -112,7 +113,7 @@ struct LibraryView: View {
             .onReceive(NotificationCenter.default.publisher(for: .deepwellRebuildIndex)) { _ in model.rebuildIndex() }
             .onReceive(NotificationCenter.default.publisher(for: .deepwellFocusPane)) { n in
                 guard let p = (n.object as? String).flatMap(Pane.init(rawValue:)) else { return }
-                columns = LibrarySplitVisibility.afterFocusPane(p, current: columns)
+                setColumns(LibrarySplitVisibility.afterFocusPane(p, current: columns))
                 pane = p
             }
             .onReceive(NotificationCenter.default.publisher(for: .deepwellSendToKindle)) { _ in sendToKindle() }
@@ -198,9 +199,16 @@ struct LibraryView: View {
         kindle.send(q, library: model)
     }
 
+    private func setColumns(_ target: NavigationSplitViewVisibility) {
+        guard columns != target else { return }
+        withAnimation(LibrarySplitVisibility.transitionAnimation) {
+            columns = target
+        }
+    }
+
     private func activateItem(_ path: String) {
         let hasItem = model.entry(path: path) != nil
-        columns = LibrarySplitVisibility.afterSelectionChange(hasSelection: hasItem, current: columns)
+        setColumns(LibrarySplitVisibility.afterSelectionChange(hasSelection: hasItem, current: columns))
     }
 
     /// A clicked reading nudge: the item in the reader at full width, or Current Focus alone if the item is not
@@ -210,11 +218,11 @@ struct LibraryView: View {
         prepareCurrentFocus(browsingMenu: false)
         if let entry = model.entry(id: id), entry.item.status != .done {
             selection = entry.relativePath
-            columns = LibrarySplitVisibility.afterOpenNudge(hasReadableItem: true)
+            setColumns(LibrarySplitVisibility.afterOpenNudge(hasReadableItem: true))
             pane = .reader
         } else {
             selection = nil
-            columns = LibrarySplitVisibility.afterOpenNudge(hasReadableItem: false)
+            setColumns(LibrarySplitVisibility.afterOpenNudge(hasReadableItem: false))
         }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -242,7 +250,7 @@ struct LibraryView: View {
     /// The Current Focus column, freshly refreshed and out of any search; `browsingMenu` shows the menu in it.
     private func showCurrentFocus(browsingMenu: Bool) {
         prepareCurrentFocus(browsingMenu: browsingMenu)
-        columns = LibrarySplitVisibility.afterRevealList(current: columns)
+        setColumns(LibrarySplitVisibility.afterRevealList(current: columns))
     }
 }
 
