@@ -35,13 +35,17 @@ final class LibrarySplitVisibilityTests: XCTestCase {
         XCTAssertEqual(LibraryPaneLayout(visibility: .all), .all)
     }
 
-    func testSelectingAnItemCollapsesToDetailOnly() {
+    func testSelectingAnItemPreservesCurrentVisibility() {
         XCTAssertEqual(
             LibrarySplitVisibility.afterSelectionChange(hasSelection: true, current: .all),
-            .detailOnly
+            .all
         )
         XCTAssertEqual(
             LibrarySplitVisibility.afterSelectionChange(hasSelection: true, current: .doubleColumn),
+            .doubleColumn
+        )
+        XCTAssertEqual(
+            LibrarySplitVisibility.afterSelectionChange(hasSelection: true, current: .detailOnly),
             .detailOnly
         )
     }
@@ -133,7 +137,7 @@ final class LibrarySplitVisibilityTests: XCTestCase {
 
     #if os(macOS)
     @MainActor
-    func testMacSplitViewCollapsesBothColumnsOnSelectAndRestoresViaToggleAndShortcuts() throws {
+    func testMacSplitViewPreservesLayoutOnSelectAndRestoresViaShortcuts() throws {
         _ = NSApplication.shared
 
         final class HarnessState: ObservableObject {
@@ -156,6 +160,12 @@ final class LibrarySplitVisibilityTests: XCTestCase {
                 )
             }
 
+            func setLayout(_ layout: LibraryPaneLayout) {
+                withAnimation(LibrarySplitVisibility.transitionAnimation) {
+                    columns = layout.visibility
+                }
+            }
+
             func focus(_ pane: LibraryPane) {
                 columns = LibrarySplitVisibility.afterFocusPane(pane, current: columns)
             }
@@ -168,6 +178,7 @@ final class LibrarySplitVisibilityTests: XCTestCase {
                 NavigationSplitView(columnVisibility: LibrarySplitVisibility.macSplitViewBinding(for: $state.columns)) {
                     Text("Sidebar")
                         .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
+                        .toolbar(removing: .sidebarToggle)
                 } content: {
                     Text("List")
                         .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 600)
@@ -194,51 +205,112 @@ final class LibrarySplitVisibilityTests: XCTestCase {
         pumpRunLoop()
 
         let splitVC = try XCTUnwrap(findSplitViewController(in: window), "Expected NSSplitViewController inside NavigationSplitView")
+        let settleSeconds = LibrarySplitVisibility.transitionDuration + 0.2
         XCTAssertEqual(splitVC.splitViewItems.count, 3)
         XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "Sidebar starts visible")
         XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "List starts visible")
 
-        // 1. Selecting an article collapses both sidebar and list.
+        // 1. Selecting and re-activating an article in .all leaves both sidebar and list visible.
         state.select("articles/one.md")
-        pumpRunLoop(seconds: 0.4)
-        let afterSelect = splitVC.splitViewItems.map { "collapsed=\($0.isCollapsed),canCollapse=\($0.canCollapse)" }.joined(separator: "; ")
-        XCTAssertEqual(state.columns, .detailOnly)
-        XCTAssertTrue(splitVC.splitViewItems[0].isCollapsed, "Sidebar collapses: \(afterSelect)")
-        XCTAssertTrue(splitVC.splitViewItems[1].isCollapsed, "List collapses: \(afterSelect)")
+        pumpRunLoop(seconds: settleSeconds)
+        XCTAssertEqual(state.columns, .all)
+        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "Sidebar stays visible on select")
+        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "List stays visible on select")
 
-        // 2. Toolbar sidebar toggle brings columns back from .detailOnly.
-        splitVC.toggleSidebar(nil)
-        pumpRunLoop(seconds: 0.4)
-        let afterToggle = splitVC.splitViewItems.map { "collapsed=\($0.isCollapsed),canCollapse=\($0.canCollapse)" }.joined(separator: "; ")
-        XCTAssertNotEqual(state.columns, .detailOnly, "After toggle: \(afterToggle)")
-        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "Toolbar toggle restores sidebar: \(afterToggle)")
-        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "Toolbar toggle restores list: \(afterToggle)")
-
-        // 3. Re-activating the same already-selected article collapses both columns again.
         state.activate("articles/one.md")
         pumpRunLoop()
-        XCTAssertEqual(state.columns, .detailOnly)
-        XCTAssertTrue(splitVC.splitViewItems[0].isCollapsed, "Re-activating the same item collapses sidebar")
-        XCTAssertTrue(splitVC.splitViewItems[1].isCollapsed, "Re-activating the same item collapses list")
+        XCTAssertEqual(state.columns, .all)
+        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "Sidebar stays visible on re-activate")
+        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "List stays visible on re-activate")
 
-        // 4. ⌘1 (Focus Sidebar) brings both columns back.
-        state.focus(.sidebar)
+        // 2. Selecting an article in .doubleColumn leaves list and reader visible.
+        state.setLayout(.listAndReader)
+        pumpRunLoop(seconds: settleSeconds)
+        state.select("articles/two.md")
         pumpRunLoop()
+        XCTAssertEqual(state.columns, .doubleColumn)
+        XCTAssertTrue(splitVC.splitViewItems[0].isCollapsed, "Sidebar stays collapsed in .doubleColumn")
+        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "List stays visible in .doubleColumn")
+
+        // 3. In .detailOnly, selecting an article keeps .detailOnly, and ⌘1 / ⌘2 reveal columns.
+        state.setLayout(.readerOnly)
+        pumpRunLoop(seconds: settleSeconds)
+        state.select("articles/three.md")
+        pumpRunLoop()
+        XCTAssertEqual(state.columns, .detailOnly)
+        XCTAssertTrue(splitVC.splitViewItems[0].isCollapsed)
+        XCTAssertTrue(splitVC.splitViewItems[1].isCollapsed)
+
+        state.focus(.sidebar)
+        pumpRunLoop(seconds: settleSeconds)
         XCTAssertEqual(state.columns, .all)
         XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "⌘1 restores sidebar")
         XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "⌘1 restores list")
 
-        // 5. Collapse again, then ⌘2 (Focus List) brings both columns back.
-        state.activate("articles/one.md")
-        pumpRunLoop()
-        XCTAssertTrue(splitVC.splitViewItems[0].isCollapsed)
-        XCTAssertTrue(splitVC.splitViewItems[1].isCollapsed)
-
+        state.setLayout(.readerOnly)
+        pumpRunLoop(seconds: settleSeconds)
         state.focus(.list)
-        pumpRunLoop()
+        pumpRunLoop(seconds: settleSeconds)
         XCTAssertEqual(state.columns, .all)
         XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "⌘2 restores sidebar from .detailOnly")
         XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "⌘2 restores list from .detailOnly")
+
+        window.close()
+    }
+
+    @MainActor
+    func testMacSplitViewRemovesToolbarSidebarToggle() throws {
+        _ = NSApplication.shared
+
+        final class HarnessState: ObservableObject {
+            @Published var columns: NavigationSplitViewVisibility = .all
+            @Published var searchText = ""
+        }
+
+        struct HarnessView: View {
+            @ObservedObject var state: HarnessState
+
+            var body: some View {
+                NavigationSplitView(columnVisibility: LibrarySplitVisibility.macSplitViewBinding(for: $state.columns)) {
+                    Text("Sidebar")
+                        .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
+                        .toolbar(removing: .sidebarToggle)
+                } content: {
+                    Text("List")
+                        .searchable(text: $state.searchText, placement: .toolbar, prompt: "Search")
+                        .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 600)
+                } detail: {
+                    Text("Reader")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .syncMacSplitViewColumns($state.columns)
+            }
+        }
+
+        let state = HarnessState()
+        let host = NSHostingController(rootView: HarnessView(state: state))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 700),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = host
+        window.orderBack(nil)
+        window.layoutIfNeeded()
+        pumpRunLoop(seconds: 0.2)
+
+        let itemIDs = (window.toolbar?.items ?? []).map(\.itemIdentifier)
+        XCTAssertFalse(itemIDs.isEmpty, "Expected toolbar to be populated with the search item")
+        XCTAssertFalse(
+            itemIDs.contains(.toggleSidebar),
+            "Expected .toggleSidebar to be removed from toolbar, got \(itemIDs.map(\.rawValue))"
+        )
+        XCTAssertFalse(
+            itemIDs.contains { $0.rawValue.localizedCaseInsensitiveContains("toggleSidebar") },
+            "Expected no sidebar toggle item in toolbar, got \(itemIDs.map(\.rawValue))"
+        )
 
         window.close()
     }
@@ -271,6 +343,7 @@ final class LibrarySplitVisibilityTests: XCTestCase {
                 NavigationSplitView(columnVisibility: LibrarySplitVisibility.macSplitViewBinding(for: $state.columns)) {
                     Text("Sidebar")
                         .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
+                        .toolbar(removing: .sidebarToggle)
                 } content: {
                     Text("List")
                         .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 600)

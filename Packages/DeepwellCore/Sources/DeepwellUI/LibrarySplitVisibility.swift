@@ -73,13 +73,12 @@ public enum LibrarySplitVisibility {
         .easeInOut(duration: transitionDuration)
     }
 
-    /// Selecting or re-activating an item collapses both sidebar and list so the reader takes the full window width.
-    /// Clearing selection or selecting a missing row leaves the current visibility untouched.
+    /// Selecting, re-activating, or clearing an item leaves the current pane visibility untouched.
     public static func afterSelectionChange(
         hasSelection: Bool,
         current: NavigationSplitViewVisibility
     ) -> NavigationSplitViewVisibility {
-        hasSelection ? .detailOnly : current
+        current
     }
 
     /// Clicking a reading nudge collapses to the reader when the item is readable, or reveals
@@ -162,7 +161,7 @@ public struct LibraryPaneLayoutMenuItems: View {
 
 public extension View {
     /// Syncs a three-column macOS `NavigationSplitView` with `NSSplitViewController` so `.detailOnly`
-    /// collapses both the sidebar and middle list column, and clicking the toolbar toggle restores both.
+    /// collapses both the sidebar and middle list column while keeping visibility state in sync.
     func syncMacSplitViewColumns(_ visibility: Binding<NavigationSplitViewVisibility>) -> some View {
         background(MacSplitViewColumnSync(visibility: visibility))
     }
