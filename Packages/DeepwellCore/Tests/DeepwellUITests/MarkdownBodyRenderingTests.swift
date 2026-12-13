@@ -73,6 +73,31 @@ final class MarkdownBodyRenderingTests: XCTestCase {
             ? secondFrame.minY - firstFrame.maxY
             : firstFrame.minY - secondFrame.maxY
         XCTAssertEqual(verticalGap, 8.0, accuracy: 3.0, "Numbered row should align with its marker without an extra baseline gap (gap=\(verticalGap))")
+
+        // Verify the alignment guide matches the native NSTextView's first-line glyph baseline.
+        let layoutManager = try XCTUnwrap(firstTV.layoutManager)
+        let container = try XCTUnwrap(firstTV.textContainer)
+        layoutManager.ensureLayout(for: container)
+        let nativeFirstBaseline = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).minY
+            + layoutManager.location(forGlyphAt: 0).y
+        let computedBaseline = SelectableTextBlock.firstBaselineOffset(
+            for: MarkdownBody.styledAttributed(longText, stylesExample: true),
+            style: .body,
+            width: firstTV.bounds.width
+        )
+        XCTAssertEqual(computedBaseline, nativeFirstBaseline, accuracy: 0.5)
+    }
+
+    func testFirstBaselineOffsetTracksActualFirstLineFont() {
+        let bodyAttr = MarkdownBody.styledAttributed("Body text in a list item.", stylesExample: true)
+        let badgeOnlyAttr = MarkdownBody.styledAttributed("**Example**", stylesExample: true)
+        let bodyBaseline = SelectableTextBlock.firstBaselineOffset(for: bodyAttr, style: .body, width: 240)
+        let badgeOnlyBaseline = SelectableTextBlock.firstBaselineOffset(for: badgeOnlyAttr, style: .body, width: 240)
+        XCTAssertLessThan(
+            badgeOnlyBaseline,
+            bodyBaseline - 2.0,
+            "When the first rendered line uses only the caption-sized Example badge font, firstBaselineOffset should reflect that line rather than 17pt body text"
+        )
     }
     #endif
 }

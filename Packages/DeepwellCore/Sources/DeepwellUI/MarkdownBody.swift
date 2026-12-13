@@ -336,8 +336,8 @@ private struct BlockView: View, Equatable {
                 onOpenURL: onInternalURL
             )
             .frame(maxWidth: .infinity, alignment: .leading)
-            .alignmentGuide(.firstTextBaseline) { _ in
-                SelectableTextBlock.firstBaselineOffset(for: style)
+            .alignmentGuide(.firstTextBaseline) { dimensions in
+                SelectableTextBlock.firstBaselineOffset(for: a, style: style, width: dimensions.width)
             }
         } else {
             Text(a)

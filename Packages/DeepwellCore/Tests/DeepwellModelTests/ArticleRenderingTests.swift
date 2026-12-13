@@ -185,4 +185,24 @@ final class ArticleRenderingTests: XCTestCase {
             """),
         ])
     }
+
+    func testLongerIndentedCodeFenceIsNotClosedByInnerTripleBackticks() {
+        let markdown = """
+        - Nested markdown example
+
+            ````markdown
+            ```yaml
+            - item: one
+            ```
+            ````
+        """
+        XCTAssertEqual(ArticleBlocks.blocks(for: markdown), [
+            .bullet("Nested markdown example", indent: 0),
+            .code("""
+            ```yaml
+            - item: one
+            ```
+            """),
+        ])
+    }
 }

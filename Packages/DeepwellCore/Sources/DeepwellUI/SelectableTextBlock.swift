@@ -42,6 +42,29 @@ private func nsRange(
     return NSRange(sLo..<sHi, in: plain)
 }
 
+private func exampleBadgeRanges(in attr: AttributedString, plain: String) -> [NSRange] {
+    attr.runs.compactMap { run in
+        guard run.font == MarkdownBody.exampleBadgeFont else { return nil }
+        return nsRange(for: run.range, in: attr, plain: plain)
+    }
+}
+
+private func firstLineBaselineOffset(for rendered: NSAttributedString, width: CGFloat) -> CGFloat? {
+    guard rendered.length > 0 else { return nil }
+    let storage = NSTextStorage(attributedString: rendered)
+    let layoutManager = NSLayoutManager()
+    let containerWidth = width > 0 ? width : CGFloat.greatestFiniteMagnitude
+    let container = NSTextContainer(size: CGSize(width: containerWidth, height: .greatestFiniteMagnitude))
+    container.lineFragmentPadding = 0
+    layoutManager.addTextContainer(container)
+    storage.addLayoutManager(layoutManager)
+    layoutManager.ensureLayout(for: container)
+    guard layoutManager.numberOfGlyphs > 0 else { return nil }
+    let lineRect = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+    let glyphLocation = layoutManager.location(forGlyphAt: 0)
+    return lineRect.minY + glyphLocation.y
+}
+
 #if canImport(UIKit)
 /// Read-only, non-scrolling `UITextView` that supports native touch and Apple Pencil text selection
 /// with custom "Highlight" and "Add Note" actions in the system edit menu.
@@ -124,9 +147,8 @@ struct SelectableTextBlock: UIViewRepresentable {
             }
         }
         let badgeFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .semibold)
-        for run in attr.runs {
-            guard run.font == MarkdownBody.exampleBadgeFont, let nsRange = nsRange(for: run.range, in: attr, plain: plain) else { continue }
-            mutable.addAttribute(.font, value: badgeFont, range: nsRange)
+        for range in exampleBadgeRanges(in: attr, plain: plain) {
+            mutable.addAttribute(.font, value: badgeFont, range: range)
         }
         mutable.enumerateAttribute(.foregroundColor, in: fullRange) { value, range, _ in
             if value == nil {
@@ -136,8 +158,10 @@ struct SelectableTextBlock: UIViewRepresentable {
         return mutable
     }
 
-    static func firstBaselineOffset(for style: TextBlockStyle) -> CGFloat {
-        serifFont(size: style.fontSize, bold: style.isBold, italic: style.isItalic).ascender
+    static func firstBaselineOffset(for attr: AttributedString, style: TextBlockStyle, width: CGFloat) -> CGFloat {
+        let rendered = makeNSAttributedString(attr, style: style)
+        return firstLineBaselineOffset(for: rendered, width: width)
+            ?? serifFont(size: style.fontSize, bold: style.isBold, italic: style.isItalic).ascender
     }
 
     private static func serifFont(size: CGFloat, bold: Bool, italic: Bool) -> UIFont {
@@ -267,9 +291,8 @@ struct SelectableTextBlock: NSViewRepresentable {
             }
         }
         let badgeFont = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .semibold)
-        for run in attr.runs {
-            guard run.font == MarkdownBody.exampleBadgeFont, let nsRange = nsRange(for: run.range, in: attr, plain: plain) else { continue }
-            mutable.addAttribute(.font, value: badgeFont, range: nsRange)
+        for range in exampleBadgeRanges(in: attr, plain: plain) {
+            mutable.addAttribute(.font, value: badgeFont, range: range)
         }
         mutable.enumerateAttribute(.foregroundColor, in: fullRange) { value, range, _ in
             if value == nil {
@@ -279,7 +302,11 @@ struct SelectableTextBlock: NSViewRepresentable {
         return mutable
     }
 
-    static func firstBaselineOffset(for style: TextBlockStyle) -> CGFloat {
+    static func firstBaselineOffset(for attr: AttributedString, style: TextBlockStyle, width: CGFloat) -> CGFloat {
+        let rendered = makeNSAttributedString(attr, style: style)
+        if let offset = firstLineBaselineOffset(for: rendered, width: width) {
+            return offset
+        }
         let font = serifFont(size: style.fontSize, bold: style.isBold, italic: style.isItalic)
         return NSLayoutManager().defaultBaselineOffset(for: font)
     }

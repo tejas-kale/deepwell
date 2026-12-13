@@ -136,6 +136,7 @@ public enum ArticleBlocks {
         var para: [String] = []
         var code: [String]?
         var codeIndent = 0
+        var codeFenceLength = 0
         func flush() {
             guard !para.isEmpty else { return }
             let tableLines = para.prefix { $0.contains("|") }
@@ -163,10 +164,11 @@ public enum ArticleBlocks {
         for raw in md.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if code != nil {
-                if line.count >= 3 && line.allSatisfy({ $0 == "`" }) {
+                if line.count >= codeFenceLength && line.allSatisfy({ $0 == "`" }) {
                     blocks.append(.code(code!.joined(separator: "\n")))
                     code = nil
                     codeIndent = 0
+                    codeFenceLength = 0
                 } else {
                     code!.append(stripLeadingIndent(raw, upTo: codeIndent))
                 }
@@ -176,6 +178,7 @@ public enum ArticleBlocks {
                 flush()
                 code = []
                 codeIndent = raw.prefix { $0 == " " || $0 == "\t" }.count
+                codeFenceLength = line.prefix { $0 == "`" }.count
                 continue
             }
             if line.isEmpty { flush(); continue }
