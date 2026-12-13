@@ -164,3 +164,20 @@ test("marked example keeps a distinct label above its supporting list", () => {
   assert.match(result.markdown, /^- +\*\*Example\*\* Standalone example in a list item\.$/m);
   assert.match(result.markdown, /^- +Example sentence with no badge\.$/m);
 });
+
+test("any leading inline tag or badge span in a list item keeps emphasis", () => {
+  const url = "https://example.test/analytics";
+  const prose = "<p>" + "The rollout changed the distribution of request latency. ".repeat(12) + "</p>";
+  const html = `<article><h1>Analytics</h1>${prose}<ol>
+    <li><span class="tag tag-solution">Solution</span> <strong>Enforcing governance:</strong> Push rules down.</li>
+    <li><span class="badge badge-problem">Problem</span><strong>Context rot:</strong> Files go stale.</li>
+    <li><span class="plain">Note</span> <strong>Regular lead-in:</strong> Not a badge span.</li>
+    <li><span class="tag">Standalone</span></li>
+  </ol>${prose}</article>`;
+  const dom = new JSDOM(html, { url });
+  const result = extract(dom.window.document, url, { Readability, TurndownService, gfm });
+  assert.match(result.markdown, /^1\. +\*\*Solution\*\* \*\*Enforcing governance:\*\* Push rules down\.$/m);
+  assert.match(result.markdown, /^2\. +\*\*Problem\*\* \*\*Context rot:\*\* Files go stale\.$/m);
+  assert.match(result.markdown, /^3\. +Note \*\*Regular lead-in:\*\* Not a badge span\.$/m);
+  assert.match(result.markdown, /^4\. +Standalone$/m);
+});

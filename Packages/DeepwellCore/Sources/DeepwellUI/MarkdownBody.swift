@@ -16,22 +16,25 @@ import AppKit
 public struct MarkdownBody: View {
     static let bodyFont = Font.system(size: 17, design: .serif)
     static let bodyLineSpacing: CGFloat = 7
-    static let exampleBadgeFont = Font.caption.weight(.semibold)
+    static let listBadgeFont = Font.caption.weight(.semibold)
+    static let citationFont = Font.system(size: 11, weight: .medium)
+    static let citationBaselineOffset: CGFloat = 5
     static func blockID(_ i: Int) -> String { "block-\(i)" }
 
     static func styledAttributed(
         _ s: String,
-        stylesExample: Bool,
+        stylesListBadge: Bool = false,
         annotationMark: AnnotationBlockMark? = nil,
         mark: NarrationMark? = nil
     ) -> AttributedString {
         var a = ArticleBlocks.attributed(s)
-        if stylesExample, let label = a.runs.first,
-           label.inlinePresentationIntent?.contains(.stronglyEmphasized) == true,
-           a[label.range].characters.elementsEqual(ArticleBlocks.exampleLabel) {
-            let range = label.range
-            a[range].font = exampleBadgeFont
+        if stylesListBadge, let range = ArticleBlocks.listBadgeRange(in: a) {
+            a[range].font = listBadgeFont
             a[range].backgroundColor = Ayu.accent.opacity(0.18)
+        }
+        for range in ArticleBlocks.citationRanges(in: a) {
+            a[range].font = citationFont
+            a[range].baselineOffset = citationBaselineOffset
         }
         annotationMark?.apply(to: &a, attachLinks: mark?.words == nil)
         mark?.apply(to: &a)
@@ -271,7 +274,7 @@ private struct BlockView: View, Equatable {
         case .bullet(let text, let indent):
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if !hidesListMarker { Text(indent == 0 ? "•" : "◦").foregroundStyle(.secondary) }
-                inline(text, style: .body, stylesExample: true).lineSpacing(MarkdownBody.bodyLineSpacing)
+                inline(text, style: .body, stylesListBadge: true).lineSpacing(MarkdownBody.bodyLineSpacing)
             }
             .font(MarkdownBody.bodyFont)
             .padding(.leading, CGFloat(indent) * 22 + (hidesListMarker ? 0 : 6))
@@ -280,7 +283,7 @@ private struct BlockView: View, Equatable {
                 if !hidesListMarker {
                     Text(n).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 22, alignment: .trailing)
                 }
-                inline(text, style: .body, stylesExample: true).lineSpacing(MarkdownBody.bodyLineSpacing)
+                inline(text, style: .body, stylesListBadge: true).lineSpacing(MarkdownBody.bodyLineSpacing)
             }
             .font(MarkdownBody.bodyFont)
             .padding(.leading, CGFloat(indent) * 22)
@@ -318,14 +321,14 @@ private struct BlockView: View, Equatable {
         return URL(string: link.relativeString, relativeTo: base)?.absoluteURL
     }
 
-    private func styledAttributed(_ s: String, stylesExample: Bool) -> AttributedString {
-        MarkdownBody.styledAttributed(s, stylesExample: stylesExample, annotationMark: annotationMark, mark: mark)
+    private func styledAttributed(_ s: String, stylesListBadge: Bool) -> AttributedString {
+        MarkdownBody.styledAttributed(s, stylesListBadge: stylesListBadge, annotationMark: annotationMark, mark: mark)
     }
 
     /// While narrating, words are seek links: keep them in the text colour rather than the link tint.
     @ViewBuilder
-    private func inline(_ s: String, style: TextBlockStyle, stylesExample: Bool = false) -> some View {
-        let a = styledAttributed(s, stylesExample: stylesExample)
+    private func inline(_ s: String, style: TextBlockStyle, stylesListBadge: Bool = false) -> some View {
+        let a = styledAttributed(s, stylesListBadge: stylesListBadge)
         if let onHighlight, let onAnnotate {
             SelectableTextBlock(
                 blockIndex: blockIndex,

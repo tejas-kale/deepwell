@@ -42,9 +42,16 @@ private func nsRange(
     return NSRange(sLo..<sHi, in: plain)
 }
 
-private func exampleBadgeRanges(in attr: AttributedString, plain: String) -> [NSRange] {
+private func listBadgeRanges(in attr: AttributedString, plain: String) -> [NSRange] {
     attr.runs.compactMap { run in
-        guard run.font == MarkdownBody.exampleBadgeFont else { return nil }
+        guard run.font == MarkdownBody.listBadgeFont else { return nil }
+        return nsRange(for: run.range, in: attr, plain: plain)
+    }
+}
+
+private func citationRanges(in attr: AttributedString, plain: String) -> [NSRange] {
+    attr.runs.compactMap { run in
+        guard run.font == MarkdownBody.citationFont else { return nil }
         return nsRange(for: run.range, in: attr, plain: plain)
     }
 }
@@ -147,8 +154,14 @@ struct SelectableTextBlock: UIViewRepresentable {
             }
         }
         let badgeFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .semibold)
-        for range in exampleBadgeRanges(in: attr, plain: plain) {
+        for range in listBadgeRanges(in: attr, plain: plain) {
             mutable.addAttribute(.font, value: badgeFont, range: range)
+        }
+        let citationFont = UIFont.systemFont(ofSize: max(10, round(style.fontSize * 0.65)), weight: .medium)
+        let citationOffset = round(style.fontSize * 0.3)
+        for range in citationRanges(in: attr, plain: plain) {
+            mutable.addAttribute(.font, value: citationFont, range: range)
+            mutable.addAttribute(.baselineOffset, value: citationOffset, range: range)
         }
         mutable.enumerateAttribute(.foregroundColor, in: fullRange) { value, range, _ in
             if value == nil {
@@ -291,8 +304,14 @@ struct SelectableTextBlock: NSViewRepresentable {
             }
         }
         let badgeFont = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .semibold)
-        for range in exampleBadgeRanges(in: attr, plain: plain) {
+        for range in listBadgeRanges(in: attr, plain: plain) {
             mutable.addAttribute(.font, value: badgeFont, range: range)
+        }
+        let citationFont = NSFont.systemFont(ofSize: max(10, round(style.fontSize * 0.65)), weight: .medium)
+        let citationOffset = round(style.fontSize * 0.3)
+        for range in citationRanges(in: attr, plain: plain) {
+            mutable.addAttribute(.font, value: citationFont, range: range)
+            mutable.addAttribute(.baselineOffset, value: citationOffset, range: range)
         }
         mutable.enumerateAttribute(.foregroundColor, in: fullRange) { value, range, _ in
             if value == nil {

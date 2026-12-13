@@ -10,7 +10,7 @@ import AppKit
 
 final class MarkdownBodyRenderingTests: XCTestCase {
     func testSelectableTextBlockPreservesExampleBadgeBackgroundAndCaptionSemiboldFont() throws {
-        let attr = MarkdownBody.styledAttributed("**Example** Standalone example in a list item.", stylesExample: true)
+        let attr = MarkdownBody.styledAttributed("**Example** Standalone example in a list item.", stylesListBadge: true)
 
         let rendered = SelectableTextBlock.makeNSAttributedString(attr, style: .body)
 
@@ -26,6 +26,30 @@ final class MarkdownBodyRenderingTests: XCTestCase {
         let badgeTraits = badgeFont.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
         let badgeWeight = (badgeTraits?[.weight] as? CGFloat) ?? 0
         XCTAssertGreaterThanOrEqual(badgeWeight, NSFont.Weight.semibold.rawValue - 0.05)
+        #endif
+    }
+
+    func testSelectableTextBlockPreservesSolutionBadgeAndSuperscriptCitations() throws {
+        let attr = MarkdownBody.styledAttributed(
+            "**Solution** **Evals:** Works best with structured fields.[19](#note-19) And more.[20](#note-20)",
+            stylesListBadge: true
+        )
+
+        let rendered = SelectableTextBlock.makeNSAttributedString(attr, style: .body)
+
+        XCTAssertNotNil(rendered.attribute(.backgroundColor, at: 0, effectiveRange: nil))
+        XCTAssertNil(rendered.attribute(.backgroundColor, at: 9, effectiveRange: nil))
+
+        let refIndex = (rendered.string as NSString).range(of: "19").location
+        let refOffset = try XCTUnwrap(rendered.attribute(.baselineOffset, at: refIndex, effectiveRange: nil) as? CGFloat)
+        XCTAssertGreaterThan(refOffset, 0)
+
+        #if os(macOS)
+        let badgeFont = try XCTUnwrap(rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        let bodyFont = try XCTUnwrap(rendered.attribute(.font, at: 20, effectiveRange: nil) as? NSFont)
+        let refFont = try XCTUnwrap(rendered.attribute(.font, at: refIndex, effectiveRange: nil) as? NSFont)
+        XCTAssertLessThan(badgeFont.pointSize, bodyFont.pointSize)
+        XCTAssertLessThan(refFont.pointSize, bodyFont.pointSize)
         #endif
     }
 
@@ -81,7 +105,7 @@ final class MarkdownBodyRenderingTests: XCTestCase {
         let nativeFirstBaseline = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).minY
             + layoutManager.location(forGlyphAt: 0).y
         let computedBaseline = SelectableTextBlock.firstBaselineOffset(
-            for: MarkdownBody.styledAttributed(longText, stylesExample: true),
+            for: MarkdownBody.styledAttributed(longText, stylesListBadge: true),
             style: .body,
             width: firstTV.bounds.width
         )
@@ -89,8 +113,8 @@ final class MarkdownBodyRenderingTests: XCTestCase {
     }
 
     func testFirstBaselineOffsetTracksActualFirstLineFont() {
-        let bodyAttr = MarkdownBody.styledAttributed("Body text in a list item.", stylesExample: true)
-        let badgeOnlyAttr = MarkdownBody.styledAttributed("**Example**", stylesExample: true)
+        let bodyAttr = MarkdownBody.styledAttributed("Body text in a list item.", stylesListBadge: true)
+        let badgeOnlyAttr = MarkdownBody.styledAttributed("**Example**", stylesListBadge: true)
         let bodyBaseline = SelectableTextBlock.firstBaselineOffset(for: bodyAttr, style: .body, width: 240)
         let badgeOnlyBaseline = SelectableTextBlock.firstBaselineOffset(for: badgeOnlyAttr, style: .body, width: 240)
         XCTAssertLessThan(

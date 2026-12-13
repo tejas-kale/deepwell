@@ -99,6 +99,42 @@ final class ArticleRenderingTests: XCTestCase {
         ])
     }
 
+    func testSavedListBadgesRecoverSolutionAndMatchGeneralBadgePattern() throws {
+        let blocks = ArticleBlocks.blocks(for: """
+        2. Solution **Automatically maintaining context with agents:** Orgs found it hard.
+        3. Solution **Evals:** How could orgs trust agents?
+        - **Where Shift 1 ends:** Leading orgs are nearly there.
+        - **Anthropic** released a new model.
+        """)
+        XCTAssertEqual(blocks, [
+            .numbered("2.", "**Solution** **Automatically maintaining context with agents:** Orgs found it hard."),
+            .numbered("3.", "**Solution** **Evals:** How could orgs trust agents?"),
+            .bullet("**Where Shift 1 ends:** Leading orgs are nearly there.", indent: 0),
+            .bullet("**Anthropic** released a new model.", indent: 0),
+        ])
+
+        let solutionAttr = ArticleBlocks.attributed(try XCTUnwrap(blocks[0].inlineMarkdown))
+        let solutionBadge = try XCTUnwrap(ArticleBlocks.listBadgeRange(in: solutionAttr))
+        XCTAssertEqual(String(solutionAttr[solutionBadge].characters), "Solution")
+
+        let leadInAttr = ArticleBlocks.attributed(try XCTUnwrap(blocks[2].inlineMarkdown))
+        XCTAssertNil(ArticleBlocks.listBadgeRange(in: leadInAttr))
+
+        let subjectAttr = ArticleBlocks.attributed(try XCTUnwrap(blocks[3].inlineMarkdown))
+        XCTAssertNil(ArticleBlocks.listBadgeRange(in: subjectAttr))
+    }
+
+    func testCitationRangesMatchFootnoteReferencesAndSeparatorsOnly() {
+        let prose = ArticleBlocks.attributed(
+            "Curator agents fill in structured fields.[19](#note-19) Evidence[1](#note-1), [2](#note-2). In [2024](https://example.test/2024) see [3](https://example.test/p#note-3)."
+        )
+        let texts = ArticleBlocks.citationRanges(in: prose).map { String(prose[$0].characters) }
+        XCTAssertEqual(texts, ["19", "1", ", ", "2", "3"])
+
+        let noteLine = ArticleBlocks.attributed("[19](#fnref:19) Source note.")
+        XCTAssertEqual(ArticleBlocks.citationRanges(in: noteLine), [])
+    }
+
     func testImportedTableKeepsRowsAndInlineFormatting() {
         let markdown = #"""
         Latency changed.
