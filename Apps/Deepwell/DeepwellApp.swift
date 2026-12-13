@@ -24,9 +24,9 @@ struct DeepwellApp: App {
         .commands {
             CommandGroup(after: .sidebar) {
                 Divider()
-                paneLayoutToggle(.readerOnly, key: "1")
-                paneLayoutToggle(.listAndReader, key: "2")
-                paneLayoutToggle(.all, key: "3")
+                LibraryPaneLayoutMenuItems(visibility: model.columnVisibility) { layout in
+                    model.setPaneLayout(layout)
+                }
                 Divider()
                 Button("Focus Sidebar") { focus(.sidebar) }.keyboardShortcut("1", modifiers: .command)
                 Button("Focus List") { focus(.list) }.keyboardShortcut("2", modifiers: .command)
@@ -57,16 +57,6 @@ struct DeepwellApp: App {
             }
         }
         Settings { SettingsView(tagging: model.tagging, kindle: model.kindle, preferences: Preferences.shared, libraryFolder: model.libraryFolder) }
-    }
-
-    private func paneLayoutToggle(_ layout: LibraryPaneLayout, key: KeyEquivalent) -> some View {
-        Toggle(isOn: Binding(
-            get: { LibraryPaneLayout(visibility: model.columnVisibility) == layout },
-            set: { _ in model.setPaneLayout(layout) }
-        )) {
-            Label(layout.title, systemImage: layout.systemImage)
-        }
-        .keyboardShortcut(key, modifiers: .control)
     }
 
     private func focus(_ p: Pane) { NotificationCenter.default.post(name: .deepwellFocusPane, object: p.rawValue) }
