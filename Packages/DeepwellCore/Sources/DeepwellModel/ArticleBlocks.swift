@@ -25,6 +25,13 @@ public enum ArticleBlock: Equatable, Sendable {
 
 public enum ArticleBlocks {
     public static let exampleLabel = "Example"
+    public static let badgeMarker = "[](#deepwell-badge)"
+
+    private static let legacyBadgeStopwords: Set<String> = [
+        "A", "An", "And", "As", "At", "But", "By", "For", "From", "How", "If", "In",
+        "Not", "Of", "On", "Or", "See", "That", "The", "These", "This", "Those", "To",
+        "Use", "What", "When", "Where", "While", "Who", "Why", "With",
+    ]
 
     /// Repair, parse and tidy an item body into the blocks the reader renders.
     public static func blocks(for markdown: String, title: String? = nil) -> [ArticleBlock] {
@@ -44,20 +51,115 @@ public enum ArticleBlocks {
                 blocks.removeFirst()
             }
         }
-        // Older clips flattened Example badges (both disclosures and standalone list items) to plain text.
+        // Older clips flattened inline badge spans to plain text: recover single-word labels before
+        // a bold lead-in (e.g. "Solution **Evals:**", "Problem **Why?**") and Example list items.
         for index in blocks.indices {
-            guard case .bullet(let text, let indent) = blocks[index], text.hasPrefix(exampleLabel + " ") else { continue }
-            let summary = text.dropFirst(exampleLabel.count + 1)
-            guard summary.first?.isUppercase == true else { continue }
-            blocks[index] = .bullet("**\(exampleLabel)** \(summary)", indent: indent)
+            switch blocks[index] {
+            case .bullet(let text, let indent):
+                guard !text.hasPrefix(badgeMarker) else { continue }
+                if let promoted = promoteLegacyBadge(in: text) {
+                    blocks[index] = .bullet(promoted, indent: indent)
+                } else if text.hasPrefix(exampleLabel + " ") {
+                    let summary = text.dropFirst(exampleLabel.count + 1)
+                    if summary.first?.isUppercase == true {
+                        blocks[index] = .bullet("\(badgeMarker)**\(exampleLabel)** \(summary)", indent: indent)
+                    }
+                }
+            case .numbered(let number, let text, let indent):
+                guard !text.hasPrefix(badgeMarker) else { continue }
+                if let promoted = promoteLegacyBadge(in: text) {
+                    blocks[index] = .numbered(number, promoted, indent: indent)
+                }
+            default:
+                break
+            }
         }
         return blocks
     }
 
+    /// Older clips flattened `<span class="tag tag-solution">Solution</span> <strong>Title:</strong>` to
+    /// `Solution **Title:**`. Restore an explicit badge marker on the single-word label.
+    private static func promoteLegacyBadge(in text: String) -> String? {
+        guard let match = text.firstMatch(of: #/^([\p{Lu}][\p{L}-]{1,19})\s+(\*\*[\p{Lu}][^*]+(?:[:?!.]\*\*|\*\*[:?!.])(?:\s.*)?)$/#) else {
+            return nil
+        }
+        let label = String(match.1)
+        guard !legacyBadgeStopwords.contains(label) else { return nil }
+        return "\(badgeMarker)**\(label)** \(match.2)"
+    }
+
+    /// The leading inline badge range of a list item. New clips carry an explicit `badgeMarker` from extraction;
+    /// older clips fall back to matching a leading `**Example**` run so ordinary bold text is never misclassified.
+    public static func listBadgeRange(in rawInline: String, attributed: AttributedString) -> Range<AttributedString.Index>? {
+        guard let first = attributed.runs.first,
+              first.inlinePresentationIntent?.contains(.stronglyEmphasized) == true,
+              first.link == nil else { return nil }
+        if rawInline.hasPrefix(badgeMarker) {
+            return first.range
+        }
+        if attributed[first.range].characters.elementsEqual(exampleLabel) {
+            return first.range
+        }
+        return nil
+    }
+
+    /// Inline footnote/reference citation runs: numbered fragment links targeting notes (not section headings),
+    /// comma separators between consecutive citation links (`1, 2`), and mid-sentence bracketed footnote markers
+    /// (`[1]`) produced from `#fn:` links and sidenotes. Leading numbers at the start of a block are ignored.
+    public static func citationRanges(
+        in attributed: AttributedString,
+        noteFragments: Set<String> = [],
+        headingFragments: Set<String> = []
+    ) -> [Range<AttributedString.Index>] {
+        let runs = Array(attributed.runs)
+        var isCitationLink = Array(repeating: false, count: runs.count)
+        for (i, run) in runs.enumerated() {
+            guard run.range.lowerBound > attributed.startIndex,
+                  let url = run.link,
+                  let fragment = sectionFragment(in: url) ?? (url.fragment?.isEmpty == false ? url.fragment : nil) else {
+                continue
+            }
+            let text = String(attributed[run.range].characters).trimmingCharacters(in: .whitespaces)
+            guard text.wholeMatch(of: #/^\[?\d{1,3}\]?$/#) != nil else { continue }
+            if headingFragments.contains(fragment) { continue }
+            let matchesNoteTarget = noteFragments.contains(fragment)
+            let matchesNoteID = fragment.firstMatch(of: #/(?i)^(?:note|fn|footnote|cite(?:_note)?|ref|endnote|ftn|sdfootnote|_ftn|bib)(?:[-_:.\d]|$)/#) != nil
+            if matchesNoteTarget || matchesNoteID {
+                isCitationLink[i] = true
+            }
+        }
+        var ranges: [Range<AttributedString.Index>] = []
+        for (i, run) in runs.enumerated() {
+            if isCitationLink[i] {
+                ranges.append(run.range)
+            } else if run.link == nil {
+                let runText = String(attributed[run.range].characters)
+                if i > 0, i + 1 < runs.count, isCitationLink[i - 1], isCitationLink[i + 1],
+                   runText.trimmingCharacters(in: .whitespaces) == "," {
+                    ranges.append(run.range)
+                    continue
+                }
+                for match in runText.matches(of: #/\[\d{1,3}\]/#) {
+                    let loOffset = runText.distance(from: runText.startIndex, to: match.range.lowerBound)
+                    let hiOffset = runText.distance(from: runText.startIndex, to: match.range.upperBound)
+                    let attrLo = attributed.characters.index(run.range.lowerBound, offsetBy: loOffset)
+                    let attrHi = attributed.characters.index(run.range.lowerBound, offsetBy: hiOffset)
+                    guard attrLo > attributed.startIndex else { continue }
+                    let before = attributed.characters[attributed.characters.index(before: attrLo)]
+                    if before.isWhitespace || ".!?,;:".contains(before) {
+                        ranges.append(attrLo..<attrHi)
+                    }
+                }
+            }
+        }
+        return ranges
+    }
+
     /// Inline Markdown as the reader parses it (bold, italic, code, links), with whitespace preserved.
     public static func attributed(_ inline: String) -> AttributedString {
+        let stripped = inline.hasPrefix(badgeMarker) ? String(inline.dropFirst(badgeMarker.count)) : inline
         let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: inline, options: opts)) ?? AttributedString(inline)
+        return (try? AttributedString(markdown: stripped, options: opts)) ?? AttributedString(stripped)
     }
 
     /// The characters the reader displays for an inline Markdown string. Word ranges in narration count `Character`s of this.

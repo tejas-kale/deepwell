@@ -42,12 +42,40 @@
     content.append(...note.childNodes);
     note.replaceWith(content);
   });
-  // Keep the label's emphasis when Readability removes the site's badge classes.
-  clone.querySelectorAll("span.tag-example").forEach((label) => {
-    if (label.textContent.trim() !== "Example") return;
+  // Keep inline badge labels (Example, Solution, etc.) when Readability removes the site's classes.
+  const badgeAttribute = "data-deepwell-badge";
+  clone.querySelectorAll("li > span, li > p:first-child > span, details > summary > span").forEach((label) => {
+    const isBadge = Array.from(label.classList).some((c) => /^(tag|badge|pill)($|-)/i.test(c));
+    if (!isBadge) return;
+    let prev = label.previousSibling;
+    while (prev) {
+      if (prev.nodeType === 1 || (prev.nodeType === 3 && prev.textContent.trim() !== "")) return;
+      prev = prev.previousSibling;
+    }
+    const text = label.textContent.trim();
+    if (!/^[\p{L}][\p{L}\p{N} -]{0,23}$/u.test(text)) return;
+    const inSummary = label.parentElement && label.parentElement.nodeName === "SUMMARY";
+    if (!inSummary) {
+      let next = label.nextSibling;
+      let hasFollowing = false;
+      while (next) {
+        if (next.nodeType === 1 || (next.nodeType === 3 && next.textContent.trim() !== "")) {
+          hasFollowing = true;
+          break;
+        }
+        next = next.nextSibling;
+      }
+      if (!hasFollowing) return;
+    }
     const strong = clone.createElement("strong");
-    strong.textContent = label.textContent;
-    label.replaceWith(strong);
+    strong.setAttribute(badgeAttribute, "1");
+    strong.textContent = text;
+    const needsSpace = label.nextSibling && !(label.nextSibling.nodeType === 3 && /^\s/.test(label.nextSibling.textContent));
+    if (needsSpace) {
+      label.replaceWith(strong, clone.createTextNode(" "));
+    } else {
+      label.replaceWith(strong);
+    }
   });
   const article = new Readability(clone, { keepClasses: false, serializer: (node) => node }).parse();
   if (!article || !article.content) return null;
@@ -89,6 +117,11 @@
     linkStyle: "inlined",
   });
   if (gfm) td.use(gfm);
+  // An empty fragment link records an explicit inline badge without adding visible text.
+  td.addRule("inlineBadge", {
+    filter: (node) => node.nodeName === "STRONG" && node.hasAttribute(badgeAttribute),
+    replacement: (content) => "[](#deepwell-badge)**" + content.trim() + "**",
+  });
   // An empty fragment link records the original ID without adding visible text.
   td.addRule("anchoredBlock", {
     filter: (node) => node.hasAttribute(blockAnchorAttribute),

@@ -160,7 +160,26 @@ test("marked example keeps a distinct label above its supporting list", () => {
     <li>Example sentence with no badge.</li></ul>${prose}</article>`;
   const dom = new JSDOM(html, { url });
   const result = extract(dom.window.document, url, { Readability, TurndownService, gfm });
-  assert.match(result.markdown, /^- +\*\*Example\*\* A chart shows the shift\.\n\n? {4}- +Compare the \*medians\*\.$/m);
-  assert.match(result.markdown, /^- +\*\*Example\*\* Standalone example in a list item\.$/m);
+  assert.match(result.markdown, /^- +\[\]\(#deepwell-badge\)\*\*Example\*\* A chart shows the shift\.\n\n? {4}- +Compare the \*medians\*\.$/m);
+  assert.match(result.markdown, /^- +\[\]\(#deepwell-badge\)\*\*Example\*\* Standalone example in a list item\.$/m);
   assert.match(result.markdown, /^- +Example sentence with no badge\.$/m);
+});
+
+test("any leading inline tag or badge span in a list item or disclosure keeps an explicit badge marker", () => {
+  const url = "https://example.test/analytics";
+  const prose = "<p>" + "The rollout changed the distribution of request latency. ".repeat(12) + "</p>";
+  const html = `<article><h1>Analytics</h1>${prose}<ol>
+    <li><span class="tag tag-solution">Solution</span> <strong>Enforcing governance:</strong> Push rules down.</li>
+    <li><span class="badge badge-problem">Problem</span><strong>Context rot:</strong> Files go stale.</li>
+    <li><details><summary><span class="pill">Étape 2</span></summary><ul><li>Check the <em>tail</em>.</li></ul></details></li>
+    <li><span class="plain">Note</span> <strong>Regular lead-in:</strong> Not a badge span.</li>
+    <li><span class="tag">Standalone</span></li>
+  </ol>${prose}</article>`;
+  const dom = new JSDOM(html, { url });
+  const result = extract(dom.window.document, url, { Readability, TurndownService, gfm });
+  assert.match(result.markdown, /^1\. +\[\]\(#deepwell-badge\)\*\*Solution\*\* \*\*Enforcing governance:\*\* Push rules down\.$/m);
+  assert.match(result.markdown, /^2\. +\[\]\(#deepwell-badge\)\*\*Problem\*\* \*\*Context rot:\*\* Files go stale\.$/m);
+  assert.match(result.markdown, /^3\. +\[\]\(#deepwell-badge\)\*\*Étape 2\*\*\n\n? {4}- +Check the \*tail\*\.$/m);
+  assert.match(result.markdown, /^4\. +Note \*\*Regular lead-in:\*\* Not a badge span\.$/m);
+  assert.match(result.markdown, /^5\. +Standalone$/m);
 });
