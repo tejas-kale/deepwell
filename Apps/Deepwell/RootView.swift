@@ -4,7 +4,7 @@ import DeepwellMagazines
 import DeepwellLibrary
 
 struct RootView: View {
-    let model: AppModel
+    @Bindable var model: AppModel
 
     var body: some View {
         switch model.phase {
@@ -14,7 +14,7 @@ struct RootView: View {
             VStack(spacing: 0) {
                 if let banner = model.banner { StorageBannerView(banner: banner, model: model) }
                 if let library = model.library {
-                    LibraryView(model: library, tagging: model.tagging, kindle: model.kindle).id(location)
+                    LibraryView(model: library, tagging: model.tagging, kindle: model.kindle, columns: $model.columnVisibility).id(location)
                 }
             }
             .dropDestination(for: URL.self) { urls, _ in

@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
+import DeepwellUI
 import DeepwellLibrary
 import DeepwellCapture
 import DeepwellTagging
@@ -24,6 +26,8 @@ final class AppModel {
     /// The open library's model. Made here, once per location: a SwiftUI view's `init` runs on every redraw, and each
     /// `LibraryModel` starts a full scan and an iCloud query.
     private(set) var library: LibraryModel?
+    /// Active three-column split layout, shared between `LibraryView` and the View menu checkmarks.
+    var columnVisibility: NavigationSplitViewVisibility = .all
 
     private let folderStore = LibraryFolderStore()
     /// The pre-ticket-13 picked folder; read only as the migration source.
@@ -133,6 +137,14 @@ extension AppModel {
         guard case .ready = phase else { return }
         magazines.run()
         transcription.start()
+    }
+
+    /// Switches the Mac library window to one of the View menu pane layouts with a smooth transition.
+    func setPaneLayout(_ layout: LibraryPaneLayout) {
+        guard columnVisibility != layout.visibility else { return }
+        withAnimation(LibrarySplitVisibility.transitionAnimation) {
+            columnVisibility = layout.visibility
+        }
     }
 
     /// Entry point for dropped / opened / shared PDF and EPUB files.
