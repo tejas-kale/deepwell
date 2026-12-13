@@ -15,6 +15,7 @@ struct CurrentFocusView: View {
     @Binding var draft: ManualFocusDraft?
     @Binding var reviewing: Bool
     var pane: FocusState<Pane?>.Binding
+    var onActivateItem: (String) -> Void = { _ in }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,12 +35,18 @@ struct CurrentFocusView: View {
                              onPicked: { browsingMenu = false })
                         .focusable()
                         .focusEffectDisabled()
-                        .focused(pane, equals: .list)
+                        .onKeyPress(.return) {
+                guard let path = selection else { return .ignored }
+                onActivateItem(path)
+                return .handled
+            }
+            .focused(pane, equals: .list)
                 } else {
                     QueueView(controller: controller, library: library, selection: $selection,
                               browseMenu: { browsingMenu = true },
                               onEdit: controller.focusSession.snapshot?.offersEditFocus == true ? editFocus : nil,
-                              pane: pane)
+                              pane: pane,
+                              onActivateItem: onActivateItem)
                 }
             }
         }
@@ -58,6 +65,7 @@ private struct QueueView: View {
     let browseMenu: () -> Void
     var onEdit: (() -> Void)?
     var pane: FocusState<Pane?>.Binding
+    var onActivateItem: (String) -> Void
 
     var body: some View {
         if let q = controller.state.queue, let p = controller.progress {
@@ -66,6 +74,10 @@ private struct QueueView: View {
                     ForEach(Array(p.rows.enumerated()), id: \.offset) { i, row in
                         let entry = library.entry(id: row.entry.itemID)
                         QueueRow(number: i + 1, row: row, type: entry?.item.type)
+                            .contentShape(Rectangle())
+                            .simultaneousGesture(TapGesture().onEnded {
+                                if let path = entry?.relativePath { onActivateItem(path) }
+                            })
                             .tag(entry?.relativePath ?? "missing:\(row.entry.itemID)")
                     }
                 } header: {
@@ -88,6 +100,11 @@ private struct QueueView: View {
                     .padding(.bottom, 8)
                     .textCase(nil)
                 }
+            }
+            .onKeyPress(.return) {
+                guard let path = selection else { return .ignored }
+                onActivateItem(path)
+                return .handled
             }
             .focused(pane, equals: .list)
             .ayuSurface(Ayu.panel)
