@@ -48,6 +48,77 @@ struct LibraryView: View {
     private var showsFocus: Bool { model.section == .focus && model.searchText.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
+        commandBoundSplitView
+            .ayuTheme()
+            .task(id: model.index != nil) {
+                if menu == nil, let i = model.index { menu = MenuController(index: i, location: model.location) }
+                if focusFlow.flushPendingAutomatic(isReady: menu != nil) {
+                    openMenu()
+                    menu?.rebuild()
+                }
+                if focusFlow.flushPendingManual(snapshot: menu?.focusSession.snapshot, isSaving: menu?.focusSession.isSaving ?? false) {
+                    showCurrentFocus(browsingMenu: false)
+                }
+                if let id = UserNotificationNudgeScheduler.pendingItemID { openNudgeItem(id) }
+            }
+            .onChange(of: menu?.focusSession.snapshot != nil) { _, ready in
+                guard ready else { return }
+                if focusFlow.flushPendingManual(snapshot: menu?.focusSession.snapshot, isSaving: menu?.focusSession.isSaving ?? false) {
+                    showCurrentFocus(browsingMenu: false)
+                }
+            }
+            .task(id: menu?.state.queue != nil) {
+                // Wait for the first queue so the launch nudge can evaluate its actual pace.
+                if nudge == nil, let menu, menu.state.queue != nil {
+                    nudge = NudgeController { await menu.focusForNudge() }
+                }
+            }
+            .onChange(of: model.revision) { menu?.refreshItems() }
+            .onChange(of: model.focusRevision) { menu?.focusSession.refresh() }
+            .alert("Send this focus to Kindle again?", isPresented: Binding(get: { resendDate != nil }, set: { if !$0 { resendDate = nil } })) {
+                Button("Send Again") { resendDate = nil; sendToKindle(force: true) }
+                Button("Cancel", role: .cancel) { resendDate = nil }
+            } message: {
+                Text("It was already sent on \(resendDate?.formatted(date: .abbreviated, time: .shortened) ?? "").")
+            }
+            .sheet(isPresented: $showTags) { TagsView(model: model).ayuTheme() }
+            .modifier(MacFocusSheets(menu: menu, draft: $focusFlow.manualDraft, reviewing: $reviewingFocus) {
+                focusFlow.didSaveFocus()
+                showCurrentFocus(browsingMenu: false)
+            })
+            .safeAreaInset(edge: .bottom) { statusBar }
+    }
+
+    private var commandBoundSplitView: some View {
+        splitView
+            .onChange(of: selection) {
+                let hasItem = selection.flatMap { model.entry(path: $0) } != nil
+                columns = LibrarySplitVisibility.afterSelectionChange(hasSelection: hasItem, current: columns)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenNudgeItem)) { n in
+                if let id = n.object as? String { openNudgeItem(id) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenMenu)) { _ in openMenu() }
+            .onReceive(NotificationCenter.default.publisher(for: .deepwellBuildFocus)) { _ in
+                openMenu()
+                if focusFlow.triggerAutomatic(isReady: menu != nil) {
+                    menu?.rebuild()   // no-op while a build is already running
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .deepwellNewManualFocus)) { _ in
+                openManualFocus()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .deepwellManageTags)) { _ in showTags = true }
+            .onReceive(NotificationCenter.default.publisher(for: .deepwellRebuildIndex)) { _ in model.rebuildIndex() }
+            .onReceive(NotificationCenter.default.publisher(for: .deepwellFocusPane)) { n in
+                guard let p = (n.object as? String).flatMap(Pane.init(rawValue:)) else { return }
+                columns = LibrarySplitVisibility.afterFocusPane(p, current: columns)
+                pane = p
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .deepwellSendToKindle)) { _ in sendToKindle() }
+    }
+
+    private var splitView: some View {
         NavigationSplitView(columnVisibility: $columns) {
             SidebarView(model: model, focusRemaining: menu?.progress.map { p in p.rows.filter { $0.status != nil && $0.status != .done }.count } ?? 0,
                         manageTags: { showTags = true }, pane: $pane)
@@ -62,6 +133,10 @@ struct LibraryView: View {
                             pendingAnnotationTarget = nil
                         }
                         selection = hit.itemPath
+                        columns = LibrarySplitVisibility.afterSelectionChange(
+                            hasSelection: model.entry(path: hit.itemPath) != nil,
+                            current: columns
+                        )
                     }
                     .focused($pane, equals: .list)
                     .ayuSurface(Ayu.panel)
@@ -101,75 +176,18 @@ struct LibraryView: View {
             .focused($pane, equals: .reader)
             .readerScrollKeys(scroller)
         }
-        .ayuTheme()
-        .task(id: model.index != nil) {
-            if menu == nil, let i = model.index { menu = MenuController(index: i, location: model.location) }
-            if focusFlow.flushPendingAutomatic(isReady: menu != nil) {
-                openMenu()
-                menu?.rebuild()
+    }
+
+    @ViewBuilder private var statusBar: some View {
+        if let msg = model.errorMessage { Text(msg).font(.caption).foregroundStyle(Ayu.red).padding(4) }
+        else if let s = kindle.status {
+            HStack(spacing: 6) {
+                if kindle.isSending { ProgressView().controlSize(.mini) }
+                Text(s).font(.caption).foregroundStyle(kindle.statusIsError ? AnyShapeStyle(Ayu.red) : AnyShapeStyle(.secondary))
             }
-            if focusFlow.flushPendingManual(snapshot: menu?.focusSession.snapshot, isSaving: menu?.focusSession.isSaving ?? false) {
-                showCurrentFocus(browsingMenu: false)
-            }
-            if let id = UserNotificationNudgeScheduler.pendingItemID { openNudgeItem(id) }
+            .padding(4)
         }
-        .onChange(of: menu?.focusSession.snapshot != nil) { _, ready in
-            guard ready else { return }
-            if focusFlow.flushPendingManual(snapshot: menu?.focusSession.snapshot, isSaving: menu?.focusSession.isSaving ?? false) {
-                showCurrentFocus(browsingMenu: false)
-            }
-        }
-        .task(id: menu?.state.queue != nil) {
-            // Wait for the first queue so the launch nudge can evaluate its actual pace.
-            if nudge == nil, let menu, menu.state.queue != nil {
-                nudge = NudgeController { await menu.focusForNudge() }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenNudgeItem)) { n in
-            if let id = n.object as? String { openNudgeItem(id) }
-        }
-        .onChange(of: model.revision) { menu?.refreshItems() }
-        .onChange(of: model.focusRevision) { menu?.focusSession.refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenMenu)) { _ in openMenu() }
-        .onReceive(NotificationCenter.default.publisher(for: .deepwellBuildFocus)) { _ in
-            openMenu()
-            if focusFlow.triggerAutomatic(isReady: menu != nil) {
-                menu?.rebuild()   // no-op while a build is already running
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .deepwellNewManualFocus)) { _ in
-            openManualFocus()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .deepwellManageTags)) { _ in showTags = true }
-        .onReceive(NotificationCenter.default.publisher(for: .deepwellRebuildIndex)) { _ in model.rebuildIndex() }
-        .onReceive(NotificationCenter.default.publisher(for: .deepwellFocusPane)) { n in
-            guard let p = (n.object as? String).flatMap(Pane.init(rawValue:)) else { return }
-            if p == .sidebar { columns = .all }
-            pane = p
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .deepwellSendToKindle)) { _ in sendToKindle() }
-        .alert("Send this focus to Kindle again?", isPresented: Binding(get: { resendDate != nil }, set: { if !$0 { resendDate = nil } })) {
-            Button("Send Again") { resendDate = nil; sendToKindle(force: true) }
-            Button("Cancel", role: .cancel) { resendDate = nil }
-        } message: {
-            Text("It was already sent on \(resendDate?.formatted(date: .abbreviated, time: .shortened) ?? "").")
-        }
-        .sheet(isPresented: $showTags) { TagsView(model: model).ayuTheme() }
-        .modifier(MacFocusSheets(menu: menu, draft: $focusFlow.manualDraft, reviewing: $reviewingFocus) {
-            focusFlow.didSaveFocus()
-            showCurrentFocus(browsingMenu: false)
-        })
-        .safeAreaInset(edge: .bottom) {
-            if let msg = model.errorMessage { Text(msg).font(.caption).foregroundStyle(Ayu.red).padding(4) }
-            else if let s = kindle.status {
-                HStack(spacing: 6) {
-                    if kindle.isSending { ProgressView().controlSize(.mini) }
-                    Text(s).font(.caption).foregroundStyle(kindle.statusIsError ? AnyShapeStyle(Ayu.red) : AnyShapeStyle(.secondary))
-                }
-                .padding(4)
-            }
-            else if let s = tagging.lastStatus { Text(s).font(.caption).foregroundStyle(.secondary).padding(4) }
-        }
+        else if let s = tagging.lastStatus { Text(s).font(.caption).foregroundStyle(.secondary).padding(4) }
     }
 
     private func sendToKindle(force: Bool = false) {
@@ -181,13 +199,19 @@ struct LibraryView: View {
         kindle.send(q, library: model)
     }
 
-    /// A clicked reading nudge: the item in the reader, beside Current Focus. Current Focus alone if the item is not
+    /// A clicked reading nudge: the item in the reader at full width, or Current Focus alone if the item is not
     /// (yet) on this Mac or is already done.
     private func openNudgeItem(_ id: String) {
         UserNotificationNudgeScheduler.pendingItemID = nil
         showCurrentFocus(browsingMenu: false)
-        if let entry = model.entry(id: id), entry.item.status != .done { selection = entry.relativePath; pane = .reader }
-        else { selection = nil }
+        if let entry = model.entry(id: id), entry.item.status != .done {
+            selection = entry.relativePath
+            columns = LibrarySplitVisibility.afterOpenNudge(hasReadableItem: true)
+            pane = .reader
+        } else {
+            selection = nil
+            columns = LibrarySplitVisibility.afterOpenNudge(hasReadableItem: false)
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -210,6 +234,7 @@ struct LibraryView: View {
         model.searchText = ""
         model.section = .focus
         focusFlow.browsingMenu = browsingMenu
+        columns = .all
     }
 }
 

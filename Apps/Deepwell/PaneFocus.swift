@@ -1,10 +1,9 @@
 import SwiftUI
 import AppKit
+import DeepwellUI
 
 /// The three library columns, for View > Focus Sidebar / List / Reader (⌘1 / ⌘2 / ⌘3).
-enum Pane: String, Hashable {
-    case sidebar, list, reader
-}
+typealias Pane = LibraryPane
 
 extension Notification.Name {
     /// `object` is a `Pane.rawValue`.
