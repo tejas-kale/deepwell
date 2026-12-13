@@ -156,9 +156,11 @@ test("marked example keeps a distinct label above its supporting list", () => {
   const html = `<article><h1>Analytics</h1>${prose}<ul><li>
     <details><summary data-show="Show how"><span class="tag tag-example">Example</span> A chart shows the shift.</summary>
       <ul><li>Compare the <em>medians</em>.</li></ul></details>
-    </li><li>Example sentence with no badge.</li></ul>${prose}</article>`;
+    </li><li><span class="tag tag-example">Example</span> Standalone example in a list item.</li>
+    <li>Example sentence with no badge.</li></ul>${prose}</article>`;
   const dom = new JSDOM(html, { url });
   const result = extract(dom.window.document, url, { Readability, TurndownService, gfm });
   assert.match(result.markdown, /^- +\*\*Example\*\* A chart shows the shift\.\n\n? {4}- +Compare the \*medians\*\.$/m);
+  assert.match(result.markdown, /^- +\*\*Example\*\* Standalone example in a list item\.$/m);
   assert.match(result.markdown, /^- +Example sentence with no badge\.$/m);
 });

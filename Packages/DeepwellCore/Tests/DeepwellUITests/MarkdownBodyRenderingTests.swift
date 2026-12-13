@@ -1,0 +1,78 @@
+import XCTest
+import SwiftUI
+import DeepwellModel
+@testable import DeepwellUI
+#if canImport(UIKit)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+final class MarkdownBodyRenderingTests: XCTestCase {
+    func testSelectableTextBlockPreservesExampleBadgeBackgroundAndCaptionSemiboldFont() throws {
+        let attr = MarkdownBody.styledAttributed("**Example** Standalone example in a list item.", stylesExample: true)
+
+        let rendered = SelectableTextBlock.makeNSAttributedString(attr, style: .body)
+
+        let badgeBg = rendered.attribute(.backgroundColor, at: 0, effectiveRange: nil)
+        XCTAssertNotNil(badgeBg, "Example badge background tint must survive the NSAttributedString bridge")
+        XCTAssertNil(rendered.attribute(.backgroundColor, at: 8, effectiveRange: nil))
+
+        #if os(macOS)
+        let badgeFont = try XCTUnwrap(rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        let bodyFont = try XCTUnwrap(rendered.attribute(.font, at: 8, effectiveRange: nil) as? NSFont)
+        XCTAssertLessThan(badgeFont.pointSize, bodyFont.pointSize, "Example badge font should be caption-sized, not body-sized")
+        XCTAssertEqual(bodyFont.pointSize, TextBlockStyle.body.fontSize, accuracy: 0.1)
+        let badgeTraits = badgeFont.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
+        let badgeWeight = (badgeTraits?[.weight] as? CGFloat) ?? 0
+        XCTAssertGreaterThanOrEqual(badgeWeight, NSFont.Weight.semibold.rawValue - 0.05)
+        #endif
+    }
+
+    #if os(macOS)
+    @MainActor
+    func testListMarkerAlignsWithFirstLineOfSelectableTextBlock() throws {
+        let longText = "First line of a long bullet that wraps onto multiple lines inside a narrow reader column."
+        let view = MarkdownBody(
+            blocks: [
+                .bullet(longText, indent: 0),
+                .numbered("1.", longText, indent: 0),
+            ],
+            overlay: nil,
+            onHighlight: { _ in },
+            onAnnotate: { _ in },
+            onWord: { _ in }
+        )
+        .frame(width: 240, alignment: .leading)
+
+        let hosting = NSHostingView(rootView: view)
+        let size = hosting.fittingSize
+        hosting.frame = NSRect(origin: .zero, size: size)
+        hosting.layoutSubtreeIfNeeded()
+
+        func findTextViews(in view: NSView) -> [NSTextView] {
+            var out: [NSTextView] = []
+            if let tv = view as? NSTextView { out.append(tv) }
+            for sub in view.subviews { out.append(contentsOf: findTextViews(in: sub)) }
+            return out
+        }
+
+        let textViews = findTextViews(in: hosting)
+        XCTAssertEqual(textViews.count, 2, "Expected two SelectableTextBlock NSTextViews for bullet and numbered rows")
+        let firstTV = textViews[0]
+        let secondTV = textViews[1]
+        let firstFrame = firstTV.convert(firstTV.bounds, to: hosting)
+        let secondFrame = secondTV.convert(secondTV.bounds, to: hosting)
+        // Distance from top of hosting view to top of first text view.
+        let topOffset: CGFloat = hosting.isFlipped
+            ? firstFrame.minY
+            : hosting.bounds.maxY - firstFrame.maxY
+        XCTAssertLessThan(abs(topOffset), 3.0, "First bullet's text view should start at top of row, not pushed down below the bullet (topOffset=\(topOffset))")
+        // Gap between the two list rows should match the tight list spacing (8pt), not 8pt + a misaligned baseline offset.
+        let verticalGap: CGFloat = hosting.isFlipped
+            ? secondFrame.minY - firstFrame.maxY
+            : firstFrame.minY - secondFrame.maxY
+        XCTAssertEqual(verticalGap, 8.0, accuracy: 3.0, "Numbered row should align with its marker without an extra baseline gap (gap=\(verticalGap))")
+    }
+    #endif
+}

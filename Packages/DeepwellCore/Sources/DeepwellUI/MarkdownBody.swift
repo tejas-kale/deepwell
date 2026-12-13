@@ -16,7 +16,27 @@ import AppKit
 public struct MarkdownBody: View {
     static let bodyFont = Font.system(size: 17, design: .serif)
     static let bodyLineSpacing: CGFloat = 7
+    static let exampleBadgeFont = Font.caption.weight(.semibold)
     static func blockID(_ i: Int) -> String { "block-\(i)" }
+
+    static func styledAttributed(
+        _ s: String,
+        stylesExample: Bool,
+        annotationMark: AnnotationBlockMark? = nil,
+        mark: NarrationMark? = nil
+    ) -> AttributedString {
+        var a = ArticleBlocks.attributed(s)
+        if stylesExample, let label = a.runs.first,
+           label.inlinePresentationIntent?.contains(.stronglyEmphasized) == true,
+           a[label.range].characters.elementsEqual(ArticleBlocks.exampleLabel) {
+            let range = label.range
+            a[range].font = exampleBadgeFont
+            a[range].backgroundColor = Ayu.accent.opacity(0.18)
+        }
+        annotationMark?.apply(to: &a, attachLinks: mark?.words == nil)
+        mark?.apply(to: &a)
+        return a
+    }
 
     let blocks: [ArticleBlock]
     /// While narration plays: the word and sentence to mark, and the words that seek when clicked.
@@ -299,17 +319,7 @@ private struct BlockView: View, Equatable {
     }
 
     private func styledAttributed(_ s: String, stylesExample: Bool) -> AttributedString {
-        var a = ArticleBlocks.attributed(s)
-        if stylesExample, let label = a.runs.first,
-           label.inlinePresentationIntent?.contains(.stronglyEmphasized) == true,
-           a[label.range].characters.elementsEqual(ArticleBlocks.exampleLabel) {
-            let range = label.range
-            a[range].font = .caption.weight(.semibold)
-            a[range].backgroundColor = Ayu.accent.opacity(0.18)
-        }
-        annotationMark?.apply(to: &a, attachLinks: mark?.words == nil)
-        mark?.apply(to: &a)
-        return a
+        MarkdownBody.styledAttributed(s, stylesExample: stylesExample, annotationMark: annotationMark, mark: mark)
     }
 
     /// While narrating, words are seek links: keep them in the text colour rather than the link tint.
@@ -326,6 +336,9 @@ private struct BlockView: View, Equatable {
                 onOpenURL: onInternalURL
             )
             .frame(maxWidth: .infinity, alignment: .leading)
+            .alignmentGuide(.firstTextBaseline) { _ in
+                SelectableTextBlock.firstBaselineOffset(for: style)
+            }
         } else {
             Text(a)
                 .tint(mark?.words != nil ? Ayu.text : Ayu.accent)

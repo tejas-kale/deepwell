@@ -43,7 +43,7 @@
     note.replaceWith(content);
   });
   // Keep the label's emphasis when Readability removes the site's badge classes.
-  clone.querySelectorAll("details > summary > span.tag-example").forEach((label) => {
+  clone.querySelectorAll("span.tag-example").forEach((label) => {
     if (label.textContent.trim() !== "Example") return;
     const strong = clone.createElement("strong");
     strong.textContent = label.textContent;

@@ -44,10 +44,9 @@ public enum ArticleBlocks {
                 blocks.removeFirst()
             }
         }
-        // Older clips flattened the disclosure to an Example bullet followed by its supporting list.
-        for index in blocks.indices.dropLast() {
-            guard case .bullet(let text, let indent) = blocks[index], text.hasPrefix(exampleLabel + " "),
-                  case .bullet(_, let childIndent) = blocks[index + 1], childIndent > indent else { continue }
+        // Older clips flattened Example badges (both disclosures and standalone list items) to plain text.
+        for index in blocks.indices {
+            guard case .bullet(let text, let indent) = blocks[index], text.hasPrefix(exampleLabel + " ") else { continue }
             let summary = text.dropFirst(exampleLabel.count + 1)
             guard summary.first?.isUppercase == true else { continue }
             blocks[index] = .bullet("**\(exampleLabel)** \(summary)", indent: indent)
@@ -136,6 +135,7 @@ public enum ArticleBlocks {
         var blocks: [ArticleBlock] = []
         var para: [String] = []
         var code: [String]?
+        var codeIndent = 0
         func flush() {
             guard !para.isEmpty else { return }
             let tableLines = para.prefix { $0.contains("|") }
@@ -161,12 +161,23 @@ public enum ArticleBlocks {
             para.removeAll()
         }
         for raw in md.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
             if code != nil {
-                if raw.hasPrefix("```") { blocks.append(.code(code!.joined(separator: "\n"))); code = nil } else { code!.append(raw) }
+                if line.count >= 3 && line.allSatisfy({ $0 == "`" }) {
+                    blocks.append(.code(code!.joined(separator: "\n")))
+                    code = nil
+                    codeIndent = 0
+                } else {
+                    code!.append(stripLeadingIndent(raw, upTo: codeIndent))
+                }
                 continue
             }
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if raw.hasPrefix("```") { flush(); code = []; continue }
+            if line.hasPrefix("```") {
+                flush()
+                code = []
+                codeIndent = raw.prefix { $0 == " " || $0 == "\t" }.count
+                continue
+            }
             if line.isEmpty { flush(); continue }
             if let h = heading(line) { flush(); blocks.append(h); continue }
             if let m = line.firstMatch(of: #/^!\[([^\]]*)\]\(([^)\s]+)[^)]*\)$/#), let u = URL(string: String(m.2)) {
@@ -189,6 +200,17 @@ public enum ArticleBlocks {
         if let c = code { blocks.append(.code(c.joined(separator: "\n"))) }
         flush()
         return blocks
+    }
+
+    private static func stripLeadingIndent(_ line: String, upTo indent: Int) -> String {
+        guard indent > 0 else { return line }
+        var removed = 0
+        var index = line.startIndex
+        while index < line.endIndex, removed < indent, line[index] == " " || line[index] == "\t" {
+            index = line.index(after: index)
+            removed += 1
+        }
+        return String(line[index...])
     }
 
     private static func heading(_ line: String) -> ArticleBlock? {

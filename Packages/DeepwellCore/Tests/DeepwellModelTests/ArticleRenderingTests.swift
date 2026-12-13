@@ -87,13 +87,15 @@ final class ArticleRenderingTests: XCTestCase {
         - Example usage:
             - Pass the chart to the renderer.
         - Example Sentence without a supporting list.
+        - Example sentence with lowercase continuation.
         """)
         XCTAssertEqual(blocks, [
             .bullet("**Example** A chart shows the shift.", indent: 0),
             .bullet("Compare the *medians*.", indent: 2),
             .bullet("Example usage:", indent: 0),
             .bullet("Pass the chart to the renderer.", indent: 2),
-            .bullet("Example Sentence without a supporting list.", indent: 0),
+            .bullet("**Example** Sentence without a supporting list.", indent: 0),
+            .bullet("Example sentence with lowercase continuation.", indent: 0),
         ])
     }
 
@@ -145,6 +147,42 @@ final class ArticleRenderingTests: XCTestCase {
         """), [
             .image(alt: "Chart", url: url),
             .paragraph("This shift affected the whole distribution."),
+        ])
+    }
+
+    func testIndentedFencedCodeBlocksPreserveRelativeIndentationAndIgnoreListMarkers() {
+        let markdown = """
+        - Semantic Layer (deterministic, SQL-compilable)
+
+            ```yaml
+            semantic_model: crm_leads
+            table: prod.gtm.fct_leads
+            measures:
+              - name: qualified_leads
+                agg: count_distinct
+            ```
+
+        - Context Layer (informal operational knowledge + skills)
+
+            ```
+            - Deprecated table: Ignore raw.salesforce_leads_v1.
+            - Historical break: On Aug 12, 2026, threshold rose from 70 to 80.
+            ```
+        """
+        XCTAssertEqual(ArticleBlocks.blocks(for: markdown), [
+            .bullet("Semantic Layer (deterministic, SQL-compilable)", indent: 0),
+            .code("""
+            semantic_model: crm_leads
+            table: prod.gtm.fct_leads
+            measures:
+              - name: qualified_leads
+                agg: count_distinct
+            """),
+            .bullet("Context Layer (informal operational knowledge + skills)", indent: 0),
+            .code("""
+            - Deprecated table: Ignore raw.salesforce_leads_v1.
+            - Historical break: On Aug 12, 2026, threshold rose from 70 to 80.
+            """),
         ])
     }
 }
