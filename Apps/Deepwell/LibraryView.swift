@@ -119,7 +119,7 @@ struct LibraryView: View {
     }
 
     private var splitView: some View {
-        NavigationSplitView(columnVisibility: $columns) {
+        NavigationSplitView(columnVisibility: LibrarySplitVisibility.macSplitViewBinding(for: $columns)) {
             SidebarView(model: model, focusRemaining: menu?.progress.map { p in p.rows.filter { $0.status != nil && $0.status != .done }.count } ?? 0,
                         manageTags: { showTags = true }, pane: $pane)
                 .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
@@ -133,20 +133,18 @@ struct LibraryView: View {
                             pendingAnnotationTarget = nil
                         }
                         selection = hit.itemPath
-                        columns = LibrarySplitVisibility.afterSelectionChange(
-                            hasSelection: model.entry(path: hit.itemPath) != nil,
-                            current: columns
-                        )
+                        activateItem(hit.itemPath)
                     }
                     .focused($pane, equals: .list)
                     .ayuSurface(Ayu.panel)
                 } else if showsFocus, let menu {
                     CurrentFocusView(controller: menu, library: model, selection: $selection,
                                      browsingMenu: $focusFlow.browsingMenu, draft: $focusFlow.manualDraft,
-                                     reviewing: $reviewingFocus, pane: $pane)
+                                     reviewing: $reviewingFocus, pane: $pane,
+                                     onActivateItem: activateItem)
                         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 } else {
-                    ItemList(model: model, selection: $selection, pane: $pane)
+                    ItemList(model: model, selection: $selection, pane: $pane, onActivateItem: activateItem)
                         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 }
             }
@@ -176,6 +174,7 @@ struct LibraryView: View {
             .focused($pane, equals: .reader)
             .readerScrollKeys(scroller)
         }
+        .syncMacSplitViewColumns($columns)
     }
 
     @ViewBuilder private var statusBar: some View {
@@ -199,11 +198,16 @@ struct LibraryView: View {
         kindle.send(q, library: model)
     }
 
+    private func activateItem(_ path: String) {
+        let hasItem = model.entry(path: path) != nil
+        columns = LibrarySplitVisibility.afterSelectionChange(hasSelection: hasItem, current: columns)
+    }
+
     /// A clicked reading nudge: the item in the reader at full width, or Current Focus alone if the item is not
     /// (yet) on this Mac or is already done.
     private func openNudgeItem(_ id: String) {
         UserNotificationNudgeScheduler.pendingItemID = nil
-        showCurrentFocus(browsingMenu: false)
+        prepareCurrentFocus(browsingMenu: false)
         if let entry = model.entry(id: id), entry.item.status != .done {
             selection = entry.relativePath
             columns = LibrarySplitVisibility.afterOpenNudge(hasReadableItem: true)
@@ -228,13 +232,17 @@ struct LibraryView: View {
         }
     }
 
-    /// The Current Focus column, freshly refreshed and out of any search; `browsingMenu` shows the menu in it.
-    private func showCurrentFocus(browsingMenu: Bool) {
+    private func prepareCurrentFocus(browsingMenu: Bool) {
         menu?.refresh()
         model.searchText = ""
         model.section = .focus
         focusFlow.browsingMenu = browsingMenu
-        columns = .all
+    }
+
+    /// The Current Focus column, freshly refreshed and out of any search; `browsingMenu` shows the menu in it.
+    private func showCurrentFocus(browsingMenu: Bool) {
+        prepareCurrentFocus(browsingMenu: browsingMenu)
+        columns = LibrarySplitVisibility.afterRevealList(current: columns)
     }
 }
 
@@ -347,6 +355,7 @@ private struct ItemList: View {
     let model: LibraryModel
     @Binding var selection: String?
     var pane: FocusState<Pane?>.Binding
+    var onActivateItem: (String) -> Void = { _ in }
 
     /// The item a Delete was asked for (right click, or the Delete key on the selected row), until confirmed.
     @State private var deleting: IndexedItem?
@@ -356,8 +365,15 @@ private struct ItemList: View {
     var body: some View {
         List(model.items, id: \.relativePath, selection: $selection) { entry in
             ItemRow(entry: entry, typeSymbol: entry.item.type.symbol)
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture().onEnded { onActivateItem(entry.relativePath) })
                 .contextMenu { Button("Delete…", role: .destructive) { deleting = entry } }
                 .tag(entry.relativePath)
+        }
+        .onKeyPress(.return) {
+            guard let path = selection else { return .ignored }
+            onActivateItem(path)
+            return .handled
         }
         .onDeleteCommand { deleting = selection.flatMap { model.entry(path: $0) } }
         .confirmationDialog("Delete \"\(deleting?.item.title ?? "")\"?",
