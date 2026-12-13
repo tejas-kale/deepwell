@@ -29,6 +29,42 @@ struct TextBlockStyle: Equatable {
     }
 }
 
+private func nsRange(
+    for runRange: Range<AttributedString.Index>,
+    in attr: AttributedString,
+    plain: String
+) -> NSRange? {
+    let lo = attr.characters.distance(from: attr.startIndex, to: runRange.lowerBound)
+    let hi = attr.characters.distance(from: attr.startIndex, to: runRange.upperBound)
+    guard lo >= 0, hi <= plain.count, hi > lo else { return nil }
+    let sLo = plain.index(plain.startIndex, offsetBy: lo)
+    let sHi = plain.index(plain.startIndex, offsetBy: hi)
+    return NSRange(sLo..<sHi, in: plain)
+}
+
+private func exampleBadgeRanges(in attr: AttributedString, plain: String) -> [NSRange] {
+    attr.runs.compactMap { run in
+        guard run.font == MarkdownBody.exampleBadgeFont else { return nil }
+        return nsRange(for: run.range, in: attr, plain: plain)
+    }
+}
+
+private func firstLineBaselineOffset(for rendered: NSAttributedString, width: CGFloat) -> CGFloat? {
+    guard rendered.length > 0 else { return nil }
+    let storage = NSTextStorage(attributedString: rendered)
+    let layoutManager = NSLayoutManager()
+    let containerWidth = width > 0 ? width : CGFloat.greatestFiniteMagnitude
+    let container = NSTextContainer(size: CGSize(width: containerWidth, height: .greatestFiniteMagnitude))
+    container.lineFragmentPadding = 0
+    layoutManager.addTextContainer(container)
+    storage.addLayoutManager(layoutManager)
+    layoutManager.ensureLayout(for: container)
+    guard layoutManager.numberOfGlyphs > 0 else { return nil }
+    let lineRect = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+    let glyphLocation = layoutManager.location(forGlyphAt: 0)
+    return lineRect.minY + glyphLocation.y
+}
+
 #if canImport(UIKit)
 /// Read-only, non-scrolling `UITextView` that supports native touch and Apple Pencil text selection
 /// with custom "Highlight" and "Add Note" actions in the system edit menu.
@@ -89,16 +125,10 @@ struct SelectableTextBlock: UIViewRepresentable {
         paragraph.lineSpacing = style.lineSpacing
 
         mutable.addAttribute(.paragraphStyle, value: paragraph, range: fullRange)
-        // Bridge SwiftUI `backgroundColor` runs (saved highlights and narration tints) into native UIKit attributes.
+        // Bridge SwiftUI `backgroundColor` runs (saved highlights, Example badges, and narration tints) into native UIKit attributes.
         let plain = String(attr.characters)
         for run in attr.runs {
-            guard let bg = run.backgroundColor else { continue }
-            let lo = attr.characters.distance(from: attr.startIndex, to: run.range.lowerBound)
-            let hi = attr.characters.distance(from: attr.startIndex, to: run.range.upperBound)
-            guard lo >= 0, hi <= plain.count, hi > lo else { continue }
-            let sLo = plain.index(plain.startIndex, offsetBy: lo)
-            let sHi = plain.index(plain.startIndex, offsetBy: hi)
-            let nsRange = NSRange(sLo..<sHi, in: plain)
+            guard let bg = run.backgroundColor, let nsRange = nsRange(for: run.range, in: attr, plain: plain) else { continue }
             mutable.addAttribute(.backgroundColor, value: UIColor(bg), range: nsRange)
         }
         mutable.enumerateAttribute(.font, in: fullRange) { value, range, _ in
@@ -116,12 +146,22 @@ struct SelectableTextBlock: UIViewRepresentable {
                 mutable.addAttribute(.font, value: baseFont, range: range)
             }
         }
+        let badgeFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .semibold)
+        for range in exampleBadgeRanges(in: attr, plain: plain) {
+            mutable.addAttribute(.font, value: badgeFont, range: range)
+        }
         mutable.enumerateAttribute(.foregroundColor, in: fullRange) { value, range, _ in
             if value == nil {
                 mutable.addAttribute(.foregroundColor, value: style.isSecondary ? UIColor.secondaryLabel : UIColor(Ayu.text), range: range)
             }
         }
         return mutable
+    }
+
+    static func firstBaselineOffset(for attr: AttributedString, style: TextBlockStyle, width: CGFloat) -> CGFloat {
+        let rendered = makeNSAttributedString(attr, style: style)
+        return firstLineBaselineOffset(for: rendered, width: width)
+            ?? serifFont(size: style.fontSize, bold: style.isBold, italic: style.isItalic).ascender
     }
 
     private static func serifFont(size: CGFloat, bold: Bool, italic: Bool) -> UIFont {
@@ -230,16 +270,10 @@ struct SelectableTextBlock: NSViewRepresentable {
         paragraph.lineSpacing = style.lineSpacing
 
         mutable.addAttribute(.paragraphStyle, value: paragraph, range: fullRange)
-        // Bridge SwiftUI `backgroundColor` runs (saved highlights and narration tints) into native AppKit attributes.
+        // Bridge SwiftUI `backgroundColor` runs (saved highlights, Example badges, and narration tints) into native AppKit attributes.
         let plain = String(attr.characters)
         for run in attr.runs {
-            guard let bg = run.backgroundColor else { continue }
-            let lo = attr.characters.distance(from: attr.startIndex, to: run.range.lowerBound)
-            let hi = attr.characters.distance(from: attr.startIndex, to: run.range.upperBound)
-            guard lo >= 0, hi <= plain.count, hi > lo else { continue }
-            let sLo = plain.index(plain.startIndex, offsetBy: lo)
-            let sHi = plain.index(plain.startIndex, offsetBy: hi)
-            let nsRange = NSRange(sLo..<sHi, in: plain)
+            guard let bg = run.backgroundColor, let nsRange = nsRange(for: run.range, in: attr, plain: plain) else { continue }
             mutable.addAttribute(.backgroundColor, value: NSColor(bg), range: nsRange)
         }
         mutable.enumerateAttribute(.font, in: fullRange) { value, range, _ in
@@ -256,12 +290,25 @@ struct SelectableTextBlock: NSViewRepresentable {
                 mutable.addAttribute(.font, value: baseFont, range: range)
             }
         }
+        let badgeFont = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .semibold)
+        for range in exampleBadgeRanges(in: attr, plain: plain) {
+            mutable.addAttribute(.font, value: badgeFont, range: range)
+        }
         mutable.enumerateAttribute(.foregroundColor, in: fullRange) { value, range, _ in
             if value == nil {
                 mutable.addAttribute(.foregroundColor, value: style.isSecondary ? NSColor.secondaryLabelColor : NSColor(Ayu.text), range: range)
             }
         }
         return mutable
+    }
+
+    static func firstBaselineOffset(for attr: AttributedString, style: TextBlockStyle, width: CGFloat) -> CGFloat {
+        let rendered = makeNSAttributedString(attr, style: style)
+        if let offset = firstLineBaselineOffset(for: rendered, width: width) {
+            return offset
+        }
+        let font = serifFont(size: style.fontSize, bold: style.isBold, italic: style.isItalic)
+        return NSLayoutManager().defaultBaselineOffset(for: font)
     }
 
     private static func serifFont(size: CGFloat, bold: Bool, italic: Bool) -> NSFont {
