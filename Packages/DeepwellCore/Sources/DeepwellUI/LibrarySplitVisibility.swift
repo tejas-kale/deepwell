@@ -73,15 +73,6 @@ public enum LibrarySplitVisibility {
         .easeInOut(duration: transitionDuration)
     }
 
-    /// Selecting or re-activating an item collapses both sidebar and list so the reader takes the full window width.
-    /// Clearing selection or selecting a missing row leaves the current visibility untouched.
-    public static func afterSelectionChange(
-        hasSelection: Bool,
-        current: NavigationSplitViewVisibility
-    ) -> NavigationSplitViewVisibility {
-        hasSelection ? .detailOnly : current
-    }
-
     /// Clicking a reading nudge collapses to the reader when the item is readable, or reveals
     /// all columns so Current Focus is visible when the item is missing or already done.
     public static func afterOpenNudge(hasReadableItem: Bool) -> NavigationSplitViewVisibility {
@@ -160,9 +151,44 @@ public struct LibraryPaneLayoutMenuItems: View {
     }
 }
 
+/// Three-column Mac library split view (`sidebar | content | detail`).
+/// Keeps `columns` in sync with `NSSplitViewController` and removes the toolbar sidebar toggle button.
+public struct MacLibrarySplitView<Sidebar: View, Content: View, Detail: View>: View {
+    @Binding var columns: NavigationSplitViewVisibility
+    let sidebar: Sidebar
+    let content: Content
+    let detail: Detail
+
+    public init(
+        columns: Binding<NavigationSplitViewVisibility>,
+        @ViewBuilder sidebar: () -> Sidebar,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder detail: () -> Detail
+    ) {
+        self._columns = columns
+        self.sidebar = sidebar()
+        self.content = content()
+        self.detail = detail()
+    }
+
+    public var body: some View {
+        NavigationSplitView(columnVisibility: LibrarySplitVisibility.macSplitViewBinding(for: $columns)) {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
+                .toolbar(removing: .sidebarToggle)
+        } content: {
+            content
+                .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 600)
+        } detail: {
+            detail
+        }
+        .syncMacSplitViewColumns($columns)
+    }
+}
+
 public extension View {
     /// Syncs a three-column macOS `NavigationSplitView` with `NSSplitViewController` so `.detailOnly`
-    /// collapses both the sidebar and middle list column, and clicking the toolbar toggle restores both.
+    /// collapses both the sidebar and middle list column while keeping visibility state in sync.
     func syncMacSplitViewColumns(_ visibility: Binding<NavigationSplitViewVisibility>) -> some View {
         background(MacSplitViewColumnSync(visibility: visibility))
     }

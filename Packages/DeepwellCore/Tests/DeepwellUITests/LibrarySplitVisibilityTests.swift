@@ -1,6 +1,9 @@
 import SwiftUI
 import XCTest
 @testable import DeepwellUI
+import DeepwellIndex
+import DeepwellLibrary
+import DeepwellModel
 #if os(macOS)
 import AppKit
 #endif
@@ -33,28 +36,6 @@ final class LibrarySplitVisibilityTests: XCTestCase {
         XCTAssertEqual(LibraryPaneLayout(visibility: .detailOnly), .readerOnly)
         XCTAssertEqual(LibraryPaneLayout(visibility: .doubleColumn), .listAndReader)
         XCTAssertEqual(LibraryPaneLayout(visibility: .all), .all)
-    }
-
-    func testSelectingAnItemCollapsesToDetailOnly() {
-        XCTAssertEqual(
-            LibrarySplitVisibility.afterSelectionChange(hasSelection: true, current: .all),
-            .detailOnly
-        )
-        XCTAssertEqual(
-            LibrarySplitVisibility.afterSelectionChange(hasSelection: true, current: .doubleColumn),
-            .detailOnly
-        )
-    }
-
-    func testClearingSelectionPreservesCurrentVisibility() {
-        XCTAssertEqual(
-            LibrarySplitVisibility.afterSelectionChange(hasSelection: false, current: .all),
-            .all
-        )
-        XCTAssertEqual(
-            LibrarySplitVisibility.afterSelectionChange(hasSelection: false, current: .doubleColumn),
-            .doubleColumn
-        )
     }
 
     func testOpeningAReadableNudgeCollapsesToDetailOnly() {
@@ -133,27 +114,46 @@ final class LibrarySplitVisibilityTests: XCTestCase {
 
     #if os(macOS)
     @MainActor
-    func testMacSplitViewCollapsesBothColumnsOnSelectAndRestoresViaToggleAndShortcuts() throws {
+    func testMacSplitViewPreservesLayoutAcrossFocusCapturesAndAnnotations() throws {
         _ = NSApplication.shared
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("deepwell-split-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let focusItem = Item(id: "item-focus", type: .article, title: "Focus Article", sourceURL: URL(string: "https://example.com/focus"))
+        let captureItem = Item(id: "item-capture", type: .article, title: "Captured Article", sourceURL: URL(string: "https://example.com/capture"))
+        let annotatedItem = Item(id: "item-annotated", type: .article, title: "Annotated Article", sourceURL: URL(string: "https://example.com/annotated"))
+        let focusPath = try ItemFileWriter.write(ItemDocument(item: focusItem, body: "Body for Focus Article"), into: tmp)
+            .path.replacingOccurrences(of: tmp.path + "/", with: "")
+        let capturePath = try ItemFileWriter.write(ItemDocument(item: captureItem, body: "Body for Captured Article"), into: tmp)
+            .path.replacingOccurrences(of: tmp.path + "/", with: "")
+        let annotatedPath = try ItemFileWriter.write(ItemDocument(item: annotatedItem, body: "Body for Annotated Article"), into: tmp)
+            .path.replacingOccurrences(of: tmp.path + "/", with: "")
+
+        let index = try LibraryIndex()
+        try LibrarySync(root: tmp, index: index).sync()
+
+        let articleAnnotations = ArticleAnnotationsModel(itemID: annotatedItem.id, library: tmp, index: index)
+        _ = try XCTUnwrap(articleAnnotations.addHighlight(
+            anchor: AnnotationAnchor(blockIndex: 0, start: 0, end: 10, quote: "Body for A"),
+            note: "Important passage"
+        ))
+        let annotationsModel = LibraryAnnotationsModel(index: index, library: tmp)
+        let annotationHit = try XCTUnwrap(annotationsModel.results.first)
+
+        enum SectionMode { case currentFocus, allCaptures, annotations }
 
         final class HarnessState: ObservableObject {
             @Published var columns: NavigationSplitViewVisibility = .all
+            @Published var section: SectionMode = .currentFocus
             @Published var selection: String?
+            @Published var renderedReaderPath: String?
 
-            func select(_ path: String?) {
-                selection = path
-                columns = LibrarySplitVisibility.afterSelectionChange(
-                    hasSelection: path != nil,
-                    current: columns
-                )
-            }
-
-            func activate(_ path: String) {
-                selection = path
-                columns = LibrarySplitVisibility.afterSelectionChange(
-                    hasSelection: true,
-                    current: columns
-                )
+            func setLayout(_ layout: LibraryPaneLayout) {
+                withAnimation(LibrarySplitVisibility.transitionAnimation) {
+                    columns = layout.visibility
+                }
             }
 
             func focus(_ pane: LibraryPane) {
@@ -163,19 +163,166 @@ final class LibrarySplitVisibilityTests: XCTestCase {
 
         struct HarnessView: View {
             @ObservedObject var state: HarnessState
+            let annotationsModel: LibraryAnnotationsModel
+            let entries: [(path: String, title: String)]
 
             var body: some View {
-                NavigationSplitView(columnVisibility: LibrarySplitVisibility.macSplitViewBinding(for: $state.columns)) {
+                MacLibrarySplitView(columns: $state.columns) {
                     Text("Sidebar")
-                        .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
+                } content: {
+                    Group {
+                        switch state.section {
+                        case .currentFocus:
+                            List(entries.prefix(1), id: \.path, selection: $state.selection) { entry in
+                                Text(entry.title).tag(entry.path)
+                            }
+                        case .allCaptures:
+                            List(entries, id: \.path, selection: $state.selection) { entry in
+                                Text(entry.title).tag(entry.path)
+                            }
+                        case .annotations:
+                            LibraryAnnotationsView(model: annotationsModel) { hit in
+                                state.selection = hit.itemPath
+                            }
+                        }
+                    }
+                } detail: {
+                    Group {
+                        if let path = state.selection,
+                           let title = entries.first(where: { $0.path == path })?.title {
+                            Text(title)
+                                .onAppear { state.renderedReaderPath = path }
+                                .id(path)
+                        } else {
+                            Text("Select an item")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+
+        let state = HarnessState()
+        let entries = [
+            (path: focusPath, title: focusItem.title),
+            (path: capturePath, title: captureItem.title),
+            (path: annotatedPath, title: annotatedItem.title),
+        ]
+        let host = NSHostingController(rootView: HarnessView(state: state, annotationsModel: annotationsModel, entries: entries))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 700),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = host
+        window.orderBack(nil)
+        window.layoutIfNeeded()
+        pumpRunLoop()
+
+        let splitVC = try XCTUnwrap(findSplitViewController(in: window), "Expected NSSplitViewController inside MacLibrarySplitView")
+        let settleSeconds = LibrarySplitVisibility.transitionDuration + 0.2
+        XCTAssertEqual(splitVC.splitViewItems.count, 3)
+
+        // 1. Current Focus: selecting and re-activating keeps .all unchanged and updates the reader.
+        state.section = .currentFocus
+        state.selection = focusPath
+        pumpRunLoop(seconds: settleSeconds)
+        XCTAssertEqual(state.renderedReaderPath, focusPath)
+        XCTAssertEqual(state.columns, .all)
+        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "Sidebar stays visible on Current Focus select")
+        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "List stays visible on Current Focus select")
+
+        // Re-activating the same already-selected article keeps .all unchanged.
+        state.selection = focusPath
+        pumpRunLoop()
+        XCTAssertEqual(state.renderedReaderPath, focusPath)
+        XCTAssertEqual(state.columns, .all)
+        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed)
+        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed)
+
+        // 2. All Captures in .doubleColumn: selecting and re-activating leaves list and reader visible.
+        state.setLayout(.listAndReader)
+        pumpRunLoop(seconds: settleSeconds)
+        state.section = .allCaptures
+        state.selection = capturePath
+        pumpRunLoop()
+        XCTAssertEqual(state.renderedReaderPath, capturePath)
+        XCTAssertEqual(state.columns, .doubleColumn)
+        XCTAssertTrue(splitVC.splitViewItems[0].isCollapsed, "Sidebar stays collapsed in .doubleColumn")
+        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "List stays visible in .doubleColumn")
+
+        // 3. Annotations: opening an annotation from LibraryAnnotationsView updates the reader without collapsing panes.
+        state.setLayout(.all)
+        pumpRunLoop(seconds: settleSeconds)
+        state.section = .annotations
+        window.layoutIfNeeded()
+        pumpRunLoop(seconds: 0.2)
+        let contentView = splitVC.splitViewItems[1].viewController.view
+        contentView.layoutSubtreeIfNeeded()
+        let annotationsTable = try XCTUnwrap(findTableView(in: contentView), "Expected NSTableView inside LibraryAnnotationsView")
+        XCTAssertEqual(annotationsTable.numberOfRows, 1, "Expected LibraryAnnotationsView to render the annotation row")
+        let annotationsView = LibraryAnnotationsView(model: annotationsModel) { hit in
+            state.selection = hit.itemPath
+        }
+        annotationsView.onOpen(annotationHit)
+        pumpRunLoop()
+        XCTAssertEqual(state.selection, annotationHit.itemPath)
+        XCTAssertEqual(state.renderedReaderPath, annotationHit.itemPath)
+        XCTAssertEqual(state.columns, .all)
+        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "Sidebar stays visible on Annotations select")
+        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "List stays visible on Annotations select")
+
+        // 4. In .detailOnly, selecting an article keeps .detailOnly, and ⌘1 / ⌘2 restore columns.
+        state.setLayout(.readerOnly)
+        pumpRunLoop(seconds: settleSeconds)
+        state.selection = focusPath
+        pumpRunLoop()
+        XCTAssertEqual(state.renderedReaderPath, focusPath)
+        XCTAssertEqual(state.columns, .detailOnly)
+        XCTAssertTrue(splitVC.splitViewItems[0].isCollapsed)
+        XCTAssertTrue(splitVC.splitViewItems[1].isCollapsed)
+
+        state.focus(.sidebar)
+        pumpRunLoop(seconds: settleSeconds)
+        XCTAssertEqual(state.columns, .all)
+        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "⌘1 restores sidebar")
+        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "⌘1 restores list")
+
+        state.setLayout(.readerOnly)
+        pumpRunLoop(seconds: settleSeconds)
+        state.focus(.list)
+        pumpRunLoop(seconds: settleSeconds)
+        XCTAssertEqual(state.columns, .all)
+        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "⌘2 restores sidebar from .detailOnly")
+        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "⌘2 restores list from .detailOnly")
+
+        window.close()
+    }
+
+    @MainActor
+    func testMacSplitViewRemovesToolbarSidebarToggle() throws {
+        _ = NSApplication.shared
+
+        final class HarnessState: ObservableObject {
+            @Published var columns: NavigationSplitViewVisibility = .all
+            @Published var searchText = ""
+        }
+
+        struct HarnessView: View {
+            @ObservedObject var state: HarnessState
+
+            var body: some View {
+                MacLibrarySplitView(columns: $state.columns) {
+                    Text("Sidebar")
                 } content: {
                     Text("List")
-                        .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 600)
+                        .searchable(text: $state.searchText, placement: .toolbar, prompt: "Search")
                 } detail: {
-                    Text(state.selection ?? "Select an item")
+                    Text("Reader")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .syncMacSplitViewColumns($state.columns)
             }
         }
 
@@ -191,54 +338,18 @@ final class LibrarySplitVisibilityTests: XCTestCase {
         window.contentViewController = host
         window.orderBack(nil)
         window.layoutIfNeeded()
-        pumpRunLoop()
+        pumpRunLoop(seconds: 0.2)
 
-        let splitVC = try XCTUnwrap(findSplitViewController(in: window), "Expected NSSplitViewController inside NavigationSplitView")
-        XCTAssertEqual(splitVC.splitViewItems.count, 3)
-        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "Sidebar starts visible")
-        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "List starts visible")
-
-        // 1. Selecting an article collapses both sidebar and list.
-        state.select("articles/one.md")
-        pumpRunLoop(seconds: 0.4)
-        let afterSelect = splitVC.splitViewItems.map { "collapsed=\($0.isCollapsed),canCollapse=\($0.canCollapse)" }.joined(separator: "; ")
-        XCTAssertEqual(state.columns, .detailOnly)
-        XCTAssertTrue(splitVC.splitViewItems[0].isCollapsed, "Sidebar collapses: \(afterSelect)")
-        XCTAssertTrue(splitVC.splitViewItems[1].isCollapsed, "List collapses: \(afterSelect)")
-
-        // 2. Toolbar sidebar toggle brings columns back from .detailOnly.
-        splitVC.toggleSidebar(nil)
-        pumpRunLoop(seconds: 0.4)
-        let afterToggle = splitVC.splitViewItems.map { "collapsed=\($0.isCollapsed),canCollapse=\($0.canCollapse)" }.joined(separator: "; ")
-        XCTAssertNotEqual(state.columns, .detailOnly, "After toggle: \(afterToggle)")
-        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "Toolbar toggle restores sidebar: \(afterToggle)")
-        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "Toolbar toggle restores list: \(afterToggle)")
-
-        // 3. Re-activating the same already-selected article collapses both columns again.
-        state.activate("articles/one.md")
-        pumpRunLoop()
-        XCTAssertEqual(state.columns, .detailOnly)
-        XCTAssertTrue(splitVC.splitViewItems[0].isCollapsed, "Re-activating the same item collapses sidebar")
-        XCTAssertTrue(splitVC.splitViewItems[1].isCollapsed, "Re-activating the same item collapses list")
-
-        // 4. ⌘1 (Focus Sidebar) brings both columns back.
-        state.focus(.sidebar)
-        pumpRunLoop()
-        XCTAssertEqual(state.columns, .all)
-        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "⌘1 restores sidebar")
-        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "⌘1 restores list")
-
-        // 5. Collapse again, then ⌘2 (Focus List) brings both columns back.
-        state.activate("articles/one.md")
-        pumpRunLoop()
-        XCTAssertTrue(splitVC.splitViewItems[0].isCollapsed)
-        XCTAssertTrue(splitVC.splitViewItems[1].isCollapsed)
-
-        state.focus(.list)
-        pumpRunLoop()
-        XCTAssertEqual(state.columns, .all)
-        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "⌘2 restores sidebar from .detailOnly")
-        XCTAssertFalse(splitVC.splitViewItems[1].isCollapsed, "⌘2 restores list from .detailOnly")
+        let itemIDs = (window.toolbar?.items ?? []).map(\.itemIdentifier)
+        XCTAssertFalse(itemIDs.isEmpty, "Expected toolbar to be populated with the search item")
+        XCTAssertFalse(
+            itemIDs.contains(.toggleSidebar),
+            "Expected .toggleSidebar to be removed from toolbar, got \(itemIDs.map(\.rawValue))"
+        )
+        XCTAssertFalse(
+            itemIDs.contains { $0.rawValue.localizedCaseInsensitiveContains("toggleSidebar") },
+            "Expected no sidebar toggle item in toolbar, got \(itemIDs.map(\.rawValue))"
+        )
 
         window.close()
     }
@@ -271,6 +382,7 @@ final class LibrarySplitVisibilityTests: XCTestCase {
                 NavigationSplitView(columnVisibility: LibrarySplitVisibility.macSplitViewBinding(for: $state.columns)) {
                     Text("Sidebar")
                         .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
+                        .toolbar(removing: .sidebarToggle)
                 } content: {
                     Text("List")
                         .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 600)
@@ -603,6 +715,15 @@ final class LibrarySplitVisibilityTests: XCTestCase {
         if let split = view as? NSSplitView { return split }
         for subview in view.subviews {
             if let found = findSplitView(in: subview) { return found }
+        }
+        return nil
+    }
+
+    @MainActor
+    private func findTableView(in root: NSView) -> NSTableView? {
+        if let table = root as? NSTableView { return table }
+        for subview in root.subviews {
+            if let found = findTableView(in: subview) { return found }
         }
         return nil
     }

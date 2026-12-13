@@ -92,10 +92,6 @@ struct LibraryView: View {
 
     private var commandBoundSplitView: some View {
         splitView
-            .onChange(of: selection) {
-                let hasItem = selection.flatMap { model.entry(path: $0) } != nil
-                setColumns(LibrarySplitVisibility.afterSelectionChange(hasSelection: hasItem, current: columns))
-            }
             .onReceive(NotificationCenter.default.publisher(for: .deepwellOpenNudgeItem)) { n in
                 if let id = n.object as? String { openNudgeItem(id) }
             }
@@ -120,10 +116,9 @@ struct LibraryView: View {
     }
 
     private var splitView: some View {
-        NavigationSplitView(columnVisibility: LibrarySplitVisibility.macSplitViewBinding(for: $columns)) {
+        MacLibrarySplitView(columns: $columns) {
             SidebarView(model: model, focusRemaining: menu?.progress.map { p in p.rows.filter { $0.status != nil && $0.status != .done }.count } ?? 0,
                         manageTags: { showTags = true }, pane: $pane)
-                .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
         } content: {
             Group {
                 if model.section == .annotations, let annotationsModel = model.annotationsModel {
@@ -134,22 +129,19 @@ struct LibraryView: View {
                             pendingAnnotationTarget = nil
                         }
                         selection = hit.itemPath
-                        activateItem(hit.itemPath)
                     }
                     .focused($pane, equals: .list)
                     .ayuSurface(Ayu.panel)
                 } else if showsFocus, let menu {
                     CurrentFocusView(controller: menu, library: model, selection: $selection,
                                      browsingMenu: $focusFlow.browsingMenu, draft: $focusFlow.manualDraft,
-                                     reviewing: $reviewingFocus, pane: $pane,
-                                     onActivateItem: activateItem)
+                                     reviewing: $reviewingFocus, pane: $pane)
                         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 } else {
-                    ItemList(model: model, selection: $selection, pane: $pane, onActivateItem: activateItem)
+                    ItemList(model: model, selection: $selection, pane: $pane)
                         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 }
             }
-            .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 600)
         } detail: {
             Group {
                 if let path = selection, let entry = model.entry(path: path) {
@@ -175,7 +167,6 @@ struct LibraryView: View {
             .focused($pane, equals: .reader)
             .readerScrollKeys(scroller)
         }
-        .syncMacSplitViewColumns($columns)
     }
 
     @ViewBuilder private var statusBar: some View {
@@ -204,11 +195,6 @@ struct LibraryView: View {
         withAnimation(LibrarySplitVisibility.transitionAnimation) {
             columns = target
         }
-    }
-
-    private func activateItem(_ path: String) {
-        let hasItem = model.entry(path: path) != nil
-        setColumns(LibrarySplitVisibility.afterSelectionChange(hasSelection: hasItem, current: columns))
     }
 
     /// A clicked reading nudge: the item in the reader at full width, or Current Focus alone if the item is not
@@ -363,7 +349,6 @@ private struct ItemList: View {
     let model: LibraryModel
     @Binding var selection: String?
     var pane: FocusState<Pane?>.Binding
-    var onActivateItem: (String) -> Void = { _ in }
 
     /// The item a Delete was asked for (right click, or the Delete key on the selected row), until confirmed.
     @State private var deleting: IndexedItem?
@@ -373,15 +358,8 @@ private struct ItemList: View {
     var body: some View {
         List(model.items, id: \.relativePath, selection: $selection) { entry in
             ItemRow(entry: entry, typeSymbol: entry.item.type.symbol)
-                .contentShape(Rectangle())
-                .simultaneousGesture(TapGesture().onEnded { onActivateItem(entry.relativePath) })
                 .contextMenu { Button("Delete…", role: .destructive) { deleting = entry } }
                 .tag(entry.relativePath)
-        }
-        .onKeyPress(.return) {
-            guard let path = selection else { return .ignored }
-            onActivateItem(path)
-            return .handled
         }
         .onDeleteCommand { deleting = selection.flatMap { model.entry(path: $0) } }
         .confirmationDialog("Delete \"\(deleting?.item.title ?? "")\"?",
