@@ -70,6 +70,9 @@ struct NarrationManifest: Codable, Equatable {
         var aligned: Bool
         /// Which `WordAligner.version` produced the times; older alignments are redone.
         var alignVersion: Int?
+        /// True when the audio's length could not be read and `duration` is a guess; such chunks are left out of
+        /// pace checks. Missing (older builds) means measured.
+        var estimated: Bool? = nil
         var isCurrentlyAligned: Bool { aligned && alignVersion == WordAligner.version }
     }
     /// `at`: when the position was set (ticket 17), seconds since 1970 with the fraction (ISO-8601 dates here are whole
@@ -263,10 +266,11 @@ public final class NarrationSession {
         statuses[index] = .generating
         do {
             let words = Array(script.words[chunk.words])
-            let (name, duration) = try await generate(index, words: words)
+            let (name, duration, estimated) = try await generate(index, words: words)
             let url = fileURL(name)
             let rec = NarrationManifest.Chunk(file: name, duration: duration,
-                                              starts: WordAligner.proportional(words, duration: duration), aligned: false)
+                                              starts: WordAligner.proportional(words, duration: duration), aligned: false,
+                                              estimated: estimated ? true : nil)
             manifest.chunks[chunk.key] = rec
             save()
             statuses[index] = .ready
@@ -280,60 +284,70 @@ public final class NarrationSession {
 
     // MARK: Pacing
 
-    /// Pace checks need this many spoken words in a chunk: shorter ones have too much silence around the words to say.
+    /// A chunk is pace-checked only with this many spoken words: shorter ones have too much silence around the words.
     static let pacingMinWords = 15
     /// A chunk more than this far from the median pace of the chunks made so far is generated again.
     static let pacingTolerance = 0.15
     static let pacingRetries = 2
 
-    /// Generates chunk `index`'s audio and saves it, returning the file name and its length. Once two other chunks have
-    /// a known length, a chunk whose words a minute is more than `pacingTolerance` off their median is generated again
-    /// up to `pacingRetries` times, and the attempt nearest the median is kept.
-    private func generate(_ index: Int, words: [ScriptWord]) async throws -> (name: String, duration: TimeInterval) {
+    /// Generates chunk `index`'s audio and saves it, returning the file name, its length, and whether that length is
+    /// an estimate. Once two other chunks have a measured length, a chunk of at least `pacingMinWords` words whose words
+    /// a minute is more than `pacingTolerance` off their median is generated again up to `pacingRetries` times, and the
+    /// attempt nearest the median is kept. Attempts are measured in a scratch folder, so only the kept one reaches the
+    /// synced narration folder.
+    private func generate(_ index: Int, words: [ScriptWord]) async throws -> (name: String, duration: TimeInterval, estimated: Bool) {
         let chunk = script.chunks[index]
-        let spoken = words.filter { !$0.spoken.isEmpty }.count
-        let median = spoken >= Self.pacingMinWords ? medianWordsPerMinute(excluding: index) : nil
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let spoken = Self.spokenCount(words)
+        let fm = FileManager.default
+        let scratch = fm.temporaryDirectory.appendingPathComponent("deepwell-narration-\(UUID().uuidString)")
+        try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: scratch) }
 
-        var best: (audio: SpeechAudio, duration: TimeInterval, drift: Double)?
-        var written: SpeechAudio?
+        var median: Double?
+        var tookMedian = false
+        var best: (audio: SpeechAudio, duration: TimeInterval, estimated: Bool, drift: Double)?
         for attempt in 0...Self.pacingRetries {
             let audio: SpeechAudio
             do { audio = try await client.speak(chunk.text, model: settings.model, voice: settings.voice) }
             catch { if best == nil { throw error } else { break } }   // a failed retry keeps the best attempt so far
-            let url = fileURL(Self.fileName(forKey: chunk.key, extension: audio.fileExtension))
-            try audio.data.write(to: url, options: .atomic)
-            written = audio
+            let url = scratch.appendingPathComponent("\(attempt).\(audio.fileExtension)")
+            try audio.data.write(to: url)
             let measured = durationOf(url)
-            let duration = measured ?? Self.estimatedDuration(words)
-            guard let median, let measured else { best = (audio, duration, 0); break }
+            if !tookMedian {
+                // Taken when the first reply arrives, so chunks that finished while it was being made count.
+                median = spoken >= Self.pacingMinWords ? medianWordsPerMinute(excluding: index) : nil
+                tookMedian = true
+            }
+            guard let measured else {
+                if best == nil { best = (audio, Self.estimatedDuration(words), true, 0); break }
+                continue   // an unmeasurable retry never replaces a measured attempt
+            }
+            guard let median else { best = (audio, measured, false, 0); break }
             let drift = abs(Double(spoken) / measured * 60 - median) / median
-            if best == nil || drift < best!.drift { best = (audio, duration, drift) }
-            if drift <= Self.pacingTolerance || attempt == Self.pacingRetries { break }
+            if best == nil || drift < best!.drift { best = (audio, measured, false, drift) }
+            if drift <= Self.pacingTolerance { break }
         }
         let keep = best!
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = Self.fileName(forKey: chunk.key, extension: keep.audio.fileExtension)
-        if let written, written != keep.audio {
-            if written.fileExtension != keep.audio.fileExtension {
-                try? FileManager.default.removeItem(at: fileURL(Self.fileName(forKey: chunk.key, extension: written.fileExtension)))
-            }
-            try keep.audio.data.write(to: fileURL(name), options: .atomic)
-        }
-        return (name, keep.duration)
+        try keep.audio.data.write(to: fileURL(name), options: .atomic)
+        return (name, keep.duration, keep.estimated)
     }
 
-    /// The median words a minute of this session's other chunks that have audio and at least `pacingMinWords` words,
-    /// or `nil` while fewer than two do.
+    /// The median words a minute of this session's other ready chunks with a measured length, or `nil` while fewer than
+    /// two have one.
     private func medianWordsPerMinute(excluding index: Int) -> Double? {
         let rates: [Double] = script.chunks.indices.compactMap { i in
-            guard i != index, statuses[i] == .ready, let rec = manifest.chunks[script.chunks[i].key], rec.duration > 0 else { return nil }
-            let n = script.words[script.chunks[i].words].filter { !$0.spoken.isEmpty }.count
-            return n >= Self.pacingMinWords ? Double(n) / rec.duration * 60 : nil
+            guard i != index, statuses[i] == .ready, let rec = manifest.chunks[script.chunks[i].key],
+                  rec.estimated != true, rec.duration > 0 else { return nil }
+            return Double(Self.spokenCount(script.words[script.chunks[i].words])) / rec.duration * 60
         }.sorted()
         guard rates.count >= 2 else { return nil }
         let mid = rates.count / 2
         return rates.count.isMultiple(of: 2) ? (rates[mid - 1] + rates[mid]) / 2 : rates[mid]
     }
+
+    static func spokenCount(_ words: some Collection<ScriptWord>) -> Int { words.filter { !$0.spoken.isEmpty }.count }
 
     /// Times a chunk's words from its audio, once per session; until then (or if it fails) the estimate stands.
     private func alignIfNeeded(_ index: Int) {
@@ -481,7 +495,7 @@ public final class NarrationSession {
 
     /// About 2.6 words a second when the file's length cannot be read.
     static func estimatedDuration(_ words: [ScriptWord]) -> TimeInterval {
-        max(1, Double(words.filter { !$0.spoken.isEmpty }.count) / 2.6)
+        max(1, Double(spokenCount(words)) / 2.6)
     }
 
     public nonisolated static func audioDuration(_ url: URL) -> TimeInterval? {

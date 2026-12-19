@@ -215,6 +215,16 @@ final class GeminiNarrationTests: XCTestCase {
         }
     }
 
+    func testALongOpeningSentenceDoesNotJoinTheGeminiFastStartChunk() {
+        // About 2,500 characters: within Gemini's later limits, past OpenRouter's.
+        let opening = (1...120).map { "word\($0)" }.joined(separator: " ") + " " + String(repeating: "x", count: 1500) + "."
+        let titled = Item(type: .article, title: "Wells", author: nil)
+        let gemini = NarrationScript.build(item: titled, body: opening, pronunciations: [:], model: "gemini-3.8-flash-tts", voice: "Kore")
+        let openRouter = NarrationScript.build(item: titled, body: opening, pronunciations: [:], model: "microsoft/mai-voice-2", voice: "v")
+        XCTAssertEqual(openRouter.chunks[0].text, "Wells.")
+        XCTAssertEqual(gemini.chunks[0].words, openRouter.chunks[0].words)
+    }
+
     func testGeminiOutOfCreditsIsReportedAsSuch() {
         let msg = NarrationError.api(.gemini, 402, "RESOURCE_EXHAUSTED").errorDescription ?? ""
         XCTAssertTrue(msg.contains("out of credits"), msg)

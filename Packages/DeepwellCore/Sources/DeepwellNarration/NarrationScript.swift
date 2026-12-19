@@ -45,6 +45,8 @@ public struct NarrationScript: Equatable, Sendable {
     /// The first chunk is cut short so playback starts within a second or two.
     static let firstChunkWords = 14
     static let firstChunkSentences = 2
+    /// The first chunk is sized the same for every provider, so larger later limits never slow the start.
+    static let firstChunkLimits = ChunkLimits.openRouter
 
     // MARK: Building
 
@@ -299,8 +301,9 @@ enum Chunker {
 
     static func chunks(script: NarrationScript, blockStarts: [Int], limits: ChunkLimits) -> [Range<Int>] {
         let words = script.words
-        func fits(_ words: [ScriptWord], _ r: Range<Int>) -> Bool {
-            words[r].filter { !$0.spoken.isEmpty }.count <= limits.wordLimit && text(words, r).count <= limits.charLimit
+        let later = limits
+        func fits(_ words: [ScriptWord], _ r: Range<Int>, _ l: ChunkLimits = later) -> Bool {
+            words[r].filter { !$0.spoken.isEmpty }.count <= l.wordLimit && text(words, r).count <= l.charLimit
         }
         guard !words.isEmpty else { return [] }
         var out: [Range<Int>] = []
@@ -308,11 +311,11 @@ enum Chunker {
         // First chunk: whole sentences until it has a dozen-odd words, at most two sentences.
         var first = 0
         for (n, s) in script.sentences.enumerated() {
-            if n > 0, !fits(words, 0..<s.upperBound) { break }
+            if n > 0, !fits(words, 0..<s.upperBound, NarrationScript.firstChunkLimits) { break }
             first = s.upperBound
             if n + 1 >= NarrationScript.firstChunkSentences || first >= NarrationScript.firstChunkWords { break }
         }
-        if first == 0 { first = min(words.count, limits.wordLimit) }   // one giant sentence: cut hard
+        if first == 0 { first = min(words.count, NarrationScript.firstChunkLimits.wordLimit) }   // one giant sentence: cut hard
         out.append(0..<first)
 
         // Units after it: the rest of the first chunk's block, then each block.
@@ -324,7 +327,7 @@ enum Chunker {
         var cur: Range<Int>?
         func close() { if let c = cur { out.append(c); cur = nil } }
         for unit in units where !unit.isEmpty {
-            let pieces = fits(words, unit) ? [unit] : split(unit, script: script, fits: fits)
+            let pieces = fits(words, unit) ? [unit] : split(unit, script: script, fits: { fits($0, $1) })
             for p in pieces {
                 if let c = cur {
                     let joined = c.lowerBound..<p.upperBound
