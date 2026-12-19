@@ -69,13 +69,49 @@ public enum ItemFileUpdater {
         try update(url) { $0 = ReadingState.apply(progress: progress, to: $0, now: now) }
     }
 
+    /// Opens a book for reading without disturbing a saved position or completion date.
+    @discardableResult
+    public static func openBook(at url: URL) throws -> ItemDocument {
+        try update(url) {
+            guard $0.type == .book, $0.status == .unread else { return }
+            $0.status = .reading
+            $0.finishedAt = nil
+        }
+    }
+
+    /// Saves the current location, including backwards moves. Only the end of the last chapter
+    /// completes the book automatically, regardless of the progress percentage.
+    @discardableResult
+    public static func setBookPosition(_ position: BookPosition, reachedChapterEnd: Bool = false,
+                                       at url: URL, now: Date = Date()) throws -> ItemDocument {
+        try update(url) {
+            let chapters = $0.bookChapters
+            guard position.isValid, chapters.indices.contains(position.chapter) else { return }
+            $0.bookPosition = position
+            if reachedChapterEnd, position.chapter == chapters.count - 1 {
+                ReadingState.updateFinishedAt(&$0, becoming: .done, now: now)
+                $0.status = .done
+            } else if $0.status == .unread {
+                $0.status = .reading
+                $0.finishedAt = nil
+            }
+            $0.progress = $0.status == .done ? 1 : position.progress(in: chapters)
+        }
+    }
+
     @discardableResult
     public static func setStatus(_ status: ItemStatus, at url: URL, now: Date = Date()) throws -> ItemDocument {
         try update(url) {
             ReadingState.updateFinishedAt(&$0, becoming: status, now: now)
             $0.status = status
             if status == .done { $0.progress = 1 }
-            if status == .unread { $0.progress = 0 }
+            if status == .unread {
+                $0.progress = 0
+                $0.bookPosition = BookPosition(chapter: 0)
+            }
+            if status == .reading, $0.type == .book {
+                $0.progress = $0.bookPosition?.progress(in: $0.bookChapters) ?? 0
+            }
         }
     }
 }

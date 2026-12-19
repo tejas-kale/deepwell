@@ -26,7 +26,8 @@ public enum FrontmatterCodec {
         if let d = i.durationMinutes { lines.append("duration_minutes: \(d)") }
         lines.append("tags: [\(i.tags.map(quote).joined(separator: ", "))]")
         lines.append("status: \(i.status.rawValue)")
-        lines.append("progress: \(formatProgress(i.progress))")
+        let progress = i.type == .book ? String(i.progress) : formatProgress(i.progress)
+        lines.append("progress: \(progress)")
         if let finished = i.finishedAt { lines.append("finished_at: \(isoString(finished))") }
         if let issue = i.issueID { lines.append("issue_id: \(quote(issue))") }
         lines.append(contentsOf: i.extraFrontmatter)

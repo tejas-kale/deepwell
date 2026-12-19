@@ -53,6 +53,7 @@ public struct MarkdownBody: View {
     var annotations: AnnotationOverlay?
     /// Active jump request for an annotation passage, so `ScrollProgressView` can scroll to the passage's offset within the block.
     var scrollTarget: AnnotationScrollTarget?
+    var tracksBookPosition = false
     var onWord: (Int) -> Void = { _ in }
     var onHighlight: ((AnnotationAnchor) -> Void)?
     var onAnnotate: ((AnnotationAnchor) -> Void)?
@@ -66,6 +67,7 @@ public struct MarkdownBody: View {
     public init(blocks: [ArticleBlock], overlay: NarrationOverlay?, imageBase: URL? = nil,
                 annotations: AnnotationOverlay? = nil,
                 scrollTarget: AnnotationScrollTarget? = nil,
+                tracksBookPosition: Bool = false,
                 onHighlight: ((AnnotationAnchor) -> Void)? = nil,
                 onAnnotate: ((AnnotationAnchor) -> Void)? = nil,
                 onSelectAnnotation: ((String) -> Void)? = nil,
@@ -75,6 +77,7 @@ public struct MarkdownBody: View {
         self.imageBase = imageBase
         self.annotations = annotations
         self.scrollTarget = scrollTarget
+        self.tracksBookPosition = tracksBookPosition
         self.onHighlight = onHighlight
         self.onAnnotate = onAnnotate
         self.onSelectAnnotation = onSelectAnnotation
@@ -195,6 +198,9 @@ public struct MarkdownBody: View {
             .anchorPreference(key: AnnotationTargetAnchorKey.self, value: .bounds) { anchor in
                 guard let target = scrollTarget, target.blockIndex == i else { return nil }
                 return AnnotationTargetAnchorKey.Mark(anchor: anchor, fraction: jumpFraction ?? 0, targetID: target.id)
+            }
+            .anchorPreference(key: BookBlockAnchors.self, value: .bounds) { anchor in
+                tracksBookPosition ? [i: anchor] : [:]
             }
             .id(Self.blockID(i))
     }

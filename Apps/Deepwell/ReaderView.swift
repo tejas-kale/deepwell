@@ -78,7 +78,7 @@ struct ReaderView: View {
             case .failed(let msg):
                 Text(msg).foregroundStyle(Ayu.red).padding()
             case .ready(let doc) where doc.item.type == .book:
-                BookReaderView(item: doc.item, url: url)
+                BookReaderView(item: doc.item, url: url, onChanged: onChanged)
             case .ready(let doc) where doc.item.type == .youtube:
                 YouTubeTranscriptView(document: doc)
             case .ready(let doc) where doc.item.type == .podcast:
