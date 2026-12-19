@@ -10,7 +10,7 @@ extension LibraryFolderStore: LibraryAccessing {}
 
 /// Which items a pass may tag. The Mac tags the whole library; the phone only what it captured itself (ticket 16).
 public struct TaggingScope: Sendable, Equatable {
-    /// Item file names (e.g. `2026-11-11-title.md`) the pass is limited to; nil means every file.
+    /// Item paths relative to the library (e.g. `2026-11-11-title.md` or `books/id.md`). Nil means every file.
     public let fileNames: Set<String>?
     /// Also re-tag items that have tags but no summary (tagged before summaries existed). Mac only: the phone
     /// skips any item that already has tags, so the two devices never both tag one item.
@@ -24,7 +24,7 @@ public struct TaggingScope: Sendable, Equatable {
 
     public func includes(_ fileName: String) -> Bool { fileNames?.contains(fileName) ?? true }
     public func needsTagging(_ item: Item) -> Bool {
-        if item.type == .book { return fileNames == nil && item.summary == nil }
+        if item.type == .book { return item.summary == nil && (retagMissingSummary || item.tags.isEmpty) }
         return item.tags.isEmpty || (retagMissingSummary && item.summary == nil)
     }
 }
@@ -69,7 +69,7 @@ public actor TaggingService {
         self.now = now
     }
 
-    struct Candidate { var url: URL; var item: Item; var body: String }
+    struct Candidate { var url: URL; var fileName: String; var item: Item; var body: String }
 
     /// One pass over the library. Never throws: errors are counted and retried on a later pass.
     @discardableResult
@@ -93,7 +93,7 @@ public actor TaggingService {
                 let written = try library.withAccess { _ in try Self.apply(result, to: c.url, scope: scope) }
                 if written { summary.tagged.append(c.item.id) }
                 // Written, or tagged elsewhere meanwhile (apply re-reads the file): either way, done here.
-                if scope.fileNames != nil { summary.settled.append(c.url.lastPathComponent) }
+                if scope.fileNames != nil { summary.settled.append(c.fileName) }
                 attempts[c.item.id] = nil
                 pauseCount = 0
                 for t in result.tags {
@@ -165,18 +165,21 @@ public actor TaggingService {
         // Ticket 19: the vocabulary offered to the model never includes a renamed, merged or deleted tag.
         let ops = TagOpsLog(library: folder).load()
         s.ops = ops
-        let files = markdownFiles(in: folder)
-            + (scope.fileNames == nil ? markdownFiles(in: BookFiles.folder(in: folder)) : [])
+        let files = markdownFiles(in: folder).map { ($0, $0.lastPathComponent) }
+            + markdownFiles(in: BookFiles.folder(in: folder)).map { ($0, "\(BookFiles.folderName)/\($0.lastPathComponent)") }
         if let names = scope.fileNames {
             // A scoped file that is gone (deleted, renamed) will never need tagging here.
-            s.settled = Array(names.subtracting(files.map(\.lastPathComponent))).sorted()
+            s.settled = Array(names.subtracting(files.map { $0.1 })).sorted()
         }
-        for url in files {
+        for (url, fileName) in files {
             guard let text = try? String(contentsOf: url, encoding: .utf8), let doc = try? FrontmatterCodec.decode(text) else { continue }
             s.librarySize += 1
-            let inScope = scope.includes(url.lastPathComponent)
-            if inScope, scope.needsTagging(doc.item) { s.pending.append(Candidate(url: url, item: doc.item, body: doc.body)); continue }
-            if inScope, scope.fileNames != nil { s.settled.append(url.lastPathComponent) }
+            let inScope = scope.includes(fileName)
+            if inScope, scope.needsTagging(doc.item) {
+                s.pending.append(Candidate(url: url, fileName: fileName, item: doc.item, body: doc.body))
+                continue
+            }
+            if inScope, scope.fileNames != nil { s.settled.append(fileName) }
             // Vocabulary: summarised items only, whatever the scope (an out-of-scope untagged item adds nothing).
             if needsTagging(doc.item) { continue }
             for t in Set(ops.apply(to: doc.item.tags)) {

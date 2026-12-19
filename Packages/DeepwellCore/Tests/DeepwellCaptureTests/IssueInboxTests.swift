@@ -19,4 +19,28 @@ final class IssueInboxTests: XCTestCase {
         try Data().write(to: txt)
         XCTAssertThrowsError(try inbox.enqueue(txt))
     }
+
+    func testEPUBChoicesSurviveTheFileCopy() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("issue-inbox-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let epub = dir.appendingPathComponent("Field Notes.epub")
+        let bytes = Data("EPUB bytes".utf8)
+        try bytes.write(to: epub)
+        let inbox = IssueInbox(directory: dir.appendingPathComponent("MagazineInbox"))
+
+        let book = try inbox.enqueue(epub, kind: .book)
+        let issue = try inbox.enqueue(epub, kind: .magazine)
+        XCTAssertNotEqual(book, issue)
+
+        let reopenedInbox = IssueInbox(directory: inbox.directory)
+        let pending = reopenedInbox.pending()
+        XCTAssertEqual(Set(pending.map(\.lastPathComponent)), [book.lastPathComponent, issue.lastPathComponent])
+        XCTAssertEqual(IssueInbox.kind(of: book), .book)
+        XCTAssertEqual(IssueInbox.kind(of: issue), .magazine)
+        for file in pending {
+            XCTAssertEqual(IssueInbox.originalTitle(of: file), "Field Notes")
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+        }
+    }
 }

@@ -9,9 +9,9 @@ import DeepwellYouTube
 ///   page itself, with the user's logins. If it failed, the error is shown and Save keeps the link only.
 /// - A URL from any other app (YouTube, Podcasts, …): saved as a link; the app resolves it with the podcast and YouTube
 ///   pipelines when it next opens.
-/// - PDF/EPUB (ticket 20): copied into the app group's magazine inbox (`IssueInbox`); the app moves it into `issues/`
-///   with a pending-split marker and the Mac splits it into articles.
-/// Captures go into the app group's `CaptureInbox`. No network calls, no parsing and no tagging here.
+/// - PDF/EPUB: copied into the app group's file inbox. EPUB metadata sets the default for the Book or Magazine
+///   issue choice. The app imports books locally and hands magazines off to the Mac.
+/// Captures go into the app group's `CaptureInbox`. No network calls or tagging here.
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -32,16 +32,17 @@ final class ShareModel {
     enum Phase {
         case loading
         case ready(ShareDraft)
-        case magazine(SharedIssue)
+        case publication(SharedIssue)
         case failed(String)
         case saved
     }
 
     private(set) var phase = Phase.loading
     var canSave: Bool {
-        switch phase { case .ready, .magazine: true; default: false }
+        switch phase { case .ready, .publication: true; default: false }
     }
     var title = ""
+    var epubKind: IssueInbox.Kind = .book
     private weak var context: NSExtensionContext?
 
     init(context: NSExtensionContext?) { self.context = context }
@@ -51,14 +52,19 @@ final class ShareModel {
         let providers = (context?.inputItems as? [NSExtensionItem])?.flatMap { $0.attachments ?? [] } ?? []
         let draft = await ShareDraft.make(providers: providers, sheetTitle: item?.attributedContentText?.string)
         switch draft {
-        case .some(.magazine(let issue)): title = issue.title; phase = .magazine(issue)
+        case .some(.publication(let issue)):
+            title = issue.title
+            if issue.isEPUB {
+                epubKind = await Task.detached { IssueInbox.Kind.guess(for: issue.file, fallbackTitle: issue.title) }.value
+            }
+            phase = .publication(issue)
         case .some(.draft(let d)): title = d.payload.title; phase = .ready(d)
         case nil: phase = .failed("There's nothing here Deepwell can save. Share a web page, a link, a video or a podcast episode.")
         }
     }
 
     func save() {
-        if case .magazine(let issue) = phase { return saveIssue(issue) }
+        if case .publication(let issue) = phase { return saveIssue(issue) }
         guard case .ready(let draft) = phase else { return }
         var payload = draft.payload
         let edited = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -78,7 +84,9 @@ final class ShareModel {
     private func saveIssue(_ issue: SharedIssue) {
         let edited = title.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            try IssueInbox(directory: SharedConfig.magazineInboxDirectory).enqueue(issue.file, name: edited.isEmpty ? issue.title : edited)
+            let kind: IssueInbox.Kind = issue.isEPUB ? epubKind : .magazine
+            let name = kind == .book || edited.isEmpty ? issue.title : edited
+            try IssueInbox(directory: SharedConfig.magazineInboxDirectory).enqueue(issue.file, name: name, kind: kind)
             issue.discard()
             phase = .saved
             Task {
@@ -91,7 +99,7 @@ final class ShareModel {
     }
 
     func cancel() {
-        if case .magazine(let issue) = phase { issue.discard() }
+        if case .publication(let issue) = phase { issue.discard() }
         context?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
     }
 }
@@ -105,14 +113,14 @@ struct ShareDraft {
     /// Shown in red: extraction failed and only the link will be saved.
     var problem: String?
 
-    enum Made { case draft(ShareDraft), magazine(SharedIssue) }
+    enum Made { case draft(ShareDraft), publication(SharedIssue) }
 
     private static let issueTypes = [UTType.pdf.identifier, "org.idpf.epub-container"]
 
     static func make(providers: [NSItemProvider], sheetTitle: String?) async -> Made? {
         for p in providers {
             guard let type = issueTypes.first(where: { p.hasItemConformingToTypeIdentifier($0) }) else { continue }
-            if let issue = await SharedIssue.load(p, type: type) { return .magazine(issue) }
+            if let issue = await SharedIssue.load(p, type: type) { return .publication(issue) }
         }
         // Safari ran DeepwellPreprocessing.js: the results come as a property list.
         for p in providers where p.hasItemConformingToTypeIdentifier(UTType.propertyList.identifier) {
@@ -257,13 +265,30 @@ struct ShareSheet: View {
                                    description: Text("It joins your library the next time you open Deepwell."))
         case .failed(let message):
             ContentUnavailableView("Can't save this", systemImage: "exclamationmark.triangle", description: Text(message))
-        case .magazine(let issue):
+        case .publication(let issue):
             Form {
                 Section {
-                    TextField("Title", text: $model.title, axis: .vertical)
-                    LabeledContent("Type") { Label("Magazine issue", systemImage: "books.vertical") }
+                    if issue.isEPUB && model.epubKind == .book {
+                        LabeledContent("File", value: issue.title)
+                    } else {
+                        TextField("Title", text: $model.title, axis: .vertical)
+                    }
+                    if issue.isEPUB {
+                        Picker("Type", selection: $model.epubKind) {
+                            ForEach(IssueInbox.Kind.allCases, id: \.self) { kind in
+                                Text(kind.rawValue).tag(kind)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    } else {
+                        LabeledContent("Type") { Label("Magazine issue", systemImage: "books.vertical") }
+                    }
                 } footer: {
-                    Text("Saved as one \(issue.isEPUB ? "EPUB" : "PDF"). Your Mac splits it into articles the next time it's on; until then it shows as \"Splitting on Mac\".")
+                    if issue.isEPUB && model.epubKind == .book {
+                        Text("Open Deepwell to import and read the book on this device.")
+                    } else {
+                        Text("Saved as one \(issue.isEPUB ? "EPUB" : "PDF"). Your Mac splits it into articles the next time it's on; until then it shows as \"Splitting on Mac\".")
+                    }
                 }
             }
         case .ready(let draft):

@@ -44,27 +44,36 @@ public enum ICloudPlaceholder {
     }
 
     /// Makes sure the file at `url` exists locally. If only a placeholder exists, asks iCloud to download it
-    /// and waits (polling) until the real file appears or `timeout` passes. Returns immediately for local files.
+    /// and waits until the real file appears or `timeout` passes. `waitForArrival` also waits for the file or
+    /// its placeholder to arrive, for example when iCloud delivers a book item before its chapters.
     public static func ensureLocal(
         _ url: URL,
         downloader: UbiquitousDownloader = SystemUbiquitousDownloader(),
         timeout: TimeInterval = 60,
         pollInterval: TimeInterval = 0.2,
-        fileManager fm: FileManager = .default
+        fileManager fm: FileManager = .default,
+        waitForArrival: Bool = false
     ) async throws {
         let local = { fm.fileExists(atPath: url.path) && downloader.isDownloaded(url) }
         if local() { return }
-        if !fm.fileExists(atPath: url.path) {
-            let stub = placeholderURL(forReal: url)
-            guard fm.fileExists(atPath: stub.path) else { return } // genuinely missing: let the caller's read fail
-        }
-        try downloader.startDownloading(url)
+        let stub = placeholderURL(forReal: url)
         let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        var requested = false
+        repeat {
+            try Task.checkCancellation()
             if local() { return }
+            if !requested {
+                if fm.fileExists(atPath: url.path) || fm.fileExists(atPath: stub.path) {
+                    try downloader.startDownloading(url)
+                    requested = true
+                } else if !waitForArrival {
+                    return
+                }
+            }
+            if local() { return }
+            if Date() >= deadline { break }
             try await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
-        }
-        if local() { return }
+        } while true
         throw DownloadError.timedOut(url)
     }
 }

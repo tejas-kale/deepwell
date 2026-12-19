@@ -156,13 +156,10 @@ public enum IssueHandOff {
     @discardableResult
     public static func drain(inbox: URL, intoLibrary library: URL, device: String, now: Date = Date()) -> [Outcome] {
         let fm = FileManager.default
-        let files = ((try? fm.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil)) ?? [])
-            .filter { IssueFormat(pathExtension: $0.pathExtension) != nil }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let files = IssueInbox(directory: inbox).pending()
         var out: [Outcome] = []
-        for f in files {
-            let stem = f.deletingPathExtension().lastPathComponent
-            let title = stem.range(of: "^[0-9]+-[0-9a-f]{8}-", options: .regularExpression).map { String(stem[$0.upperBound...]) } ?? stem
+        for f in files where IssueInbox.kind(of: f) == .magazine {
+            let title = IssueInbox.originalTitle(of: f)
             guard let o = try? stage(f, title: title, intoLibrary: library, device: device, now: now) else { continue }
             try? fm.removeItem(at: f)
             out.append(o)

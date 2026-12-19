@@ -21,6 +21,7 @@ final class PhoneTagger {
     @ObservationIgnored private let store: LibraryFolderStore
     @ObservationIgnored private let settings: MobileSettings
     @ObservationIgnored private var service: (model: String, service: TaggingService)?
+    @ObservationIgnored private var runAgain = false
     @ObservationIgnored private var running: Task<TaggingService.RunSummary, Never>?
 
     private(set) var lastStatus: String? { didSet { lastStatusDate = .now } }
@@ -42,7 +43,8 @@ final class PhoneTagger {
 
     /// Foreground trigger. Cheap when nothing is waiting.
     func kick() {
-        guard !ledger.isEmpty, running == nil else { return }
+        guard !ledger.isEmpty else { return }
+        guard running == nil else { runAgain = true; return }
         Task { _ = await runOnce() }
     }
 
@@ -57,6 +59,10 @@ final class PhoneTagger {
         let summary = await task.value
         running = nil
         lastStatus = Self.describe(summary)
+        if runAgain {
+            runAgain = false
+            kick()
+        }
         return summary
     }
 

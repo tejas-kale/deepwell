@@ -245,6 +245,23 @@ final class IndexTests: XCTestCase {
         XCTAssertEqual(dl.requested.count, 1)
     }
 
+    func testEnsureLocalRequestsAChapterWhosePlaceholderArrivesLater() async throws {
+        let chapter = dir.appendingPathComponent("02-second-chapter.md")
+        let stub = ICloudPlaceholder.placeholderURL(forReal: chapter)
+        let dl = FakeDownloader { real in
+            try? Data("Chapter text".utf8).write(to: real, options: .atomic)
+        }
+        let upload = Task.detached {
+            try await Task.sleep(for: .milliseconds(100))
+            try Data().write(to: stub)
+        }
+        try await ICloudPlaceholder.ensureLocal(chapter, downloader: dl, timeout: 5, pollInterval: 0.05,
+                                                waitForArrival: true)
+        try await upload.value
+        XCTAssertEqual(dl.requested.map(\.lastPathComponent), [chapter.lastPathComponent])
+        XCTAssertEqual(try String(contentsOf: chapter, encoding: .utf8), "Chapter text")
+    }
+
     func testEnsureLocalTimesOutAndSkipsLocalFiles() async throws {
         let local = dir.appendingPathComponent("here.md")
         try "x".write(to: local, atomically: true, encoding: .utf8)

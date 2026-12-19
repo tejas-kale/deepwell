@@ -24,7 +24,7 @@ public final class CaptureLedger: @unchecked Sendable {
 
     public var isEmpty: Bool { pending.isEmpty }
 
-    /// `fileName` is the item file's name in the library folder, e.g. `2026-11-11-some-title.md`.
+    /// `fileName` is the item path relative to the library, e.g. `2026-11-11-some-title.md` or `books/id.md`.
     public func record(_ fileName: String) {
         mutate { $0.insert(fileName) }
     }

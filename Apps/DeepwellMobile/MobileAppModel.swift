@@ -12,6 +12,15 @@ import DeepwellMagazines
 final class MobileAppModel {
     enum Phase: Equatable { case opening, signedOut, ready }
 
+    struct ExistingBook: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
+
+    var bookImportFailures: String?
+    var existingBook: ExistingBook?
+    @ObservationIgnored private var queuedExistingBook: ExistingBook?
+
     private(set) var phase = Phase.opening
     private(set) var library: FocusLibrary?
     /// The last ingestion's result in words (Settings shows it), e.g. "Saved 2 items from the share sheet."
@@ -54,6 +63,9 @@ final class MobileAppModel {
                 return
             }
             if library?.location != location {
+                bookImportFailures = nil
+                existingBook = nil
+                queuedExistingBook = nil
                 library?.stop()
                 library = FocusLibrary(location: location, onSynced: { [weak self] in
                     self?.tagger.kick()
@@ -75,7 +87,7 @@ final class MobileAppModel {
         ingesting = Task {
             repeat {
                 ingestAgain = false
-                await handOffIssues()
+                await ingestPublications()
                 guard ingestor.hasPending else { continue }
                 let result = await Task.detached {
                     await ingestor.ingest(into: store) { name in await tagger.recordCapture(fileName: name) }
@@ -87,20 +99,45 @@ final class MobileAppModel {
         }
     }
 
-    /// Ticket 20: PDFs and EPUBs the Share Extension queued go into `issues/` with a pending-split marker (coordinated
-    /// copy, no parsing); the Mac splits them. A file stays queued until it is staged.
-    private func handOffIssues() async {
-        let inbox = SharedConfig.magazineInboxDirectory
-        guard FileManager.default.fileExists(atPath: inbox.path) else { return }
-        let store = store, device = SharedConfig.deviceName
-        let outcomes = await Task.detached {
-            (try? store.withAccess { IssueHandOff.drain(inbox: inbox, intoLibrary: $0, device: device) }) ?? []
+    private func ingestPublications() async {
+        let inbox = DeepwellLibrary.IssueInbox(directory: SharedConfig.magazineInboxDirectory)
+        guard FileManager.default.fileExists(atPath: inbox.directory.path), let location = library?.location else { return }
+        let store = store, device = SharedConfig.deviceName, ledger = tagger.ledger
+        let result = await Task.detached {
+            try? store.withAccess { folder in
+                MobilePublicationIngestor.drain(inbox: inbox, intoLibrary: folder, device: device) { url in
+                    ledger.record("\(BookFiles.folderName)/\(url.lastPathComponent)")
+                }
+            }
         }.value
-        guard !outcomes.isEmpty else { return }
-        library?.refresh()
-        let n = outcomes.count
-        captureStatus = n == 1 ? "Saved 1 magazine issue; your Mac splits it into articles."
-            : "Saved \(n) magazine issues; your Mac splits them into articles."
+        guard library?.location == location, let result else { return }
+        if !result.books.isEmpty || !result.magazines.isEmpty { library?.refresh() }
+        let newBooks = result.books.filter(\.isNew).count
+        if newBooks > 0 { tagger.kick() }
+
+        var messages: [String] = []
+        if newBooks > 0 { messages.append(newBooks == 1 ? "Saved 1 book." : "Saved \(newBooks) books.") }
+        let magazines = result.magazines.count
+        if magazines > 0 {
+            messages.append(magazines == 1 ? "Saved 1 magazine issue. Your Mac splits it into articles."
+                : "Saved \(magazines) magazine issues. Your Mac splits them into articles.")
+        }
+        if !result.refusals.isEmpty {
+            bookImportFailures = ([bookImportFailures].compactMap { $0 } + result.refusals).joined(separator: "\n\n")
+            messages.append(contentsOf: result.refusals)
+        }
+        messages.append(contentsOf: result.retryMessages)
+        if let duplicate = result.books.last(where: { !$0.isNew }) {
+            queuedExistingBook = ExistingBook(url: duplicate.url)
+            openQueuedBook()
+        }
+        if !messages.isEmpty { captureStatus = messages.joined(separator: " ") }
+    }
+
+    func openQueuedBook() {
+        guard bookImportFailures == nil, existingBook == nil, let queuedExistingBook else { return }
+        existingBook = queuedExistingBook
+        self.queuedExistingBook = nil
     }
 
     private static func describe(_ r: InboxIngestor.Result) -> String? {

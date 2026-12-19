@@ -267,12 +267,17 @@ final class NativeScroller: NSObject {
     /// (`force`) cancels that gesture first: `isDragging` stays true through a flick, and bailing out on it is
     /// why the #5 fix never scrolled on a phone (issue #21).
     @discardableResult
-    func scroll(to contentOffsetY: CGFloat, force: Bool = false) -> Bool {
+    func scroll(to contentOffsetY: CGFloat, force: Bool = false, animated: Bool = true) -> Bool {
         guard let sv = scrollView, contentOffsetY.isFinite else { return false }
         let inset = sv.adjustedContentInset
         let minY = -inset.top
         let maxY = max(minY, sv.contentSize.height + inset.bottom - sv.bounds.height)
         let y = min(max(contentOffsetY, minY), maxY)
+        if !animated {
+            guard abs(y - sv.contentOffset.y) > 0.5 else { return false }
+            sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: y), animated: false)
+            return true
+        }
         switch ReadAlongScroll.motion(target: y, currentOffset: sv.contentOffset.y,
                                        dragging: sv.isDragging, decelerating: sv.isDecelerating, force: force) {
         case .stay:
@@ -304,9 +309,11 @@ final class NativeScroller: NSObject {
 }
 
 /// Finds the enclosing `UIScrollView` by walking up from a zero-size view placed in the scrolled content.
-private struct ScrollViewFinder: UIViewRepresentable {
+struct ScrollViewFinder: UIViewRepresentable {
     let scroller: NativeScroller
     let onUserScroll: () -> Void
+    var onAttach: () -> Void = {}
+
     func makeUIView(context: Context) -> UIView {
         let v = UIView()
         v.isUserInteractionEnabled = false
@@ -314,7 +321,11 @@ private struct ScrollViewFinder: UIViewRepresentable {
     }
     func updateUIView(_ v: UIView, context: Context) {
         scroller.onUserScroll = onUserScroll
-        DispatchQueue.main.async { scroller.attach(Self.enclosingScrollView(of: v)) }
+        DispatchQueue.main.async {
+            guard let scrollView = Self.enclosingScrollView(of: v), scrollView !== scroller.scrollView else { return }
+            scroller.attach(scrollView)
+            onAttach()
+        }
     }
     private static func enclosingScrollView(of v: UIView) -> UIScrollView? {
         var s = v.superview

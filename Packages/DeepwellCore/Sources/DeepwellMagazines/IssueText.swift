@@ -1,5 +1,6 @@
 import Foundation
 import PDFKit
+import DeepwellLibrary
 
 public enum IssueFormat: String, Sendable {
     case pdf, epub
@@ -84,14 +85,14 @@ public struct EPUBPackage: Equatable, Sendable {
     /// The package and the plain text of each unit (`texts[i]` belongs to `units[i]`). With an `imageFolder`, each
     /// `<img>` found in the zip becomes `![alt](<imageFolder>/<zip path>)` and its zip path is listed in `images`.
     static func load(_ zip: ZipArchive, imageFolder: String? = nil, forBook: Bool = false) throws -> (package: EPUBPackage, texts: [String], images: [String]) {
-        let (parsed, base) = try packageDocument(zip)
+        let (parsed, base) = try EPUBPackageFile.packageDocument(zip)
         if forBook {
             guard parsed.isValid, !parsed.spine.isEmpty,
                   parsed.spine.allSatisfy({ parsed.manifest[$0] != nil }) else {
                 throw ZipError.corrupt("package manifest or spine")
             }
         }
-        let paths = parsed.spine.compactMap { parsed.manifest[$0] }.map { resolve($0, base: base) }
+        let paths = parsed.spine.compactMap { parsed.manifest[$0] }.map { EPUBPackageFile.resolve($0, base: base) }
 
         // Table-of-contents anchors per spine document, in table-of-contents order.
         var anchors: [String: [String]] = [:]
@@ -122,7 +123,7 @@ public struct EPUBPackage: Equatable, Sendable {
                 { src in
                     guard !src.contains(":") else { return nil }   // data: or remote: nothing in the zip to copy
                     let file = String(src.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0])
-                    let zipPath = resolve(file, base: docBase)
+                    let zipPath = EPUBPackageFile.resolve(file, base: docBase)
                     // Never a path that would land outside the image folder once copied.
                     guard zip.contains(zipPath), !zipPath.hasPrefix("/"), !zipPath.split(separator: "/").contains("..") else { return nil }
                     if !images.contains(zipPath) { images.append(zipPath) }
@@ -145,28 +146,6 @@ public struct EPUBPackage: Equatable, Sendable {
         return (package, texts, images)
     }
 
-    static func packageDocument(_ zip: ZipArchive) throws -> (parser: OPFParser, base: String) {
-        let container = try zip.read("META-INF/container.xml")
-        guard let opfPath = SimpleXML.firstAttribute("full-path", ofElement: "rootfile", in: container) else { throw ZipError.missing("rootfile") }
-        let parsed = OPFParser.parse(try zip.read(opfPath))
-        return (parsed, (opfPath as NSString).deletingLastPathComponent)
-    }
-
-    /// An href from the OPF, nav or NCX (percent-encoded, relative to that file's folder) as a path inside the zip.
-    static func resolve(_ href: String, base: String) -> String {
-        let decoded = href.removingPercentEncoding ?? href
-        // `standardizingPath` leaves ".." alone in a relative path, and zip paths are relative: fold it by hand.
-        var parts: [Substring] = []
-        for c in (base.isEmpty ? decoded : base + "/" + decoded).split(separator: "/") {
-            switch c {
-            case ".": continue
-            case "..": if parts.isEmpty || parts.last == ".." { parts.append(c) } else { parts.removeLast() }
-            default: parts.append(c)
-            }
-        }
-        return parts.joined(separator: "/")
-    }
-
     /// Where the table of contents points, in its order: the nav document's `toc` list, else the NCX `navMap`.
     static func tocTargets(_ zip: ZipArchive, parsed: OPFParser, base: String)
         -> [(path: String, fragment: String?, title: String?)] {
@@ -176,18 +155,18 @@ public struct EPUBPackage: Equatable, Sendable {
                 let parts = link.href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
                 guard let file = parts.first, !file.isEmpty else { return nil }   // "#x": inside the TOC file itself
                 let fragment = parts.count > 1 ? (parts[1].removingPercentEncoding ?? parts[1]) : nil
-                return (resolve(file, base: tocBase), fragment, link.title)
+                return (EPUBPackageFile.resolve(file, base: tocBase), fragment, link.title)
             }
         }
         if let href = parsed.navHref {
-            let path = resolve(href, base: base)
+            let path = EPUBPackageFile.resolve(href, base: base)
             if let d = try? zip.read(path) {
                 let found = targets(EPUBSections.navTocLinks(String(decoding: d, as: UTF8.self)), tocPath: path)
                 if !found.isEmpty { return found }
             }
         }
         if let href = parsed.ncxHref {
-            let path = resolve(href, base: base)
+            let path = EPUBPackageFile.resolve(href, base: base)
             if let d = try? zip.read(path) { return targets(NCXParser.parse(d), tocPath: path) }
         }
         return []
@@ -311,86 +290,6 @@ final class NCXParser: NSObject, XMLParserDelegate {
         case "navMap": inNavMap = false
         case "navPoint" where !points.isEmpty: points.removeLast()
         case "navLabel": inLabel = false
-        default: break
-        }
-    }
-}
-
-enum SimpleXML {
-    final class AttrFinder: NSObject, XMLParserDelegate {
-        let attr: String, element: String
-        var found: String?
-        init(_ a: String, _ e: String) { attr = a; element = e }
-        func parser(_ p: XMLParser, didStartElement n: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String]) {
-            if found == nil, n == element || n.hasSuffix(":" + element), let v = a[attr] { found = v; p.abortParsing() }
-        }
-    }
-    static func firstAttribute(_ attr: String, ofElement el: String, in data: Data) -> String? {
-        let f = AttrFinder(attr, el); let p = XMLParser(data: data); p.delegate = f; p.parse(); return f.found
-    }
-}
-
-struct EPUBMetadata: Equatable, Sendable {
-    var creators: [String] = []
-    var identifiers: [String] = []
-    var publisher: String?
-    var description: String?
-    var subjects: [String] = []
-}
-
-final class OPFParser: NSObject, XMLParserDelegate {
-    var manifest: [String: String] = [:], spine: [String] = [], title: String?
-    var metadata = EPUBMetadata()
-    var isValid = false
-    /// The EPUB 3 nav document (properties="nav") and the NCX, as hrefs relative to the OPF.
-    var navHref: String?, ncxHref: String?
-    private var field: Substring?
-    private var buffer = ""
-    private var inMetadata = false
-
-    static func parse(_ data: Data) -> OPFParser {
-        let delegate = OPFParser()
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        delegate.isValid = parser.parse()
-        return delegate
-    }
-
-    func parser(_ p: XMLParser, didStartElement n: String, namespaceURI: String?, qualifiedName: String?,
-                attributes a: [String: String]) {
-        let local = n.split(separator: ":").last
-        if local == "item", let id = a["id"], let href = a["href"] {
-            manifest[id] = href
-            if a["properties"]?.split(separator: " ").contains("nav") == true { navHref = href }
-            if a["media-type"] == "application/x-dtbncx+xml" { ncxHref = href }
-        } else if local == "itemref", let r = a["idref"], a["linear"] != "no" {
-            spine.append(r)
-        } else if local == "metadata" {
-            inMetadata = true
-        } else if inMetadata, field == nil, let local,
-                  ["title", "identifier", "creator", "description", "publisher", "subject"].contains(local) {
-            field = local
-            buffer = ""
-            if local == "identifier", let scheme = a["opf:scheme"] ?? a["scheme"] { buffer = scheme + ":" }
-        }
-    }
-
-    func parser(_ p: XMLParser, foundCharacters s: String) { if field != nil { buffer += s } }
-
-    func parser(_ p: XMLParser, didEndElement n: String, namespaceURI: String?, qualifiedName: String?) {
-        let local = n.split(separator: ":").last
-        if local == "metadata" { inMetadata = false }
-        guard let field, local == field else { return }
-        self.field = nil
-        let text = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        switch field {
-        case "title": if title == nil { title = text }
-        case "identifier": metadata.identifiers.append(text)
-        case "creator": metadata.creators.append(text)
-        case "description": if metadata.description == nil { metadata.description = text }
-        case "publisher": if metadata.publisher == nil { metadata.publisher = text }
-        case "subject": metadata.subjects.append(text)
         default: break
         }
     }

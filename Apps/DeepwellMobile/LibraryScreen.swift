@@ -117,7 +117,7 @@ struct LibraryScreen: View {
         Menu {
             Picker("Type", selection: $library.filter.type) {
                 Text("All Types").tag(ItemType?.none)
-                ForEach(ItemType.allCases.filter { $0 != .book }, id: \.self) { t in
+                ForEach(ItemType.allCases, id: \.self) { t in
                     Label(t.libraryTitle, systemImage: t.symbol).tag(ItemType?.some(t))
                 }
             }
