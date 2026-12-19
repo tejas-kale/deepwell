@@ -140,12 +140,36 @@ public final class NarrationSession {
         url.deletingPathExtension().appendingPathExtension("narration")
     }
 
-    public init(item: Item, body: String, folder: URL, settings: NarrationSettings, pronunciations: [String: String],
-                keys: APIKeyStore, transport: HTTPTransport = URLSessionTransport(), transcriber: Transcriber?,
-                durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
-                retryDelays: [TimeInterval] = [1, 2, 4]) {
-        self.script = NarrationScript.build(item: item, body: body, pronunciations: pronunciations,
-                                            model: settings.model, voice: settings.voice)
+    /// `<chapter file name without .md>.narration`, inside the book's asset folder.
+    public nonisolated static func folder(forBookChapter chapter: BookChapter, itemFile url: URL) -> URL? {
+        BookFiles.chapterURL(chapter, itemURL: url).map { folder(forItemFile: $0) }
+    }
+
+    public convenience init(item: Item, body: String, folder: URL, settings: NarrationSettings, pronunciations: [String: String],
+                            keys: APIKeyStore, transport: HTTPTransport = URLSessionTransport(), transcriber: Transcriber?,
+                            durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
+                            retryDelays: [TimeInterval] = [1, 2, 4]) {
+        let script = NarrationScript.build(item: item, body: body, pronunciations: pronunciations,
+                                           model: settings.model, voice: settings.voice)
+        self.init(script: script, folder: folder, settings: settings, keys: keys, transport: transport,
+                  transcriber: transcriber, durationOf: durationOf, retryDelays: retryDelays)
+    }
+
+    public convenience init(chapterTitle: String, chapterBody: String, folder: URL, settings: NarrationSettings,
+                            pronunciations: [String: String], keys: APIKeyStore,
+                            transport: HTTPTransport = URLSessionTransport(), transcriber: Transcriber?,
+                            durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
+                            retryDelays: [TimeInterval] = [1, 2, 4]) {
+        let script = NarrationScript.buildChapter(title: chapterTitle, body: chapterBody, pronunciations: pronunciations,
+                                                  model: settings.model, voice: settings.voice)
+        self.init(script: script, folder: folder, settings: settings, keys: keys, transport: transport,
+                  transcriber: transcriber, durationOf: durationOf, retryDelays: retryDelays)
+    }
+
+    private init(script: NarrationScript, folder: URL, settings: NarrationSettings, keys: APIKeyStore,
+                 transport: HTTPTransport, transcriber: Transcriber?,
+                 durationOf: @escaping (URL) -> TimeInterval?, retryDelays: [TimeInterval]) {
+        self.script = script
         self.folder = folder
         self.settings = settings
         self.statuses = Array(repeating: .missing, count: script.chunks.count)

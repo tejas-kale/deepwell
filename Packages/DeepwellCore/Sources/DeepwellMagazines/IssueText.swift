@@ -79,6 +79,8 @@ public struct EPUBPackage: Equatable, Sendable {
     var metadata: EPUBMetadata = EPUBMetadata()
     var chapterTitles: [String?] = []
     var frontMatter: [Bool] = []
+    /// Path inside the zip for the book's cover image, if found.
+    var coverImagePath: String?
 
     public static func parse(_ zip: ZipArchive) throws -> EPUBPackage { try load(zip).package }
 
@@ -107,7 +109,8 @@ public struct EPUBPackage: Equatable, Sendable {
 
         var units: [EPUBUnit] = [], texts: [String] = [], images: [String] = []
         var chapterTitles: [String?] = [], frontMatter: [Bool] = []
-        for path in paths {
+        var firstSpineImage: String?
+        for (spineIndex, path) in paths.enumerated() {
             let html: String
             if forBook {
                 guard let text = String(data: try zip.read(path), encoding: .utf8),
@@ -119,6 +122,9 @@ public struct EPUBPackage: Equatable, Sendable {
                 html = (try? zip.read(path)).map { String(decoding: $0, as: UTF8.self) } ?? ""
             }
             let docBase = (path as NSString).deletingLastPathComponent
+            if spineIndex == 0, firstSpineImage == nil {
+                firstSpineImage = Self.firstImagePath(in: html, docBase: docBase, zip: zip)
+            }
             let link: ((String) -> String?)? = imageFolder.map { folder in
                 { src in
                     guard !src.contains(":") else { return nil }   // data: or remote: nothing in the zip to copy
@@ -141,9 +147,49 @@ public struct EPUBPackage: Equatable, Sendable {
                 texts.append(HTMLText.plain(part.html, imageLink: link))
             }
         }
+        let coverImagePath = Self.resolveCoverPath(parsed: parsed, base: base, firstSpineImage: firstSpineImage, zip: zip)
         let package = EPUBPackage(title: parsed.title, spinePaths: paths, units: units,
-                                  metadata: parsed.metadata, chapterTitles: chapterTitles, frontMatter: frontMatter)
+                                  metadata: parsed.metadata, chapterTitles: chapterTitles, frontMatter: frontMatter,
+                                  coverImagePath: coverImagePath)
         return (package, texts, images)
+    }
+
+    private static func validZipPath(_ path: String, in zip: ZipArchive) -> String? {
+        guard !path.isEmpty, !path.hasPrefix("/"), !path.split(separator: "/").contains(".."),
+              zip.contains(path) else { return nil }
+        return path
+    }
+
+    private static func resolveCoverPath(parsed: OPFParser, base: String, firstSpineImage: String?, zip: ZipArchive) -> String? {
+        if let href = parsed.coverImageHref,
+           let resolved = validZipPath(EPUBPackageFile.resolve(href, base: base), in: zip) {
+            return resolved
+        }
+        if let id = parsed.coverMetaID, let href = parsed.manifest[id],
+           let resolved = validZipPath(EPUBPackageFile.resolve(href, base: base), in: zip) {
+            return resolved
+        }
+        if let firstSpineImage, let resolved = validZipPath(firstSpineImage, in: zip) {
+            return resolved
+        }
+        return nil
+    }
+
+    /// First local image referenced by `<img src="...">` or `<image (xlink:)?href="...">` in a spine document.
+    private static func firstImagePath(in html: String, docBase: String, zip: ZipArchive) -> String? {
+        let pattern = #"<(?:img\b[^>]*?\ssrc|image\b[^>]*?\s(?:xlink:)?href)\s*=\s*(?:"([^"]*)"|'([^']*)')"#
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let ns = html as NSString
+        for match in re.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+            let range = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+            guard range.location != NSNotFound else { continue }
+            let raw = EPUBSections.decodeAttribute(ns.substring(with: range))
+            guard !raw.contains(":") else { continue }
+            let file = String(raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0])
+            let resolved = EPUBPackageFile.resolve(file, base: docBase)
+            if let valid = validZipPath(resolved, in: zip) { return valid }
+        }
+        return nil
     }
 
     /// Where the table of contents points, in its order: the nav document's `toc` list, else the NCX `navMap`.

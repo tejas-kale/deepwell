@@ -55,6 +55,18 @@ public struct NarrationScript: Equatable, Sendable {
         var b = Builder(pronunciations: Pronouncer(pronunciations))
         b.intro(item)
         for (i, block) in ArticleBlocks.blocks(for: body, title: item.title).enumerated() { b.block(block, index: i) }
+        return finish(builder: &b, model: model, voice: voice)
+    }
+
+    /// Builds a narration script for a single book chapter only, matching `ArticleBlocks.blocks(for: body, title: title)`.
+    public static func buildChapter(title: String, body: String, pronunciations: [String: String], model: String, voice: String) -> NarrationScript {
+        var b = Builder(pronunciations: Pronouncer(pronunciations))
+        b.chapterIntro(title)
+        for (i, block) in ArticleBlocks.blocks(for: body, title: title).enumerated() { b.block(block, index: i) }
+        return finish(builder: &b, model: model, voice: voice)
+    }
+
+    private static func finish(builder b: inout Builder, model: String, voice: String) -> NarrationScript {
         b.endSentence()
         var script = NarrationScript(words: b.words, sentences: b.sentences, chunks: [])
         script.chunks = Chunker.chunks(script: script, blockStarts: b.blockStarts).map { range in
@@ -95,6 +107,14 @@ private struct Builder {
         guard !text.isEmpty else { return }
         blockStarts.append(words.count)
         add(tokens: Self.tokens(text).map { ($0.0, nil) })
+        endSentence()
+    }
+
+    mutating func chapterIntro(_ title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        blockStarts.append(words.count)
+        add(tokens: Self.tokens(Self.terminated(trimmed)).map { ($0.0, nil) })
         endSentence()
     }
 

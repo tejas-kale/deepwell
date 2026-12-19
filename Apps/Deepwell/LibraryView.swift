@@ -129,7 +129,9 @@ struct LibraryView: View {
                 if model.section == .annotations, let annotationsModel = model.annotationsModel {
                     LibraryAnnotationsView(model: annotationsModel) { hit in
                         if let anchor = hit.annotation.anchor {
-                            pendingAnnotationTarget = AnnotationScrollTarget(blockIndex: anchor.blockIndex, annotationID: hit.annotation.id)
+                            pendingAnnotationTarget = AnnotationScrollTarget(blockIndex: anchor.blockIndex,
+                                                                             annotationID: hit.annotation.id,
+                                                                             chapter: anchor.chapter)
                         } else {
                             pendingAnnotationTarget = nil
                         }
@@ -364,7 +366,10 @@ private struct ItemList: View {
 
     var body: some View {
         List(model.items, id: \.relativePath, selection: $selection) { entry in
-            ItemRow(entry: entry, typeSymbol: entry.item.type.symbol)
+            let coverURL = entry.coverFileName.flatMap {
+                BookFiles.coverURL(forItemAt: model.fileURL(for: entry), coverName: $0)
+            }
+            ItemRow(entry: entry, typeSymbol: entry.item.type.symbol, coverURL: coverURL)
                 .contextMenu { Button("Delete…", role: .destructive) { deleting = entry } }
                 .tag(entry.relativePath)
         }

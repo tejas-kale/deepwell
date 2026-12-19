@@ -1,14 +1,14 @@
 import Foundation
 
 extension ItemType {
-    /// Saved articles and extracted magazine articles support highlights and notes;
+    /// Saved articles, extracted magazine articles and books support highlights and notes;
     /// transcripts, podcasts and original magazine files do not.
     public var supportsAnnotations: Bool {
-        self == .article || self == .magazineArticle
+        self == .article || self == .magazineArticle || self == .book
     }
 }
 
-/// Location of a highlighted passage inside an article's parsed `ArticleBlocks`.
+/// Location of a highlighted passage inside an article's or book chapter's parsed `ArticleBlocks`.
 /// Offsets are `Character` indices within the block's rendered `ArticleBlocks.attributed(_:)` text,
 /// matching the indexing used by narration.
 public struct AnnotationAnchor: Codable, Equatable, Hashable, Sendable {
@@ -16,12 +16,15 @@ public struct AnnotationAnchor: Codable, Equatable, Hashable, Sendable {
     public var start: Int
     public var end: Int
     public var quote: String
+    /// Zero-based chapter index for book annotations; nil for articles and legacy files.
+    public var chapter: Int?
 
-    public init(blockIndex: Int, start: Int, end: Int, quote: String) {
+    public init(blockIndex: Int, start: Int, end: Int, quote: String, chapter: Int? = nil) {
         self.blockIndex = blockIndex
         self.start = start
         self.end = end
         self.quote = quote
+        self.chapter = chapter
     }
 
     public var range: Range<Int>? {
@@ -98,6 +101,7 @@ public struct AnnotationDocument: Codable, Equatable, Sendable {
             case (.some, nil):
                 return false
             case (.some(let aa), .some(let ba)):
+                if (aa.chapter ?? -1) != (ba.chapter ?? -1) { return (aa.chapter ?? -1) < (ba.chapter ?? -1) }
                 if aa.blockIndex != ba.blockIndex { return aa.blockIndex < ba.blockIndex }
                 if aa.start != ba.start { return aa.start < ba.start }
                 if a.createdAt != b.createdAt { return a.createdAt < b.createdAt }

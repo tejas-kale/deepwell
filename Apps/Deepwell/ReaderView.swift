@@ -40,6 +40,7 @@ struct ReaderView: View {
     @State private var annotationsModel: ArticleAnnotationsModel?
     @State private var showAnnotations = false
     @State private var editingAnnotation: Annotation?
+    @State private var bookListenTrigger = 0
     private var openRouter: OpenRouterAccount { .shared }
     private var gemini: GeminiAccount { .shared }
 
@@ -78,7 +79,26 @@ struct ReaderView: View {
             case .failed(let msg):
                 Text(msg).foregroundStyle(Ayu.red).padding()
             case .ready(let doc) where doc.item.type == .book:
-                BookReaderView(item: doc.item, url: url, onChanged: onChanged)
+                BookReaderView(
+                    item: doc.item,
+                    url: url,
+                    annotationsModel: annotationsModel,
+                    onEditAnnotation: { editingAnnotation = $0 },
+                    onAnnotationsChanged: onChanged,
+                    makeNarrationSession: hasSpeechKey ? { chapterTitle, chapterBody, folder in
+                        NarrationSession(
+                            chapterTitle: chapterTitle,
+                            chapterBody: chapterBody,
+                            folder: folder,
+                            settings: Preferences.shared.narration,
+                            pronunciations: PronunciationStore(libraryFolder: libraryFolder).merged(),
+                            keys: speechKeys,
+                            transcriber: AppleSpeechTranscriber(locale: Locale(identifier: "en-US"))
+                        )
+                    } : nil,
+                    listenTrigger: bookListenTrigger,
+                    onChanged: onChanged
+                )
             case .ready(let doc) where doc.item.type == .youtube:
                 YouTubeTranscriptView(document: doc)
             case .ready(let doc) where doc.item.type == .podcast:
@@ -130,12 +150,18 @@ struct ReaderView: View {
         .task { await load() }
         .onChange(of: annotationsRevision) { annotationsModel?.reload() }
         .onChange(of: initialAnnotationTarget) { _, target in
-            if let target { annotationsModel?.jumpTo(blockIndex: target.blockIndex, annotationID: target.annotationID) }
+            if let target {
+                annotationsModel?.jumpTo(blockIndex: target.blockIndex, annotationID: target.annotationID, chapter: target.chapter)
+            }
         }
         .onChange(of: showIssue) { if showIssue { narration?.stop() } }
         .sheet(isPresented: $showAnnotations) {
             if let annotationsModel {
-                ArticleAnnotationsSheet(model: annotationsModel) { ann in
+                let chapters: [BookChapter] = {
+                    if case .ready(let doc) = phase { return doc.item.bookChapters }
+                    return []
+                }()
+                ArticleAnnotationsSheet(model: annotationsModel, chapters: chapters) { ann in
                     annotationsModel.jumpTo(ann)
                 }
                 .ayuTheme()
@@ -161,7 +187,13 @@ struct ReaderView: View {
             .ayuTheme()
         }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellListen)) { _ in
-            if case .ready(let doc) = phase, canListen(doc), hasSpeechKey { listen() }
+            if case .ready(let doc) = phase, hasSpeechKey {
+                if doc.item.type == .book {
+                    bookListenTrigger += 1
+                } else if canListen(doc) {
+                    listen()
+                }
+            }
         }
         .onDisappear { narration?.stop(); saveTask?.cancel(); flush() }
     }
@@ -241,7 +273,9 @@ struct ReaderView: View {
             if doc.item.type.supportsAnnotations {
                 let model = ArticleAnnotationsModel(itemID: doc.item.id, library: libraryFolder, index: index)
                 if let initialAnnotationTarget {
-                    model.jumpTo(blockIndex: initialAnnotationTarget.blockIndex, annotationID: initialAnnotationTarget.annotationID)
+                    model.jumpTo(blockIndex: initialAnnotationTarget.blockIndex,
+                                 annotationID: initialAnnotationTarget.annotationID,
+                                 chapter: initialAnnotationTarget.chapter)
                 }
                 annotationsModel = model
             }

@@ -180,4 +180,27 @@ final class AnnotationWorkflowTests: XCTestCase {
         XCTAssertLessThanOrEqual(endPassageY, endOffset + viewport)
         XCTAssertGreaterThan(endOffset, startOffset + viewport)
     }
+
+    @MainActor
+    func testBookAnnotationsOverlayScopesToChapterAndJumpCarriesChapter() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dw-ui-book-ann-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let model = ArticleAnnotationsModel(itemID: "book-1", library: dir)
+        let h0 = try XCTUnwrap(model.addHighlight(anchor: AnnotationAnchor(blockIndex: 0, start: 0, end: 5, quote: "First", chapter: 0)))
+        let h2 = try XCTUnwrap(model.addHighlight(anchor: AnnotationAnchor(blockIndex: 0, start: 0, end: 5, quote: "Third", chapter: 2)))
+
+        let ch0Overlay = model.overlay(forChapter: 0)
+        XCTAssertEqual(ch0Overlay.spansByBlock[0]?.map(\.annotationID), [h0.id])
+        let ch1Overlay = model.overlay(forChapter: 1)
+        XCTAssertTrue(ch1Overlay.spansByBlock.isEmpty)
+        let ch2Overlay = model.overlay(forChapter: 2)
+        XCTAssertEqual(ch2Overlay.spansByBlock[0]?.map(\.annotationID), [h2.id])
+
+        model.jumpTo(h2)
+        XCTAssertEqual(model.scrollTarget?.chapter, 2)
+        XCTAssertEqual(model.scrollTarget?.blockIndex, 0)
+        XCTAssertEqual(model.scrollTarget?.annotationID, h2.id)
+    }
 }

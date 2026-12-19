@@ -21,4 +21,14 @@ public enum BookFiles {
         guard name.hasSuffix(".md"), !name.hasPrefix("."), !name.contains("/") else { return nil }
         return assets(forItemAt: itemURL).appendingPathComponent(name)
     }
+
+    public static func coverURL(forItemAt itemURL: URL, coverName: String) -> URL? {
+        guard !coverName.isEmpty, !coverName.hasPrefix("."), !coverName.contains("/") else { return nil }
+        return assets(forItemAt: itemURL).appendingPathComponent(coverName)
+    }
+
+    public static func coverURL(forItem item: Item, at itemURL: URL) -> URL? {
+        guard let name = item.bookDetails?.cover else { return nil }
+        return coverURL(forItemAt: itemURL, coverName: name)
+    }
 }

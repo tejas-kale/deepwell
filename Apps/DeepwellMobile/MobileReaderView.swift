@@ -47,7 +47,27 @@ struct MobileReaderView: View {
             case .failed(let msg):
                 ContentUnavailableView("Can't open this item", systemImage: "exclamationmark.icloud", description: Text(msg))
             case .ready(let doc) where doc.item.type == .book:
-                BookReaderView(item: doc.item, url: url, onChanged: onChanged)
+                BookReaderView(
+                    item: doc.item,
+                    url: url,
+                    annotationsModel: annotationsModel,
+                    onEditAnnotation: { editingAnnotation = $0 },
+                    onAnnotationsChanged: onChanged,
+                    makeNarrationSession: hasSpeechKey ? { chapterTitle, chapterBody, folder in
+                        model.settings.reloadKeys()
+                        let speechAccount = model.settings.speechAccount(for: model.settings.narration.provider)
+                        return NarrationSession(
+                            chapterTitle: chapterTitle,
+                            chapterBody: chapterBody,
+                            folder: folder,
+                            settings: model.settings.narration,
+                            pronunciations: PronunciationStore(libraryFolder: libraryFolder).merged(),
+                            keys: speechAccount.store,
+                            transcriber: NarrationTranscribers.bestAvailable(locale: Locale(identifier: "en-US"))
+                        )
+                    } : nil,
+                    onChanged: onChanged
+                )
             case .ready(let doc) where doc.item.type == .youtube:
                 YouTubeTranscriptView(document: doc)
             case .ready(let doc) where doc.item.type == .podcast:
@@ -94,11 +114,17 @@ struct MobileReaderView: View {
         .task { await load() }
         .onChange(of: annotationsRevision) { annotationsModel?.reload() }
         .onChange(of: initialAnnotationTarget) { _, target in
-            if let target { annotationsModel?.jumpTo(blockIndex: target.blockIndex, annotationID: target.annotationID) }
+            if let target {
+                annotationsModel?.jumpTo(blockIndex: target.blockIndex, annotationID: target.annotationID, chapter: target.chapter)
+            }
         }
         .sheet(isPresented: $showAnnotations) {
             if let annotationsModel {
-                ArticleAnnotationsSheet(model: annotationsModel) { ann in
+                let chapters: [BookChapter] = {
+                    if case .ready(let doc) = phase { return doc.item.bookChapters }
+                    return []
+                }()
+                ArticleAnnotationsSheet(model: annotationsModel, chapters: chapters) { ann in
                     annotationsModel.jumpTo(ann)
                 }
                 .ayuTheme()
@@ -237,7 +263,9 @@ struct MobileReaderView: View {
             if doc.item.type.supportsAnnotations {
                 let annModel = ArticleAnnotationsModel(itemID: doc.item.id, library: libraryFolder, index: index)
                 if let initialAnnotationTarget {
-                    annModel.jumpTo(blockIndex: initialAnnotationTarget.blockIndex, annotationID: initialAnnotationTarget.annotationID)
+                    annModel.jumpTo(blockIndex: initialAnnotationTarget.blockIndex,
+                                    annotationID: initialAnnotationTarget.annotationID,
+                                    chapter: initialAnnotationTarget.chapter)
                 }
                 annotationsModel = annModel
             }

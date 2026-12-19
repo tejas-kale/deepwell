@@ -104,18 +104,46 @@ public struct AnnotationNoteEditor: View {
     }
 }
 
-/// Lists and edits annotations scoped strictly to the currently open article.
+/// Lists and edits annotations scoped strictly to the currently open article or book.
 public struct ArticleAnnotationsSheet: View {
     let model: ArticleAnnotationsModel
+    let chapters: [BookChapter]
     let onJump: (Annotation) -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var addingArticleNote = false
     @State private var editing: Annotation?
 
-    public init(model: ArticleAnnotationsModel, onJump: @escaping (Annotation) -> Void) {
+    public init(model: ArticleAnnotationsModel, chapters: [BookChapter] = [], onJump: @escaping (Annotation) -> Void) {
         self.model = model
+        self.chapters = chapters
         self.onJump = onJump
+    }
+
+    private var isBook: Bool { !chapters.isEmpty }
+    private var wholeItemNoteLabel: String { isBook ? "Book Note" : "Article Note" }
+
+    private struct ChapterGroup: Identifiable {
+        let id: Int
+        let title: String
+        let annotations: [Annotation]
+    }
+
+    private var bookNotes: [Annotation] {
+        model.annotations.filter { $0.anchor == nil }
+    }
+
+    private var chapterGroups: [ChapterGroup] {
+        var grouped: [Int: [Annotation]] = [:]
+        for ann in model.annotations {
+            guard let anchor = ann.anchor else { continue }
+            let chapter = anchor.chapter ?? 0
+            grouped[chapter, default: []].append(ann)
+        }
+        return grouped.keys.sorted().map { chapter in
+            let title = chapters.indices.contains(chapter) ? chapters[chapter].title : "Chapter \(chapter + 1)"
+            return ChapterGroup(id: chapter, title: title, annotations: grouped[chapter] ?? [])
+        }
     }
 
     public var body: some View {
@@ -125,9 +153,28 @@ public struct ArticleAnnotationsSheet: View {
                     ContentUnavailableView {
                         Label("No annotations yet", systemImage: "highlighter")
                     } description: {
-                        Text("Select a passage in the article and choose Highlight, or add a note for the whole article.")
+                        Text(isBook
+                             ? "Select a passage in the book and choose Highlight, or add a note for the whole book."
+                             : "Select a passage in the article and choose Highlight, or add a note for the whole article.")
                     } actions: {
-                        Button("Add Article Note") { addingArticleNote = true }
+                        Button("Add \(wholeItemNoteLabel)") { addingArticleNote = true }
+                    }
+                } else if isBook {
+                    List {
+                        if !bookNotes.isEmpty {
+                            Section("Book notes") {
+                                ForEach(bookNotes) { ann in
+                                    annotationRow(ann)
+                                }
+                            }
+                        }
+                        ForEach(chapterGroups) { group in
+                            Section(group.title) {
+                                ForEach(group.annotations) { ann in
+                                    annotationRow(ann)
+                                }
+                            }
+                        }
                     }
                 } else {
                     List {
@@ -144,7 +191,7 @@ public struct ArticleAnnotationsSheet: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { addingArticleNote = true } label: {
-                        Label("Add Article Note", systemImage: "note.text.badge.plus")
+                        Label("Add \(wholeItemNoteLabel)", systemImage: "note.text.badge.plus")
                     }
                 }
                 ToolbarItem(placement: .cancellationAction) {
@@ -152,7 +199,7 @@ public struct ArticleAnnotationsSheet: View {
                 }
             }
             .sheet(isPresented: $addingArticleNote) {
-                AnnotationNoteEditor(title: "Article Note") { text in
+                AnnotationNoteEditor(title: wholeItemNoteLabel) { text in
                     if model.addArticleNote(text) == nil {
                         return model.errorMessage ?? "Could not save note."
                     }
@@ -161,7 +208,7 @@ public struct ArticleAnnotationsSheet: View {
             }
             .sheet(item: $editing) { ann in
                 AnnotationNoteEditor(
-                    title: ann.isArticleNote ? "Edit Article Note" : "Edit Highlight Note",
+                    title: ann.isArticleNote ? "Edit \(wholeItemNoteLabel)" : "Edit Highlight Note",
                     quote: ann.anchor?.quote,
                     initialNote: ann.note ?? "",
                     onSave: { text in
@@ -202,7 +249,7 @@ public struct ArticleAnnotationsSheet: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                Label("Article note", systemImage: "doc.text")
+                Label(isBook ? "Book note" : "Article note", systemImage: isBook ? "book.closed" : "doc.text")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
@@ -248,13 +295,21 @@ public struct LibraryAnnotationsView: View {
         !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private func itemTypeSymbol(_ type: ItemType) -> String {
+        switch type {
+        case .magazineArticle: "newspaper"
+        case .book: "book.closed"
+        default: "doc.text"
+        }
+    }
+
     public var body: some View {
         List {
             ForEach(model.results) { entry in
                 Button { onOpen(entry) } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
-                            Image(systemName: entry.itemType == .magazineArticle ? "newspaper" : "doc.text")
+                            Image(systemName: itemTypeSymbol(entry.itemType))
                                 .foregroundStyle(.secondary)
                             Text(entry.itemTitle)
                                 .font(.caption.weight(.semibold))

@@ -2,6 +2,7 @@ import SwiftUI
 import DeepwellUI
 import DeepwellModel
 import DeepwellIndex
+import DeepwellLibrary
 
 /// Ticket 19: every capture, with type / status / tag filters and full-text search over this device's index, opening
 /// the same reader as the other tabs. The Tags button opens the shared curation screen (`TagsView`): rename, merge,
@@ -85,8 +86,11 @@ struct LibraryScreen: View {
     }
 
     private func row(_ e: IndexedItem) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ItemRow(entry: e, typeSymbol: e.item.type.symbol)
+        let coverURL = e.coverFileName.flatMap {
+            BookFiles.coverURL(forItemAt: library.fileURL(for: e), coverName: $0)
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            ItemRow(entry: e, typeSymbol: e.item.type.symbol, coverURL: coverURL)
             if e.item.needsTranscript { TranscriptPendingLabel().padding(.leading, 36) }
         }
     }

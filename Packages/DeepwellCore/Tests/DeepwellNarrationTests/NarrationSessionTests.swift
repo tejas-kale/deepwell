@@ -451,4 +451,50 @@ final class NarrationSessionTests: XCTestCase {
         let plain = Array(ArticleBlocks.plainText(blocks[loc.block].inlineMarkdown!))
         XCTAssertEqual(String(plain[loc.range]), "[Belief")
     }
+
+    func testBookChapterNarrationBuildsScriptFromOneChapterOnly() async throws {
+        let booksDir = library.appendingPathComponent("books", isDirectory: true)
+        let assetsDir = booksDir.appendingPathComponent("book-99", isDirectory: true)
+        try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+        let ch1 = BookChapter(title: "The Orchard", fileName: "01-the-orchard.md", wordCount: 6)
+        let ch2 = BookChapter(title: "The Meadow", fileName: "02-the-meadow.md", wordCount: 6)
+        let ch1Text = "The Orchard\n\nApples ripen slowly in autumn light."
+        let ch2Text = "The Meadow\n\nWildflowers sway in the summer breeze."
+        try ch1Text.write(to: assetsDir.appendingPathComponent(ch1.fileName), atomically: true, encoding: .utf8)
+        try ch2Text.write(to: assetsDir.appendingPathComponent(ch2.fileName), atomically: true, encoding: .utf8)
+
+        let bookURL = booksDir.appendingPathComponent("book-99.md")
+        let chapterFolder = try XCTUnwrap(NarrationSession.folder(forBookChapter: ch1, itemFile: bookURL))
+        XCTAssertEqual(chapterFolder.lastPathComponent, "01-the-orchard.narration")
+        XCTAssertEqual(chapterFolder.deletingLastPathComponent().lastPathComponent, "book-99")
+
+        let stub = SpeechStub()
+        let s = NarrationSession(
+            chapterTitle: ch1.title,
+            chapterBody: ch1Text,
+            folder: chapterFolder,
+            settings: NarrationSettings(),
+            pronunciations: [:],
+            keys: keys,
+            transport: stub,
+            transcriber: nil,
+            durationOf: { _ in 5 },
+            retryDelays: [0]
+        )
+        await s.open()
+        try await prepareAll(s)
+
+        let spoken = stub.inputs.joined(separator: "\n\n")
+        XCTAssertTrue(spoken.hasPrefix("The Orchard."), spoken)
+        XCTAssertTrue(spoken.contains("Apples ripen slowly in autumn light."), spoken)
+        XCTAssertFalse(spoken.contains("The Meadow"), spoken)
+        XCTAssertFalse(spoken.contains("Wildflowers"), spoken)
+
+        // Word locations match ArticleBlocks.blocks(for: chapterBody, title: chapterTitle) used by BookReaderView.
+        let blocks = ArticleBlocks.blocks(for: ch1Text, title: ch1.title)
+        let apple = try XCTUnwrap(s.script.words.first { $0.written == "Apples" })
+        let loc = try XCTUnwrap(apple.location)
+        let plain = Array(ArticleBlocks.plainText(blocks[loc.block].inlineMarkdown!))
+        XCTAssertEqual(String(plain[loc.range]), "Apples")
+    }
 }

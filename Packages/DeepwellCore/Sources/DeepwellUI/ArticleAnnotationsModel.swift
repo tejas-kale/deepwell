@@ -41,6 +41,10 @@ public final class ArticleAnnotationsModel {
         AnnotationOverlay(annotations: annotations, focusedAnnotationID: focusedAnnotationID)
     }
 
+    public func overlay(forChapter chapter: Int) -> AnnotationOverlay {
+        AnnotationOverlay(annotations: annotations, focusedAnnotationID: focusedAnnotationID, chapter: chapter)
+    }
+
     public func reload() {
         do {
             let doc = try AnnotationStore(library: library).load(itemID: itemID)
@@ -108,12 +112,12 @@ public final class ArticleAnnotationsModel {
     public func jumpTo(_ annotation: Annotation) {
         guard let anchor = annotation.anchor else { return }
         focusedAnnotationID = annotation.id
-        scrollTarget = AnnotationScrollTarget(blockIndex: anchor.blockIndex, annotationID: annotation.id)
+        scrollTarget = AnnotationScrollTarget(blockIndex: anchor.blockIndex, annotationID: annotation.id, chapter: anchor.chapter)
     }
 
-    public func jumpTo(blockIndex: Int, annotationID: String? = nil) {
+    public func jumpTo(blockIndex: Int, annotationID: String? = nil, chapter: Int? = nil) {
         if let annotationID { focusedAnnotationID = annotationID }
-        scrollTarget = AnnotationScrollTarget(blockIndex: blockIndex, annotationID: annotationID)
+        scrollTarget = AnnotationScrollTarget(blockIndex: blockIndex, annotationID: annotationID, chapter: chapter)
     }
 
     private func syncAndReload(store: AnnotationStore) {

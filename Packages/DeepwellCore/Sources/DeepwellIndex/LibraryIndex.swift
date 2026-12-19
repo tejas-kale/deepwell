@@ -10,6 +10,8 @@ public struct IndexedItem: Equatable, Sendable {
     public var snippet: String?
     /// Tags on this item that auto-tagging introduced and nobody has reviewed yet.
     public var newTags: [String] = []
+    /// Cover file name inside a book's asset folder, if the book has a cover.
+    public var coverFileName: String? = nil
 }
 
 public struct TagSummary: Equatable, Sendable {
@@ -61,7 +63,7 @@ public struct IndexedAnnotation: Equatable, Sendable, Identifiable {
 public final class LibraryIndex: @unchecked Sendable {
     private let db: SQLiteDB
     private let lock = NSLock()
-    private static let schemaVersion = 4
+    private static let schemaVersion = 5
     private static let sep = "\u{1F}"
 
     public static func defaultIndexURL(fileManager fm: FileManager = .default) throws -> URL {
@@ -97,7 +99,7 @@ public final class LibraryIndex: @unchecked Sendable {
                   id TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL,
                   source_url TEXT, author TEXT, captured_at REAL NOT NULL,
                   word_count INTEGER, duration_minutes INTEGER,
-                  tags TEXT NOT NULL, new_tags TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, progress REAL NOT NULL, issue_id TEXT, summary TEXT,
+                  tags TEXT NOT NULL, new_tags TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, progress REAL NOT NULL, issue_id TEXT, summary TEXT, cover TEXT,
                   mtime REAL NOT NULL
                 )
                 """)
@@ -108,6 +110,7 @@ public final class LibraryIndex: @unchecked Sendable {
                   rowid INTEGER PRIMARY KEY AUTOINCREMENT,
                   id TEXT NOT NULL UNIQUE,
                   item_id TEXT NOT NULL,
+                  chapter INTEGER,
                   block_index INTEGER,
                   range_start INTEGER,
                   range_end INTEGER,
@@ -139,15 +142,15 @@ public final class LibraryIndex: @unchecked Sendable {
                 let i = document.item
                 try db.exec("""
                     INSERT INTO items (path,id,type,title,source_url,author,captured_at,word_count,duration_minutes,
-                                       tags,new_tags,status,progress,issue_id,summary,mtime)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                       tags,new_tags,status,progress,issue_id,summary,cover,mtime)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """, [
                         .text(path), .text(i.id), .text(i.type.rawValue), .text(i.title),
                         text(i.sourceURL?.absoluteString), text(i.author),
                         .double(i.capturedAt.timeIntervalSince1970),
                         int(i.wordCount), int(i.durationMinutes),
                         .text(i.tags.joined(separator: Self.sep)), .text(NewTagFlag.read(i).joined(separator: Self.sep)), .text(i.status.rawValue), .double(i.progress),
-                        text(i.issueID), text(i.summary), .double(modified.timeIntervalSince1970),
+                        text(i.issueID), text(i.summary), text(i.bookDetails?.cover), .double(modified.timeIntervalSince1970),
                     ])
                 let rowid = try db.query("SELECT last_insert_rowid()") { $0.int(0) }[0]
                 try db.exec("INSERT INTO items_fts(rowid,title,body) VALUES (?,?,?)",
@@ -179,10 +182,11 @@ public final class LibraryIndex: @unchecked Sendable {
                 let title = try db.query("SELECT title FROM items WHERE id = ? LIMIT 1", [.text(itemID)]) { $0.text(0) ?? "" }.first ?? ""
                 for ann in document.activeAnnotations {
                     try db.exec("""
-                        INSERT INTO annotations (id, item_id, block_index, range_start, range_end, quote, note, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO annotations (id, item_id, chapter, block_index, range_start, range_end, quote, note, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, [
                             .text(ann.id), .text(ann.itemID),
+                            int(ann.anchor?.chapter),
                             int(ann.anchor?.blockIndex), int(ann.anchor?.start), int(ann.anchor?.end),
                             text(ann.anchor?.quote), text(ann.note),
                             .double(ann.createdAt.timeIntervalSince1970),
@@ -214,11 +218,11 @@ public final class LibraryIndex: @unchecked Sendable {
         }
     }
 
-    /// Active annotations for one article, ordered cleanly (article notes first, then by block and offset).
+    /// Active annotations for one article or book, ordered cleanly (whole-item notes first, then by chapter, block and offset).
     public func annotations(forItemID itemID: String) throws -> [Annotation] {
         try locked {
             let rows = try db.query("""
-                SELECT id, item_id, block_index, range_start, range_end, quote, note, created_at, updated_at
+                SELECT id, item_id, chapter, block_index, range_start, range_end, quote, note, created_at, updated_at
                 FROM annotations
                 WHERE item_id = ?
                 """, [.text(itemID)]) { Self.decodeAnnotation($0) }
@@ -230,7 +234,7 @@ public final class LibraryIndex: @unchecked Sendable {
     public func listAnnotations(limit: Int = 500) throws -> [IndexedAnnotation] {
         try locked {
             try db.query("""
-                SELECT a.id, a.item_id, a.block_index, a.range_start, a.range_end, a.quote, a.note, a.created_at, a.updated_at,
+                SELECT a.id, a.item_id, a.chapter, a.block_index, a.range_start, a.range_end, a.quote, a.note, a.created_at, a.updated_at,
                        i.title, i.path, i.type
                 FROM annotations a
                 JOIN items i ON i.id = a.item_id
@@ -240,12 +244,12 @@ public final class LibraryIndex: @unchecked Sendable {
         }
     }
 
-    /// Full-text search over highlighted passages, notes, and their owning article titles.
+    /// Full-text search over highlighted passages, notes, and their owning item titles.
     public func searchAnnotations(_ text: String, limit: Int = 200) throws -> [IndexedAnnotation] {
         guard let match = Self.matchExpression(text) else { return try listAnnotations(limit: limit) }
         return try locked {
             try db.query("""
-                SELECT a.id, a.item_id, a.block_index, a.range_start, a.range_end, a.quote, a.note, a.created_at, a.updated_at,
+                SELECT a.id, a.item_id, a.chapter, a.block_index, a.range_start, a.range_end, a.quote, a.note, a.created_at, a.updated_at,
                        i.title, i.path, i.type,
                        snippet(annotations_fts, 1, '[', ']', '…', 12)
                 FROM annotations_fts
@@ -254,7 +258,7 @@ public final class LibraryIndex: @unchecked Sendable {
                 WHERE annotations_fts MATCH ?
                 ORDER BY bm25(annotations_fts, 2.0, 3.0, 1.0), a.updated_at DESC
                 LIMIT ?
-                """, [.text(match), .int(Int64(limit))]) { Self.decodeIndexedAnnotation($0, snippet: $0.text(12)) }
+                """, [.text(match), .int(Int64(limit))]) { Self.decodeIndexedAnnotation($0, snippet: $0.text(13)) }
         }
     }
 
@@ -357,7 +361,7 @@ public final class LibraryIndex: @unchecked Sendable {
                 WHERE items_fts MATCH ?\(extra)
                 ORDER BY bm25(items_fts, 5.0, 1.0)
                 LIMIT ?
-                """, params) { Self.decode($0, snippet: $0.text(15)) }
+                """, params) { Self.decode($0, snippet: $0.text(16)) }
         }
     }
 
@@ -372,7 +376,7 @@ public final class LibraryIndex: @unchecked Sendable {
 
     // MARK: Helpers
 
-    private static let columns = "path,id,type,title,source_url,author,captured_at,word_count,duration_minutes,tags,status,progress,issue_id,new_tags,summary"
+    private static let columns = "path,id,type,title,source_url,author,captured_at,word_count,duration_minutes,tags,status,progress,issue_id,new_tags,summary,cover"
 
     private static func decode(_ r: SQLiteDB.Row, snippet: String?) -> IndexedItem {
         let tags = r.text(9) ?? ""
@@ -385,13 +389,16 @@ public final class LibraryIndex: @unchecked Sendable {
             status: ItemStatus(rawValue: r.text(10) ?? "") ?? .unread, progress: r.double(11), issueID: r.text(12))
         item.summary = r.text(14)
         let new = r.text(13) ?? ""
-        return IndexedItem(relativePath: r.text(0) ?? "", item: item, snippet: snippet, newTags: new.isEmpty ? [] : new.components(separatedBy: sep))
+        return IndexedItem(relativePath: r.text(0) ?? "", item: item, snippet: snippet,
+                           newTags: new.isEmpty ? [] : new.components(separatedBy: sep),
+                           coverFileName: r.text(15))
     }
 
     private static func decodeAnnotation(_ r: SQLiteDB.Row) -> Annotation {
         let anchor: AnnotationAnchor?
-        if !r.isNull(2), !r.isNull(3), !r.isNull(4) {
-            anchor = AnnotationAnchor(blockIndex: Int(r.int(2)), start: Int(r.int(3)), end: Int(r.int(4)), quote: r.text(5) ?? "")
+        if !r.isNull(3), !r.isNull(4), !r.isNull(5) {
+            let chapter = r.isNull(2) ? nil : Int(r.int(2))
+            anchor = AnnotationAnchor(blockIndex: Int(r.int(3)), start: Int(r.int(4)), end: Int(r.int(5)), quote: r.text(6) ?? "", chapter: chapter)
         } else {
             anchor = nil
         }
@@ -399,9 +406,9 @@ public final class LibraryIndex: @unchecked Sendable {
             id: r.text(0) ?? "",
             itemID: r.text(1) ?? "",
             anchor: anchor,
-            note: r.text(6),
-            createdAt: Date(timeIntervalSince1970: r.double(7)),
-            updatedAt: Date(timeIntervalSince1970: r.double(8))
+            note: r.text(7),
+            createdAt: Date(timeIntervalSince1970: r.double(8)),
+            updatedAt: Date(timeIntervalSince1970: r.double(9))
         )
     }
 
@@ -409,9 +416,9 @@ public final class LibraryIndex: @unchecked Sendable {
         let ann = decodeAnnotation(r)
         return IndexedAnnotation(
             annotation: ann,
-            itemTitle: r.text(9) ?? "",
-            itemPath: r.text(10) ?? "",
-            itemType: ItemType(rawValue: r.text(11) ?? "") ?? .article,
+            itemTitle: r.text(10) ?? "",
+            itemPath: r.text(11) ?? "",
+            itemType: ItemType(rawValue: r.text(12) ?? "") ?? .article,
             snippet: snippet
         )
     }
