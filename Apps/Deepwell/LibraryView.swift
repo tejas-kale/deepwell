@@ -74,6 +74,11 @@ struct LibraryView: View {
                     nudge = NudgeController { await menu.focusForNudge() }
                 }
             }
+            .onChange(of: model.bookSelection, initial: true) { _, book in
+                guard let book else { return }
+                pendingAnnotationTarget = nil
+                selection = book.path
+            }
             .onChange(of: model.revision) { menu?.refreshItems() }
             .onChange(of: model.focusRevision) { menu?.focusSession.refresh() }
             .alert("Send this focus to Kindle again?", isPresented: Binding(get: { resendDate != nil }, set: { if !$0 { resendDate = nil } })) {
@@ -320,6 +325,7 @@ extension ItemType {
         case .youtube: "Videos"
         case .podcast: "Podcasts"
         case .magazineArticle: "Magazines"
+        case .book: "Book"
         }
     }
 
@@ -329,6 +335,7 @@ extension ItemType {
         case .youtube: "play.rectangle"
         case .podcast: "waveform"
         case .magazineArticle: "newspaper"
+        case .book: "book.closed"
         }
     }
 }

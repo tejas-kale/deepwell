@@ -95,6 +95,21 @@ final class LibraryModel {
         })
     }
 
+    struct BookSelection: Equatable {
+        let requestID = UUID()
+        let path: String
+    }
+
+    private(set) var bookSelection: BookSelection?
+
+    func openBook(at url: URL) {
+        guard url.deletingLastPathComponent().standardizedFileURL.pathComponents == BookFiles.folder(in: folder).standardizedFileURL.pathComponents else { return }
+        searchText = ""
+        section = .all
+        bookSelection = BookSelection(path: "\(BookFiles.folderName)/\(url.lastPathComponent)")
+        scheduleSync()
+    }
+
     func fileURL(for item: IndexedItem) -> URL { folder.appendingPathComponent(item.relativePath) }
     func entry(id: String) -> IndexedItem? { byID[id] }
     func entry(path: String) -> IndexedItem? { byPath[path] }

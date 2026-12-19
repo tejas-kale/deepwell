@@ -1,7 +1,7 @@
 # Deepwell — spec
 
 Deepwell is a native Mac app with an iPhone/iPad companion that captures things to read or watch — articles, YouTube
-videos, podcast episodes and magazine issues — tags them by topic with an LLM, and on request builds a menu
+videos, podcast episodes, magazine issues and books — tags them by topic with an LLM, and on request builds a menu
 of topic bundles so you can go deep on one topic per week.
 
 ## Goals
@@ -13,7 +13,6 @@ of topic bundles so you can go deep on one topic per week.
 ## Non-goals (v1)
 
 - Highlights and notes.
-- Books.
 - Porting or calling the `clip` CLI.
 - CloudKit or any server; sync is iCloud Drive file sync only.
 
@@ -47,6 +46,7 @@ of topic bundles so you can go deep on one topic per week.
 | Article | Safari Web Extension: toolbar button + keyboard shortcut on the current tab | Readability/Defuddle in the page, then HTML → Markdown |
 | YouTube | Safari extension on a video page, or Share Extension from the YouTube app | Published captions; if none, on-device transcription |
 | Podcast episode | Share Extension from Apple Podcasts / Overcast / a web page | Published transcript; if none, resolve the audio URL (iTunes lookup → RSS enclosure) and transcribe on-device with Apple's Speech framework |
+| [Book](docs/books.md) (DRM-free EPUB) | On Mac, drag onto the window or Dock icon, or open with Deepwell | EPUB chapters become separate Markdown files under one library item |
 | Magazine (PDF/EPUB) | Drag onto the window or Dock icon; Share Extension from Finder/Books | Text extraction, then the model splits the issue into articles using the table of contents |
 
 - There is no paste-a-URL panel. To save a link, open it in Safari first.
@@ -66,8 +66,9 @@ of topic bundles so you can go deep on one topic per week.
 - **Writes:** every item-file write is file-coordinated (`CoordinatedFile`). iCloud conflict versions are merged by
   `ConflictMerge` (see "iPhone/iPad companion" → Conflicts).
 - One Markdown file per item, with YAML frontmatter:
-  `id, type (article|youtube|podcast|magazine-article), title, source_url, author, captured_at,
-  duration_minutes or word_count, tags[], status (unread|reading|done), progress, issue_id (magazines)`.
+  `id, type (article|youtube|podcast|magazine-article|book), title, source_url, author, captured_at,
+  duration_minutes or word_count, tags[], status (unread|reading|done), progress, issue_id (magazines and books)`.
+- Book item files and chapters go in [the books folder](docs/books.md).
 - Magazine originals go in `<library>/issues/`.
 - The SQLite index (search, tags, bundles, week queue) lives in `~/Library/Application Support/Deepwell`,
   **never in iCloud**, and can be rebuilt entirely from the Markdown files.
@@ -86,6 +87,7 @@ of topic bundles so you can go deep on one topic per week.
 
 - Built only on demand (Build Menu / Rebuild in Current Focus, or Library > Weekly Menu). There is no
   schedule and no notification.
+- The weekly menu leaves books out.
 - Sonnet receives unread and in-progress items (titles, tags, summaries, length; finished items, including those from the previous focus list, are never offered) and returns **up to 5 topic bundles** (3–5 when the library allows):
   - each bundle is sized by time only: **at most 4 hours** (at least 2.5 h), with as many items as that takes;
   - items are ordered from introductory to deeper, each with a one-line reason;

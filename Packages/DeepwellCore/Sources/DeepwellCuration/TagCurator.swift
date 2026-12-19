@@ -115,7 +115,7 @@ public struct TagCurator: Sendable {
                 }
                 guard let doc = changed else { continue }
                 let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date()
-                try index.upsert(path: entry.relativePath, document: doc, modified: mtime)
+                try LibrarySync(root: root, index: index).indexDocument(doc, at: url, path: entry.relativePath, modified: mtime)
                 result.updated.append(entry.relativePath)
             } catch {
                 result.failed[entry.relativePath] = error.localizedDescription

@@ -23,7 +23,10 @@ public struct TaggingScope: Sendable, Equatable {
     }
 
     public func includes(_ fileName: String) -> Bool { fileNames?.contains(fileName) ?? true }
-    public func needsTagging(_ item: Item) -> Bool { item.tags.isEmpty || (retagMissingSummary && item.summary == nil) }
+    public func needsTagging(_ item: Item) -> Bool {
+        if item.type == .book { return fileNames == nil && item.summary == nil }
+        return item.tags.isEmpty || (retagMissingSummary && item.summary == nil)
+    }
 }
 
 /// Tags (and summarises) items in the background. The retry queue is derived from the library itself:
@@ -85,7 +88,7 @@ public actor TaggingService {
         for c in scan.pending {
             if let a = attempts[c.item.id], a.next > now() { summary.skippedBackoff += 1; continue }
             do {
-                let raw = try await tagger.tag(title: c.item.title, text: c.body, vocabulary: vocabulary, librarySize: scan.librarySize)
+                let raw = try await tagger.tag(item: c.item, text: c.body, vocabulary: vocabulary, librarySize: scan.librarySize)
                 let result = try Self.replay(raw, ops: scan.ops)
                 let written = try library.withAccess { _ in try Self.apply(result, to: c.url, scope: scope) }
                 if written { summary.tagged.append(c.item.id) }
@@ -155,7 +158,7 @@ public actor TaggingService {
     /// Pending: no tags, or no summary (items tagged before summaries existed are re-tagged once, replacing
     /// their old tags). The vocabulary only counts tags of already-summarised items, so those old tags do not
     /// steer the re-tagging.
-    static func needsTagging(_ item: Item) -> Bool { item.tags.isEmpty || item.summary == nil }
+    static func needsTagging(_ item: Item) -> Bool { TaggingScope.wholeLibrary.needsTagging(item) }
 
     static func scan(_ folder: URL, scope: TaggingScope = .wholeLibrary) -> Scan {
         var s = Scan(), indexByCanonical: [String: Int] = [:]
@@ -163,6 +166,7 @@ public actor TaggingService {
         let ops = TagOpsLog(library: folder).load()
         s.ops = ops
         let files = markdownFiles(in: folder)
+            + (scope.fileNames == nil ? markdownFiles(in: BookFiles.folder(in: folder)) : [])
         if let names = scope.fileNames {
             // A scoped file that is gone (deleted, renamed) will never need tagging here.
             s.settled = Array(names.subtracting(files.map(\.lastPathComponent))).sorted()

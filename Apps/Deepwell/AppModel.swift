@@ -39,6 +39,8 @@ final class AppModel {
     private let links = SharedLinkIngestor()
     private var resolvingLinks = false
     private var linkRetryAfter = Date.distantPast
+    private var epubQueue: [(url: URL, scoped: Bool)] = []
+    private var importingEPUBs = false
     let tagging: TaggingController
     let transcription: TranscriptionController
     let magazines: MagazineController
@@ -79,6 +81,7 @@ final class AppModel {
             }
             phase = .ready(result.location)
             drainInbox()
+            importQueuedEPUBs()
             if !wasReady { transcription.start(); magazines.run() }   // resume persisted queues
             // Files still downloading from the old folder: try again shortly instead of only at the next launch.
             if banner?.kind == .migrationIncomplete {
@@ -147,10 +150,64 @@ extension AppModel {
         }
     }
 
-    /// Entry point for dropped / opened / shared PDF and EPUB files.
-    func importMagazines(_ urls: [URL]) {
-        guard case .ready = phase else { errorMessage = "The library is still opening. Try again in a moment."; return }
-        magazines.importFiles(urls)
+    /// Entry point for PDF and EPUB files opened in the Mac app.
+    func importDocuments(_ urls: [URL]) {
+        let pdfs = urls.filter { IssueFormat(pathExtension: $0.pathExtension) == .pdf }
+        if !pdfs.isEmpty {
+            if case .ready = phase { magazines.importFiles(pdfs) }
+            else { errorMessage = "The library is still opening. Try again in a moment." }
+        }
+        for url in urls where IssueFormat(pathExtension: url.pathExtension) == .epub {
+            epubQueue.append((url, url.startAccessingSecurityScopedResource()))
+        }
+        importQueuedEPUBs()
+    }
+
+    private func importQueuedEPUBs() {
+        guard case .ready = phase, !importingEPUBs, !epubQueue.isEmpty else { return }
+        importingEPUBs = true
+        let store = folderStore
+        Task {
+            defer { importingEPUBs = false }
+            while !epubQueue.isEmpty {
+                let pending = epubQueue.removeFirst()
+                do {
+                    let epub = try await Task.detached {
+                        defer { if pending.scoped { pending.url.stopAccessingSecurityScopedResource() } }
+                        return try EPUBImport(pending.url)
+                    }.value
+                    switch confirmImport(epub) {
+                    case .book:
+                        let result = try await Task.detached { try store.withAccess { try epub.saveBook(in: $0) } }.value
+                        library?.openBook(at: result.url)
+                        if result.isNew { tagging.kick() }
+                    case .magazine:
+                        try await Task.detached { _ = try store.withAccess { try epub.stageMagazine(in: $0) } }.value
+                        magazines.run()
+                    case nil: break
+                    }
+                } catch {
+                    let alert = NSAlert()
+                    alert.messageText = "Could not import \(pending.url.lastPathComponent)"
+                    alert.informativeText = (error as? EPUBImportError)?.failureReason ?? error.localizedDescription
+                    alert.runModal()
+                }
+            }
+        }
+    }
+
+    private func confirmImport(_ epub: EPUBImport) -> EPUBImport.Kind? {
+        let alert = NSAlert()
+        alert.messageText = "Import \(epub.fileName)"
+        alert.informativeText = "Choose how to add this EPUB to your library."
+        let choice = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
+        choice.addItems(withTitles: EPUBImport.Kind.allCases.map(\.rawValue))
+        choice.selectItem(withTitle: epub.guess.rawValue)
+        alert.accessoryView = choice
+        alert.addButton(withTitle: "Import")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return choice.titleOfSelectedItem.flatMap(EPUBImport.Kind.init(rawValue:))
     }
 }
 

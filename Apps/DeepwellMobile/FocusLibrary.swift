@@ -62,7 +62,7 @@ final class FocusLibrary {
         do {
             let index = try LibraryIndex(url: LibraryIndex.defaultIndexURL())
             self.index = index
-            self.sync = LibrarySync(root: location.url, index: index)
+            self.sync = LibrarySync(root: location.url, index: index, includesBooks: false)
             self.annotationsModel = LibraryAnnotationsModel(index: index, library: location.url)
             focusSession = FocusSession(index: index, location: location) { [weak self] in self?.updateFocus() }
         } catch {

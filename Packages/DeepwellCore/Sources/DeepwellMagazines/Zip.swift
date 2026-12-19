@@ -1,11 +1,11 @@
 import Foundation
 import Compression
 
-public enum ZipError: Error, Equatable { case notAZip, unsupportedMethod(Int), corrupt(String), missing(String) }
+public enum ZipError: Error, Equatable { case notAZip, unsupportedMethod(Int), corrupt(String), missing(String), encrypted }
 
 /// Minimal read-only ZIP reader (stored + deflate), enough for EPUB containers. No ZIP64, no encryption.
 public struct ZipArchive: Sendable {
-    struct Entry { var name: String; var method: Int; var compSize: Int; var size: Int; var offset: Int }
+    struct Entry { var name: String; var method: Int; var compSize: Int; var size: Int; var offset: Int; var encrypted: Bool }
     let data: Data
     let entries: [String: Entry]
     public var names: [String] { entries.keys.sorted() }
@@ -31,7 +31,8 @@ public struct ZipArchive: Sendable {
             let nameLen = u16(p + 28), extraLen = u16(p + 30), commentLen = u16(p + 32)
             guard p + 46 + nameLen <= b.count else { throw ZipError.corrupt("name") }
             let name = String(decoding: b[(p + 46)..<(p + 46 + nameLen)], as: UTF8.self)
-            out[name] = Entry(name: name, method: u16(p + 10), compSize: u32(p + 20), size: u32(p + 24), offset: u32(p + 42))
+            out[name] = Entry(name: name, method: u16(p + 10), compSize: u32(p + 20), size: u32(p + 24), offset: u32(p + 42),
+                              encrypted: u16(p + 8) & 1 != 0)
             p += 46 + nameLen + extraLen + commentLen
         }
         entries = out
@@ -43,17 +44,22 @@ public struct ZipArchive: Sendable {
 
     public func read(_ name: String) throws -> Data {
         guard let e = entries[name] else { throw ZipError.missing(name) }
+        guard !e.encrypted else { throw ZipError.encrypted }
         let hStart = data.startIndex + e.offset
         guard hStart + 30 <= data.endIndex else { throw ZipError.corrupt("local header") }
         let h = [UInt8](data[hStart..<(hStart + 30)])
+        guard h.prefix(4).elementsEqual([0x50, 0x4b, 0x03, 0x04]) else { throw ZipError.corrupt("local header") }
         let nameLen = Int(h[26]) | Int(h[27]) << 8, extraLen = Int(h[28]) | Int(h[29]) << 8
         let start = hStart + 30 + nameLen + extraLen
         guard start + e.compSize <= data.endIndex else { throw ZipError.corrupt("data range") }
         let raw = Data(data[start..<(start + e.compSize)])
         switch e.method {
-        case 0: return raw
+        case 0:
+            guard raw.count == e.size else { throw ZipError.corrupt(name) }
+            return raw
         case 8:
             if e.size == 0 { return Data() }
+            guard !raw.isEmpty else { throw ZipError.corrupt(name) }
             var dst = [UInt8](repeating: 0, count: e.size)
             let n = raw.withUnsafeBytes { src in
                 compression_decode_buffer(&dst, e.size, src.bindMemory(to: UInt8.self).baseAddress!, e.compSize, nil, COMPRESSION_ZLIB)

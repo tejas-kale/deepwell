@@ -37,6 +37,7 @@ public struct ItemRow: View {
                     }
                 }
                 HStack(spacing: 6) {
+                    if entry.item.type == .book { Text("Book") }
                     Text(entry.item.capturedAt, format: .dateTime.day().month(.abbreviated)).fixedSize()
                     if entry.item.status == .reading { ProgressView(value: entry.item.progress).frame(width: 40) }
                 }

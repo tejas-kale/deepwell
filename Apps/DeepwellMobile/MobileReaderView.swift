@@ -281,6 +281,7 @@ extension ItemType {
         case .youtube: "play.rectangle"
         case .podcast: "waveform"
         case .magazineArticle: "magazine"
+        case .book: "book.closed"
         }
     }
 }

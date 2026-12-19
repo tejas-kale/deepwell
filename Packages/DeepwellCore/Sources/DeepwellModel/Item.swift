@@ -5,6 +5,7 @@ public enum ItemType: String, Codable, Sendable, CaseIterable {
     case youtube
     case podcast
     case magazineArticle = "magazine-article"
+    case book
 }
 
 public enum ItemStatus: String, Codable, Sendable, CaseIterable {

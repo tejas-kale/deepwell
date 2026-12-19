@@ -95,7 +95,7 @@ public struct MenuCandidate: Equatable, Sendable {
     /// Only unread or unfinished (status != done) items with a known length.
     public static func eligible(from items: [Item], wordsPerMinute: Int = MenuSettings().wordsPerMinute) -> [MenuCandidate] {
         items.compactMap { i in
-            guard i.status != .done, let m = MenuSizing.remainingMinutes(i, wordsPerMinute: wordsPerMinute) else { return nil }
+            guard i.type != .book, i.status != .done, let m = MenuSizing.remainingMinutes(i, wordsPerMinute: wordsPerMinute) else { return nil }
             return MenuCandidate(id: i.id, title: i.title, type: i.type, tags: i.tags, minutes: m, summary: i.summary ?? "")
         }
     }

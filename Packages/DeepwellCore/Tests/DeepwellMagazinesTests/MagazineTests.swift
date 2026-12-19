@@ -39,7 +39,8 @@ enum Fixtures {
 
     /// `extraFiles`: more files under OEBPS (path -> content), e.g. a nav document or an NCX; `extraManifest`: their
     /// `<item>` lines.
-    static func makeEPUB(at url: URL, chapters: [String], extraManifest: String = "", extraFiles: [String: String] = [:]) throws {
+    static func makeEPUB(at url: URL, chapters: [String], extraManifest: String = "", extraFiles: [String: String] = [:],
+                         metadata: String = "<dc:title>Field Notes Monthly</dc:title>", encryption: String? = nil) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("epub-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let fm = FileManager.default
@@ -49,6 +50,9 @@ enum Fixtures {
         try """
         <?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>
         """.write(to: dir.appendingPathComponent("META-INF/container.xml"), atomically: true, encoding: .utf8)
+        if let encryption {
+            try encryption.write(to: dir.appendingPathComponent("META-INF/encryption.xml"), atomically: true, encoding: .utf8)
+        }
         var manifest = "", spine = ""
         for (i, c) in chapters.enumerated() {
             manifest += "<item id=\"c\(i)\" href=\"text/ch\(i).xhtml\" media-type=\"application/xhtml+xml\"/>"
@@ -62,7 +66,7 @@ enum Fixtures {
         }
         manifest += extraManifest
         try """
-        <?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Field Notes Monthly</dc:title></metadata><manifest>\(manifest)</manifest><spine>\(spine)</spine></package>
+        <?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\(metadata)</metadata><manifest>\(manifest)</manifest><spine>\(spine)</spine></package>
         """.write(to: dir.appendingPathComponent("OEBPS/content.opf"), atomically: true, encoding: .utf8)
         try? fm.removeItem(at: url)
         try run("/usr/bin/zip", ["-X0q", url.path, "mimetype"], in: dir)
