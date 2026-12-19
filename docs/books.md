@@ -20,3 +20,13 @@ The frontmatter's `book` field is a JSON mapping with the EPUB description and s
 ## Tagging
 
 The background tagger reads the title, author, description, subjects, chapter titles and up to 2,000 words from the first reading chapter. It skips common front matter such as the cover, title page, copyright page and contents. The tagging request puts all of this in a quoted JSON object. The tagger saves the tags on the book item, and the weekly menu leaves books out.
+
+## Reading on Mac
+
+Use the chapter menu to see the chapter titles and jump to a chapter. The menu shows the current chapter. Use Previous chapter at the top or Next chapter at the bottom to move between adjacent chapters.
+
+Deepwell saves the chapter and your place in it after you pause scrolling. Closing the reader also saves any pending change. When you open the book again, Deepwell returns to that chapter and scrolls to the saved place. The library shows progress from the words before that position divided by the total chapter word count. The reader estimates the time left from the remaining words.
+
+Opening an unread book marks it Reading. Scrolling to the end of the last chapter or marking the book Done records the finish date. If the last chapter fits on the screen, you can use Finish book at the bottom. Marking a book Unread clears the finish date and returns to the start.
+
+Deepwell saves the location in the item file's `book_position` frontmatter field. The JSON mapping records the zero-based `chapter` and, within the text, the zero-based `block`, the `fraction` through that block and the estimated `word_offset` within the chapter. The item file syncs through iCloud. Reading leaves the chapter files untouched.

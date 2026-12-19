@@ -253,6 +253,18 @@ final class ConflictMergeTests: XCTestCase {
                        "done always means fully read")
     }
 
+    func testBookProgressFollowsTheBookmarkChosenDuringConflictMerge() {
+        var current = Item(type: .book, title: "Book", status: .reading, progress: 0.125)
+        current.bookDetails = BookDetails(chapters: [BookChapter(title: "One", fileName: "01-one.md", wordCount: 400)])
+        current.bookPosition = BookPosition(chapter: 0, block: 1, wordOffset: 50)
+        var other = current
+        other.bookPosition = BookPosition(chapter: 0, block: 9, wordOffset: 350)
+        other.progress = 0.875
+        let merged = ConflictMerge.merge(current: current, others: [other])
+        XCTAssertEqual(merged.bookPosition, current.bookPosition)
+        XCTAssertEqual(merged.progress, 0.125)
+    }
+
     func testTagsAreUnionedInCurrentOrderCaseInsensitively() {
         let m = ConflictMerge.merge(current: item(tags: ["swift", "ios"]), others: [item(tags: ["iOS", "concurrency"]), item(tags: ["essay"])])
         XCTAssertEqual(m.tags, ["swift", "ios", "concurrency", "essay"])

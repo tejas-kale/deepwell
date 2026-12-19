@@ -5,7 +5,7 @@ import DeepwellModel
 ///
 /// - every field not listed below, and the body, come from `current`;
 /// - status: the most advanced wins (done > reading > unread);
-/// - progress: the highest wins;
+/// - progress: the highest wins, except for books, where progress follows the chosen bookmark;
 /// - finished_at: when the merged status is done, the earliest date on any version
 ///   (a missing date stays missing; nothing is invented). Otherwise none;
 /// - tags: each version's tags (and `new_tags` flags) are first replayed through the tag-ops log (`TagOps`, ticket 19),
@@ -34,6 +34,9 @@ public enum ConflictMerge {
         var keys = Set(blocks(out.extraFrontmatter).map(\.key))
         for o in others {
             for b in blocks(o.extraFrontmatter) where keys.insert(b.key).inserted { out.extraFrontmatter += b.lines }
+        }
+        if out.status != .done, let position = out.bookPosition {
+            out.progress = position.progress(in: out.bookChapters)
         }
         return out
     }

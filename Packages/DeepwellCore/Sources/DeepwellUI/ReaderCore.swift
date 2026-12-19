@@ -193,7 +193,7 @@ final class NativeScroller {
     /// Scrolls so the top of the viewport sits `contentOffsetY` points down the article (top-down), clamped, eased.
     /// Returns whether a scroll was started. `force` is unused on macOS (kept for the shared call site).
     @discardableResult
-    func scroll(to contentOffsetY: CGFloat, force: Bool = false) -> Bool {
+    func scroll(to contentOffsetY: CGFloat, force: Bool = false, animated: Bool = true) -> Bool {
         _ = force
         guard let sv = scrollView, let doc = sv.documentView, contentOffsetY.isFinite, doc.frame.height > 1 else { return false }
         let clip = sv.contentView
@@ -205,7 +205,12 @@ final class NativeScroller {
         // offset is measured up from that end. Setting the origin absolutely avoids walking there by a bad delta.
         origin.y = doc.isFlipped ? topDown : (maxY - topDown)
         let target = clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin
-        guard abs(target.y - clip.bounds.origin.y) > 4 else { return false }
+        guard abs(target.y - clip.bounds.origin.y) > (animated ? 4 : 0.5) else { return false }
+        if !animated {
+            clip.setBoundsOrigin(target)
+            sv.reflectScrolledClipView(clip)
+            return true
+        }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.35
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -220,13 +225,19 @@ final class NativeScroller {
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 }
 
-private struct ScrollViewFinder: NSViewRepresentable {
+struct ScrollViewFinder: NSViewRepresentable {
     let scroller: NativeScroller
     let onUserScroll: () -> Void
+    var onAttach: () -> Void = {}
+
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ v: NSView, context: Context) {
         scroller.onUserScroll = onUserScroll
-        DispatchQueue.main.async { scroller.attach(v.enclosingScrollView) }
+        DispatchQueue.main.async {
+            guard let scrollView = v.enclosingScrollView, scrollView !== scroller.scrollView else { return }
+            scroller.attach(scrollView)
+            onAttach()
+        }
     }
 }
 #else
@@ -337,6 +348,14 @@ public struct ArticleHeader: View {
     }
 
     private var readTime: String? {
+        if item.type == .book {
+            let chapters = item.bookChapters
+            guard chapters.contains(where: { $0.wordCount > 0 }) else { return nil }
+            let position = item.bookPosition ?? BookPosition(chapter: 0)
+            let remaining = item.status == .done ? 0 : position.remainingWords(in: chapters)
+            let minutes = (remaining / 230).rounded(.up).formatted(.number.precision(.fractionLength(0)))
+            return "\(minutes) min left"
+        }
         guard let w = item.wordCount, w > 0 else { return nil }
         return "\(max(1, Int((Double(w) / 230).rounded()))) min read"
     }
