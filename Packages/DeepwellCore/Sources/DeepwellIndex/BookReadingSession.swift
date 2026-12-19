@@ -15,7 +15,8 @@ public final class BookReadingSession {
     @ObservationIgnored private var pending: (position: BookPosition, reachedEnd: Bool)?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
 
-    public init(item: Item, url: URL, saveDelay: Duration = .milliseconds(700), onChanged: @escaping () -> Void) {
+    public init(item: Item, url: URL, saveDelay: Duration = .nanoseconds(ReadingState.saveDelayNanoseconds),
+                onChanged: @escaping () -> Void) {
         self.item = item
         self.url = url
         self.saveDelay = saveDelay

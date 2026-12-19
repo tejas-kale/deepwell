@@ -73,9 +73,8 @@ public enum ItemFileUpdater {
     @discardableResult
     public static func openBook(at url: URL) throws -> ItemDocument {
         try update(url) {
-            guard $0.type == .book, $0.status == .unread else { return }
-            $0.status = .reading
-            $0.finishedAt = nil
+            guard $0.type == .book else { return }
+            startReadingIfUnread(&$0)
         }
     }
 
@@ -91,12 +90,17 @@ public enum ItemFileUpdater {
             if reachedChapterEnd, position.chapter == chapters.count - 1 {
                 ReadingState.updateFinishedAt(&$0, becoming: .done, now: now)
                 $0.status = .done
-            } else if $0.status == .unread {
-                $0.status = .reading
-                $0.finishedAt = nil
+            } else {
+                startReadingIfUnread(&$0)
             }
             $0.progress = $0.status == .done ? 1 : position.progress(in: chapters)
         }
+    }
+
+    private static func startReadingIfUnread(_ item: inout Item) {
+        guard item.status == .unread else { return }
+        item.status = .reading
+        item.finishedAt = nil
     }
 
     @discardableResult
