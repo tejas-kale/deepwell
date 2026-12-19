@@ -46,6 +46,17 @@ final class MagazineController {
         if staged > 0 { status = "Importing \(staged) issue(s)…"; run() }
     }
 
+    func importEPUB(_ epub: EPUBImport) async {
+        let library = self.library
+        do {
+            _ = try await Task.detached { try library.withAccess { try epub.stageMagazine(in: $0) } }.value
+            status = "Importing 1 issue…"
+            run()
+        } catch {
+            status = "Could not import \(epub.fileName): \(error.localizedDescription)"
+        }
+    }
+
     /// Picks up files the Share Extension left in the app-group inbox.
     func drainInbox() {
         if !inbox.drain(into: library).isEmpty { run() }

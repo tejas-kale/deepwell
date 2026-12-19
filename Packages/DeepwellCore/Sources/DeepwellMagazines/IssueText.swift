@@ -84,16 +84,13 @@ public struct EPUBPackage: Equatable, Sendable {
     /// The package and the plain text of each unit (`texts[i]` belongs to `units[i]`). With an `imageFolder`, each
     /// `<img>` found in the zip becomes `![alt](<imageFolder>/<zip path>)` and its zip path is listed in `images`.
     static func load(_ zip: ZipArchive, imageFolder: String? = nil, forBook: Bool = false) throws -> (package: EPUBPackage, texts: [String], images: [String]) {
-        let container = try zip.read("META-INF/container.xml")
-        guard let opfPath = SimpleXML.firstAttribute("full-path", ofElement: "rootfile", in: container) else { throw ZipError.missing("rootfile") }
-        let parsed = OPFParser.parse(try zip.read(opfPath))
+        let (parsed, base) = try packageDocument(zip)
         if forBook {
             guard parsed.isValid, !parsed.spine.isEmpty,
                   parsed.spine.allSatisfy({ parsed.manifest[$0] != nil }) else {
                 throw ZipError.corrupt("package manifest or spine")
             }
         }
-        let base = (opfPath as NSString).deletingLastPathComponent
         let paths = parsed.spine.compactMap { parsed.manifest[$0] }.map { resolve($0, base: base) }
 
         // Table-of-contents anchors per spine document, in table-of-contents order.
@@ -146,6 +143,13 @@ public struct EPUBPackage: Equatable, Sendable {
         let package = EPUBPackage(title: parsed.title, spinePaths: paths, units: units,
                                   metadata: parsed.metadata, chapterTitles: chapterTitles, frontMatter: frontMatter)
         return (package, texts, images)
+    }
+
+    static func packageDocument(_ zip: ZipArchive) throws -> (parser: OPFParser, base: String) {
+        let container = try zip.read("META-INF/container.xml")
+        guard let opfPath = SimpleXML.firstAttribute("full-path", ofElement: "rootfile", in: container) else { throw ZipError.missing("rootfile") }
+        let parsed = OPFParser.parse(try zip.read(opfPath))
+        return (parsed, (opfPath as NSString).deletingLastPathComponent)
     }
 
     /// An href from the OPF, nav or NCX (percent-encoded, relative to that file's folder) as a path inside the zip.

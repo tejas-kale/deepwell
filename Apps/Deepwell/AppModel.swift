@@ -182,8 +182,7 @@ extension AppModel {
                         library?.openBook(at: result.url)
                         if result.isNew { tagging.kick() }
                     case .magazine:
-                        try await Task.detached { _ = try store.withAccess { try epub.stageMagazine(in: $0) } }.value
-                        magazines.run()
+                        await magazines.importEPUB(epub)
                     case nil: break
                     }
                 } catch {

@@ -8,6 +8,12 @@ public enum BookFiles {
         library.appendingPathComponent(folderName, isDirectory: true)
     }
 
+    public static func isItemFile(_ url: URL, in library: URL) -> Bool {
+        url.pathExtension.lowercased() == "md"
+            && url.deletingLastPathComponent().standardizedFileURL.pathComponents
+                == folder(in: library).standardizedFileURL.pathComponents
+    }
+
     public static func assets(forItemAt url: URL) -> URL { url.deletingPathExtension() }
 
     public static func chapterURL(_ chapter: BookChapter, itemURL: URL) -> URL? {

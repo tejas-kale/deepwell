@@ -40,7 +40,7 @@ enum Fixtures {
     /// `extraFiles`: more files under OEBPS (path -> content), e.g. a nav document or an NCX; `extraManifest`: their
     /// `<item>` lines.
     static func makeEPUB(at url: URL, chapters: [String], extraManifest: String = "", extraFiles: [String: String] = [:],
-                         metadata: String = "<dc:title>Field Notes Monthly</dc:title>", encryption: String? = nil) throws {
+                         metadata: String = "<dc:title>Field Notes Monthly</dc:title>", encryption: String? = nil, extraSpine: String = "") throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("epub-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let fm = FileManager.default
@@ -66,7 +66,7 @@ enum Fixtures {
         }
         manifest += extraManifest
         try """
-        <?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\(metadata)</metadata><manifest>\(manifest)</manifest><spine>\(spine)</spine></package>
+        <?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\(metadata)</metadata><manifest>\(manifest)</manifest><spine>\(spine)\(extraSpine)</spine></package>
         """.write(to: dir.appendingPathComponent("OEBPS/content.opf"), atomically: true, encoding: .utf8)
         try? fm.removeItem(at: url)
         try run("/usr/bin/zip", ["-X0q", url.path, "mimetype"], in: dir)

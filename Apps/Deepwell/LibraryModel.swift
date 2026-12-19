@@ -103,7 +103,7 @@ final class LibraryModel {
     private(set) var bookSelection: BookSelection?
 
     func openBook(at url: URL) {
-        guard url.deletingLastPathComponent().standardizedFileURL.pathComponents == BookFiles.folder(in: folder).standardizedFileURL.pathComponents else { return }
+        guard BookFiles.isItemFile(url, in: folder) else { return }
         searchText = ""
         section = .all
         bookSelection = BookSelection(path: "\(BookFiles.folderName)/\(url.lastPathComponent)")

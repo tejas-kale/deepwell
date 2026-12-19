@@ -103,6 +103,23 @@ final class BookImportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: BookFiles.folder(in: library).path))
     }
 
+    func testMagazineChoiceAcceptsAnUnmappedSpineEntry() async throws {
+        let library = try Fixtures.tempDir()
+        let url = try Fixtures.tempDir().appendingPathComponent("issue.epub")
+        try Fixtures.makeEPUB(at: url, chapters: ["<p>First article.</p>"],
+                              extraSpine: "<itemref idref='missing'/>")
+        let prepared = try EPUBImport(url)
+        XCTAssertEqual(prepared.guess, .magazine)
+        XCTAssertThrowsError(try prepared.saveBook(in: library))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.path), [])
+        _ = try prepared.stageMagazine(in: library)
+        let splitter = StubSplitter(.success([ArticleSpan(title: "First", start: 0, end: 0)]))
+        let service = MagazineService(library: DirAccess(url: library), model: splitter, keys: InMemoryAPIKeyStore(key: "key"))
+        let result = await service.processPending()
+        XCTAssertEqual(result.articles, 1)
+        XCTAssertEqual(splitter.lastUnits, ["First article."])
+    }
+
     func testEncryptedAndBrokenEPUBsAreRefused() throws {
         let library = try Fixtures.tempDir()
         let dir = try Fixtures.tempDir()

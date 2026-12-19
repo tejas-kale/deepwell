@@ -325,7 +325,7 @@ extension ItemType {
         case .youtube: "Videos"
         case .podcast: "Podcasts"
         case .magazineArticle: "Magazines"
-        case .book: "Book"
+        case .book: "Books"
         }
     }
 
