@@ -30,15 +30,25 @@ public struct EPUBImport: Sendable {
         }
     }
 
-    private func convertBook(id: String) throws -> (document: ItemDocument, chapters: [String], images: [String]) {
+    private func convertBook(id: String) throws -> (document: ItemDocument, chapters: [String], images: [String], cover: (zipPath: String, fileName: String)?) {
         do {
             let (package, texts, images) = try EPUBPackage.load(zip, imageFolder: "images", forBook: true)
             let title = package.title ?? (fileName as NSString).deletingPathExtension
             let metadata = package.metadata
             let contents = texts.indices.filter { !texts[$0].isEmpty }
             guard !contents.isEmpty else { throw ZipError.corrupt("empty spine") }
-            // Validate images before any of the book is written.
+            // Validate images and cover before any of the book is written.
             for path in images { _ = try zip.read(path) }
+            let cover: (zipPath: String, fileName: String)?
+            if let coverPath = package.coverImagePath {
+                _ = try zip.read(coverPath)
+                let ext = (coverPath as NSString).pathExtension.lowercased()
+                let cleanExt = ext.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+                let coverFileName = cleanExt.isEmpty ? "cover" : "cover.\(cleanExt)"
+                cover = (coverPath, coverFileName)
+            } else {
+                cover = nil
+            }
 
             let chapters = contents.enumerated().map { ordinal, i in
                 let number = ordinal + 1
@@ -53,9 +63,9 @@ public struct EPUBImport: Sendable {
                             author: metadata.creators.isEmpty ? nil : metadata.creators.joined(separator: ", "),
                             wordCount: count, issueID: id)
             item.bookDetails = BookDetails(description: metadata.description.map { HTMLText.plain($0) },
-                                           subjects: metadata.subjects, chapters: chapters)
+                                           subjects: metadata.subjects, chapters: chapters, cover: cover?.fileName)
             let opening = bookOpening(contents: contents, package: package, texts: texts, chapters: chapters)
-            return (ItemDocument(item: item, body: opening), contents.map { texts[$0] }, images)
+            return (ItemDocument(item: item, body: opening), contents.map { texts[$0] }, images, cover)
         } catch {
             throw EPUBImportError(fileName: fileName, cause: error)
         }
@@ -75,7 +85,7 @@ public struct EPUBImport: Sendable {
         if fm.fileExists(atPath: url.path) || fm.fileExists(atPath: placeholder.path) {
             return BookResult(url: url, isNew: false)
         }
-        let (document, chapters, images) = try convertBook(id: id)
+        let (document, chapters, images, cover) = try convertBook(id: id)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         var isNew = false
         try CoordinatedFile.coordinateWriting(url) { itemURL in
@@ -86,6 +96,9 @@ public struct EPUBImport: Sendable {
             defer { try? fm.removeItem(at: staging) }
             for (chapter, markdown) in Swift.zip(document.item.bookChapters, chapters) {
                 try Data(markdown.utf8).write(to: staging.appendingPathComponent(chapter.fileName))
+            }
+            if let cover {
+                try zip.read(cover.zipPath).write(to: staging.appendingPathComponent(cover.fileName))
             }
             let imageFolder = staging.appendingPathComponent("images", isDirectory: true)
             for path in images {

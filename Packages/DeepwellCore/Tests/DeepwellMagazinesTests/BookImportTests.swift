@@ -243,6 +243,128 @@ final class BookImportTests: XCTestCase {
         XCTAssertTrue(inbox.pending().isEmpty)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.path), [])
     }
+
+    func testCoverExtractionForEPUB3EPUB2FallbackAndNoCover() throws {
+        let library = try Fixtures.tempDir()
+
+        // 1. EPUB 3 cover-image property
+        let epub3 = try Fixtures.tempDir().appendingPathComponent("epub3.epub")
+        try Fixtures.makeEPUB(
+            at: epub3,
+            chapters: ["<p>Opening chapter.</p><img src='../inline.png' alt='Inline'/>"],
+            extraManifest: "<item id='cov' href='images/front.jpg' media-type='image/jpeg' properties='cover-image'/>",
+            extraFiles: [
+                "images/front.jpg": "EPUB3COVER",
+                "inline.png": "INLINEIMG",
+            ],
+            metadata: "<dc:title>EPUB Three Book</dc:title><dc:identifier>urn:isbn:9780000000001</dc:identifier>"
+        )
+        let res3 = try EPUBImport(epub3).saveBook(in: library)
+        let doc3 = try FrontmatterCodec.decode(CoordinatedFile.readString(res3.url))
+        XCTAssertEqual(doc3.item.bookDetails?.cover, "cover.jpg")
+        let cover3 = try XCTUnwrap(BookFiles.coverURL(forItem: doc3.item, at: res3.url))
+        XCTAssertEqual(try String(contentsOf: cover3, encoding: .utf8), "EPUB3COVER")
+
+        // 2. EPUB 2 <meta name="cover" content="..."/>
+        let epub2 = try Fixtures.tempDir().appendingPathComponent("epub2.epub")
+        try Fixtures.makeEPUB(
+            at: epub2,
+            chapters: ["<p>Opening chapter.</p><img src='../inline.png' alt='Inline'/>"],
+            extraManifest: "<item id='cover-img-id' href='art/jacket.png' media-type='image/png'/>",
+            extraFiles: [
+                "art/jacket.png": "EPUB2COVER",
+                "inline.png": "INLINEIMG",
+            ],
+            metadata: "<dc:title>EPUB Two Book</dc:title><dc:identifier>urn:isbn:9780000000002</dc:identifier><meta name='cover' content='cover-img-id'/>"
+        )
+        let res2 = try EPUBImport(epub2).saveBook(in: library)
+        let doc2 = try FrontmatterCodec.decode(CoordinatedFile.readString(res2.url))
+        XCTAssertEqual(doc2.item.bookDetails?.cover, "cover.png")
+        let cover2 = try XCTUnwrap(BookFiles.coverURL(forItem: doc2.item, at: res2.url))
+        XCTAssertEqual(try String(contentsOf: cover2, encoding: .utf8), "EPUB2COVER")
+
+        // 3. Fallback: first image of the first spine document
+        let fallback = try Fixtures.tempDir().appendingPathComponent("fallback.epub")
+        try Fixtures.makeEPUB(
+            at: fallback,
+            chapters: [
+                "<p>Intro.</p><img src='../first.png' alt='First'/><img src='../second.png' alt='Second'/>",
+                "<p>Chapter two.</p><img src='../later.png' alt='Later'/>",
+            ],
+            extraFiles: [
+                "first.png": "FALLBACKCOVER",
+                "second.png": "SECONDIMG",
+                "later.png": "LATERIMG",
+            ],
+            metadata: "<dc:title>Fallback Book</dc:title><dc:identifier>urn:isbn:9780000000003</dc:identifier>"
+        )
+        let resFallback = try EPUBImport(fallback).saveBook(in: library)
+        let docFallback = try FrontmatterCodec.decode(CoordinatedFile.readString(resFallback.url))
+        XCTAssertEqual(docFallback.item.bookDetails?.cover, "cover.png")
+        let coverFallback = try XCTUnwrap(BookFiles.coverURL(forItem: docFallback.item, at: resFallback.url))
+        XCTAssertEqual(try String(contentsOf: coverFallback, encoding: .utf8), "FALLBACKCOVER")
+
+        // 4. Book with no cover (only an image in a later spine document)
+        let noCover = try Fixtures.tempDir().appendingPathComponent("nocover.epub")
+        try Fixtures.makeEPUB(
+            at: noCover,
+            chapters: [
+                "<p>Plain text opening chapter.</p>",
+                "<p>Chapter two.</p><img src='../later.png' alt='Later'/>",
+            ],
+            extraFiles: ["later.png": "LATERIMG"],
+            metadata: "<dc:title>Plain Book</dc:title><dc:identifier>urn:isbn:9780000000004</dc:identifier>"
+        )
+        let resNone = try EPUBImport(noCover).saveBook(in: library)
+        let docNone = try FrontmatterCodec.decode(CoordinatedFile.readString(resNone.url))
+        XCTAssertNil(docNone.item.bookDetails?.cover)
+        XCTAssertNil(BookFiles.coverURL(forItem: docNone.item, at: resNone.url))
+    }
+
+    func testCoverFallbackUsesNonLinearFirstSpineDocumentWithoutChangingChapterOrder() throws {
+        let dir = try Fixtures.tempDir()
+        let epub = dir.appendingPathComponent("nonlinear-cover.epub")
+        let fm = FileManager.default
+        let staging = dir.appendingPathComponent("staging", isDirectory: true)
+        try fm.createDirectory(at: staging.appendingPathComponent("META-INF"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: staging.appendingPathComponent("OEBPS/text"), withIntermediateDirectories: true)
+        try "application/epub+zip".write(to: staging.appendingPathComponent("mimetype"), atomically: true, encoding: .utf8)
+        try """
+        <?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>
+        """.write(to: staging.appendingPathComponent("META-INF/container.xml"), atomically: true, encoding: .utf8)
+        try "<html><body><img src='../cover.png' alt='Cover'/></body></html>"
+            .write(to: staging.appendingPathComponent("OEBPS/text/cover.xhtml"), atomically: true, encoding: .utf8)
+        try "<html><body><h1>Chapter One</h1><p>Story begins.</p><img src='../figure.png' alt='Figure'/></body></html>"
+            .write(to: staging.appendingPathComponent("OEBPS/text/ch1.xhtml"), atomically: true, encoding: .utf8)
+        try "NONLINEARCOVER".write(to: staging.appendingPathComponent("OEBPS/cover.png"), atomically: true, encoding: .utf8)
+        try "CHAPTERFIGURE".write(to: staging.appendingPathComponent("OEBPS/figure.png"), atomically: true, encoding: .utf8)
+        try """
+        <?xml version="1.0"?><package xmlns="http://www.idpf.org/opf" version="3.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>Non-Linear Cover Book</dc:title>
+            <dc:identifier>urn:isbn:9780000000005</dc:identifier>
+          </metadata>
+          <manifest>
+            <item id="covpage" href="text/cover.xhtml" media-type="application/xhtml+xml"/>
+            <item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine>
+            <itemref idref="covpage" linear="no"/>
+            <itemref idref="c1"/>
+          </spine>
+        </package>
+        """.write(to: staging.appendingPathComponent("OEBPS/content.opf"), atomically: true, encoding: .utf8)
+        try Fixtures.run("/usr/bin/zip", ["-X0q", epub.path, "mimetype"], in: staging)
+        try Fixtures.run("/usr/bin/zip", ["-Xrq", epub.path, "META-INF", "OEBPS"], in: staging)
+
+        let library = try Fixtures.tempDir()
+        let result = try EPUBImport(epub).saveBook(in: library)
+        let doc = try FrontmatterCodec.decode(CoordinatedFile.readString(result.url))
+        XCTAssertEqual(doc.item.bookChapters.map(\.title), ["Chapter One"])
+        XCTAssertEqual(doc.item.bookDetails?.cover, "cover.png")
+        let coverURL = try XCTUnwrap(BookFiles.coverURL(forItem: doc.item, at: result.url))
+        XCTAssertEqual(try String(contentsOf: coverURL, encoding: .utf8), "NONLINEARCOVER")
+    }
 }
 
 private actor BookTaggingTransport: HTTPTransport {

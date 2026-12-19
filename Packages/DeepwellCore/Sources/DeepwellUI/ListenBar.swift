@@ -2,19 +2,30 @@ import SwiftUI
 import DeepwellNarration
 
 /// The bottom of the reader while listening: the "Jump to current" pill (when the reader has scrolled away from the
-/// spoken word) above the `ListenBar`. Shared by the Mac and the phone (ticket 17).
+/// spoken word) or a "Next chapter" prompt (when a book chapter finishes) above the `ListenBar`. Shared by the Mac
+/// and the phone (ticket 17).
 public struct ListenOverlay: View {
     let player: NarrationPlayer
     @Binding var following: Bool
+    let nextChapterTitle: String?
+    let onNextChapter: (() -> Void)?
 
-    public init(player: NarrationPlayer, following: Binding<Bool>) {
+    public init(player: NarrationPlayer, following: Binding<Bool>,
+                nextChapterTitle: String? = nil, onNextChapter: (() -> Void)? = nil) {
         self.player = player
         _following = following
+        self.nextChapterTitle = nextChapterTitle
+        self.onNextChapter = onNextChapter
     }
 
     public var body: some View {
         VStack(spacing: 8) {
-            if !following {
+            if player.state == .finished, let onNextChapter {
+                Button { onNextChapter() } label: {
+                    Label(nextChapterTitle.map { "Next chapter: \($0)" } ?? "Next chapter", systemImage: "chevron.right")
+                }
+                .buttonStyle(.borderedProminent).controlSize(.small).tint(Ayu.accent)
+            } else if !following {
                 Button { following = true } label: { Label("Jump to current", systemImage: "arrow.down.to.line") }
                     .buttonStyle(.borderedProminent).controlSize(.small).tint(Ayu.accent)
             }

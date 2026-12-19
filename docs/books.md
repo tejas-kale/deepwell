@@ -20,10 +20,12 @@ The book ID is the first 16 hex characters of the original EPUB's SHA-256. A lib
 | --- | --- |
 | `books/<id>.md` | Item frontmatter, including `type: book` and `issue_id`, with a short opening excerpt in the body for tagging |
 | `books/<id>/NN-<slug>.md` | Chapter Markdown without frontmatter |
+| `books/<id>/NN-<slug>.narration/` | Cached narration audio, word timings and listening position for that chapter |
+| `books/<id>/cover.<ext>` | Extracted EPUB cover image, when the EPUB includes one |
 | `books/<id>/images/` | EPUB images at their original paths within the archive |
 | `books/<id>/original.epub` | The original EPUB |
 
-The frontmatter's `book` field is a JSON mapping with the EPUB description and subjects, and an ordered array of chapters. Each chapter records its title, file name and word count. Tag edits keep this field. The index reads the listed chapter files and stores their text under the book item. When iCloud delivers the chapter files after the item file, the index updates as the chapters arrive.
+The frontmatter's `book` field is a JSON mapping with the EPUB description and subjects, an optional `cover` file name, and an ordered array of chapters. Each chapter records its title, file name and word count. Tag edits keep this field. The index reads the listed chapter files and stores their text under the book item. When iCloud delivers the chapter files after the item file, the index updates as the chapters arrive.
 
 ## Tagging
 
@@ -40,3 +42,21 @@ Opening an unread book marks it Reading. Scrolling to the end of the last chapte
 Deepwell saves the location in the item file's `book_position` frontmatter field. The JSON mapping records the zero-based `chapter` and, within the text, the zero-based `block`, the `fraction` through that block and the estimated `word_offset` within the chapter. The item file syncs through iCloud. Reading leaves the chapter files untouched.
 
 On iPhone and iPad, opening a chapter asks iCloud to download it if necessary. The reader shows a loading message while it waits. When the item file has synced, opening the book on another device resumes from the saved place.
+
+## Covers
+
+At import, Deepwell looks for a cover image in three places in order: the OPF manifest item with the `cover-image` property (EPUB 3), the EPUB 2 `<meta name="cover">` tag pointing at a manifest item, and the first image in the first spine document as a fallback. When it finds one, it saves the image next to the book as `books/<id>/cover.<ext>` and records the file name in the `book` frontmatter field.
+
+Library rows on Mac, iPhone and iPad show the cover thumbnail with the reading status badge, and the top of the book reader shows the cover beside the title. Books without a cover show the normal book icon in library rows and the plain header in the reader.
+
+## Highlights and notes
+
+Selecting text in a book chapter highlights or annotates it in the same way as an article. Book annotations are stored in `.deepwell/annotations/<id>.json` and merge across devices with the same conflict rules. Each highlight anchor records the zero-based `chapter` index along with `blockIndex`, `start`, `end` and `quote`, so highlights reappear in the right chapter and position after reopening or syncing to another device. Existing annotation files without a `chapter` field still decode and merge unchanged.
+
+The book's annotations sheet groups highlights by chapter (with any whole-book notes at the top). Selecting a highlight opens that chapter and scrolls to the passage. Library annotation search indexes book highlights and notes under the book's title, and opening a search hit jumps straight to that chapter and highlight.
+
+## Chapter narration
+
+When a speech key is configured, the Listen button in the book reader narrates only the currently open chapter using the shared listen bar, with read-along word highlighting and click or tap to seek. Deepwell never sends the whole book to the speech service at once; each chapter keeps its own `.narration/` folder inside `books/<id>/`.
+
+When narration reaches the end of a chapter, playback stops and the listen bar offers a Next chapter button. Switching chapters stops any active narration.

@@ -77,6 +77,7 @@ private struct AnnotatedReaderRoute: Hashable {
     let itemID: String
     let blockIndex: Int?
     let annotationID: String?
+    let chapter: Int?
 }
 
 private struct PhoneRoot: View {
@@ -101,7 +102,8 @@ private struct PhoneRoot: View {
                                 annotationsPath.append(AnnotatedReaderRoute(
                                     itemID: hit.annotation.itemID,
                                     blockIndex: hit.annotation.anchor?.blockIndex,
-                                    annotationID: hit.annotation.id
+                                    annotationID: hit.annotation.id,
+                                    chapter: hit.annotation.anchor?.chapter
                                 ))
                             }
                         } else {
@@ -111,7 +113,9 @@ private struct PhoneRoot: View {
                     .navigationTitle("Annotations")
                     .navigationDestination(for: AnnotatedReaderRoute.self) { route in
                         if let entry = library.entry(id: route.itemID) {
-                            let target = route.blockIndex.map { AnnotationScrollTarget(blockIndex: $0, annotationID: route.annotationID) }
+                            let target = route.blockIndex.map {
+                                AnnotationScrollTarget(blockIndex: $0, annotationID: route.annotationID, chapter: route.chapter)
+                            }
                             reader(library, entry, target: target)
                         } else {
                             ContentUnavailableView("Not in the library", systemImage: "questionmark.folder")
@@ -165,7 +169,9 @@ private struct PadRoot: View {
                     if let annotationsModel = library.annotationsModel {
                         LibraryAnnotationsView(model: annotationsModel) { hit in
                             pendingAnnotationTarget = hit.annotation.anchor.map {
-                                AnnotationScrollTarget(blockIndex: $0.blockIndex, annotationID: hit.annotation.id)
+                                AnnotationScrollTarget(blockIndex: $0.blockIndex,
+                                                       annotationID: hit.annotation.id,
+                                                       chapter: $0.chapter)
                             }
                             itemID = hit.annotation.itemID
                         }

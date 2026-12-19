@@ -17,11 +17,13 @@ public struct BookDetails: Codable, Equatable, Sendable {
     public let description: String?
     public let subjects: [String]
     public let chapters: [BookChapter]
+    public let cover: String?
 
-    public init(description: String? = nil, subjects: [String] = [], chapters: [BookChapter]) {
+    public init(description: String? = nil, subjects: [String] = [], chapters: [BookChapter], cover: String? = nil) {
         self.description = description
         self.subjects = subjects
         self.chapters = chapters
+        self.cover = cover
     }
 }
 

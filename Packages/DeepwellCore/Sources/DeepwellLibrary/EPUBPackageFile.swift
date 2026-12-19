@@ -51,11 +51,17 @@ package struct EPUBMetadata: Equatable, Sendable {
 package final class OPFParser: NSObject, XMLParserDelegate {
     package var manifest: [String: String] = [:]
     package var spine: [String] = []
+    /// First `<itemref>` in the spine regardless of `linear="no"` (used for cover fallback).
+    package var firstSpineID: String?
     package var title: String?
     package var metadata = EPUBMetadata()
     package var isValid = false
     /// The EPUB 3 nav document (properties="nav") and the NCX, as hrefs relative to the OPF.
     package var navHref: String?, ncxHref: String?
+    /// The EPUB 3 cover image (properties="cover-image") as an href relative to the OPF.
+    package var coverImageHref: String?
+    /// The EPUB 2 cover manifest item ID from `<meta name="cover" content="..."/>`.
+    package var coverMetaID: String?
     private var field: Substring?
     private var buffer = ""
     private var inMetadata = false
@@ -73,12 +79,19 @@ package final class OPFParser: NSObject, XMLParserDelegate {
         let local = n.split(separator: ":").last
         if local == "item", let id = a["id"], let href = a["href"] {
             manifest[id] = href
-            if a["properties"]?.split(separator: " ").contains("nav") == true { navHref = href }
+            let props = a["properties"]?.split(separator: " ") ?? []
+            if props.contains("nav") { navHref = href }
+            if coverImageHref == nil, props.contains("cover-image") { coverImageHref = href }
             if a["media-type"] == "application/x-dtbncx+xml" { ncxHref = href }
-        } else if local == "itemref", let r = a["idref"], a["linear"] != "no" {
-            spine.append(r)
+        } else if local == "itemref", let r = a["idref"] {
+            if firstSpineID == nil { firstSpineID = r }
+            if a["linear"] != "no" { spine.append(r) }
         } else if local == "metadata" {
             inMetadata = true
+        } else if inMetadata, local == "meta", coverMetaID == nil,
+                  a["name"]?.caseInsensitiveCompare("cover") == .orderedSame,
+                  let content = a["content"]?.trimmingCharacters(in: .whitespacesAndNewlines), !content.isEmpty {
+            coverMetaID = content
         } else if inMetadata, field == nil, let local,
                   ["title", "identifier", "creator", "description", "publisher", "subject"].contains(local) {
             field = local

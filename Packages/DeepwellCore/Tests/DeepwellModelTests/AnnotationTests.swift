@@ -91,4 +91,73 @@ final class AnnotationTests: XCTestCase {
         let doc = AnnotationDocument(itemID: "item-1", annotations: [laterBlock, earlierBlockSecond, articleNote, earlierBlockFirst])
         XCTAssertEqual(doc.activeAnnotations.map(\.id), ["note-1", "b1-first", "b1-second", "b4"])
     }
+
+    func testBooksSupportAnnotations() {
+        XCTAssertTrue(ItemType.book.supportsAnnotations)
+    }
+
+    func testBookAnnotationWithChapterRoundTripsAndLegacyJSONWithoutChapterDecodes() throws {
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let ch2 = Annotation(
+            id: "ch2-h1",
+            itemID: "book-1",
+            anchor: AnnotationAnchor(blockIndex: 1, start: 0, end: 7, quote: "chapter", chapter: 2),
+            note: "Later chapter note",
+            createdAt: t1,
+            updatedAt: t1
+        )
+        let ch0 = Annotation(
+            id: "ch0-h1",
+            itemID: "book-1",
+            anchor: AnnotationAnchor(blockIndex: 4, start: 2, end: 10, quote: "opening", chapter: 0),
+            note: nil,
+            createdAt: t1,
+            updatedAt: t1
+        )
+        let bookNote = Annotation(
+            id: "book-note",
+            itemID: "book-1",
+            anchor: nil,
+            note: "Overall thoughts",
+            createdAt: t1,
+            updatedAt: t1
+        )
+
+        let doc = AnnotationDocument(itemID: "book-1", annotations: [ch2, ch0, bookNote])
+        let data = try AnnotationDocument.encoder.encode(doc)
+        let decoded = try AnnotationDocument.decoder.decode(AnnotationDocument.self, from: data)
+
+        XCTAssertEqual(decoded, doc)
+        XCTAssertEqual(decoded.activeAnnotations.map(\.id), ["book-note", "ch0-h1", "ch2-h1"])
+        XCTAssertEqual(decoded.activeAnnotations[1].anchor?.chapter, 0)
+        XCTAssertEqual(decoded.activeAnnotations[2].anchor?.chapter, 2)
+
+        // Existing annotation JSON written before chapter support still decodes with chapter == nil.
+        let legacyJSON = """
+        {
+          "version": 1,
+          "itemID": "art-1",
+          "annotations": [
+            {
+              "id": "legacy-1",
+              "itemID": "art-1",
+              "anchor": {
+                "blockIndex": 3,
+                "start": 5,
+                "end": 12,
+                "quote": "classic"
+              },
+              "note": "Old note",
+              "createdAt": "2023-11-14T22:13:20Z",
+              "updatedAt": "2023-11-14T22:13:20Z"
+            }
+          ]
+        }
+        """
+        let legacyDoc = try AnnotationDocument.decoder.decode(AnnotationDocument.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(legacyDoc.annotations.count, 1)
+        XCTAssertNil(legacyDoc.annotations[0].anchor?.chapter)
+        XCTAssertEqual(legacyDoc.annotations[0].anchor?.blockIndex, 3)
+        XCTAssertEqual(legacyDoc.annotations[0].anchor?.quote, "classic")
+    }
 }

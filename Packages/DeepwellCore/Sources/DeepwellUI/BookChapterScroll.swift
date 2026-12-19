@@ -10,11 +10,23 @@ struct BookBlockAnchors: PreferenceKey {
 }
 
 /// Reads the word position at the top of the viewport, using each rendered block's own bounds.
+/// Also supports read-along narration scrolling and jumping to a highlighted passage within the chapter.
 public struct BookChapterScroll<Header: View, Footer: View>: View {
     private let start: BookPosition
     private let blocks: [ArticleBlock]
     private let offsets: BookWordOffsets
     private let imageBase: URL
+    private let narrationOverlay: NarrationOverlay?
+    private let following: Bool
+    private let annotations: AnnotationOverlay?
+    private let scrollTarget: AnnotationScrollTarget?
+    private let onConsumeScrollTarget: ((UUID) -> Void)?
+    private let bottomInset: CGFloat
+    private let onUserScroll: () -> Void
+    private let onHighlight: ((AnnotationAnchor) -> Void)?
+    private let onAnnotate: ((AnnotationAnchor) -> Void)?
+    private let onSelectAnnotation: ((String) -> Void)?
+    private let onWord: (Int) -> Void
     private let onPosition: (BookPosition, Bool) -> Void
     private let header: Header
     private let footer: Footer
@@ -25,14 +37,39 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
     @State private var didRestore = false
     @State private var restoredOffset: CGFloat?
     @State private var movedByReader = false
+    @State private var wordY: CGFloat?
+    @State private var lastFollowTarget: CGFloat?
+    @State private var handledAnnotationJumpID: UUID?
 
     public init(start: BookPosition, blocks: [ArticleBlock], wordCount: Int, imageBase: URL,
+                narrationOverlay: NarrationOverlay? = nil,
+                following: Bool = false,
+                annotations: AnnotationOverlay? = nil,
+                scrollTarget: AnnotationScrollTarget? = nil,
+                onConsumeScrollTarget: ((UUID) -> Void)? = nil,
+                bottomInset: CGFloat = 0,
+                onUserScroll: @escaping () -> Void = {},
+                onHighlight: ((AnnotationAnchor) -> Void)? = nil,
+                onAnnotate: ((AnnotationAnchor) -> Void)? = nil,
+                onSelectAnnotation: ((String) -> Void)? = nil,
+                onWord: @escaping (Int) -> Void = { _ in },
                 onPosition: @escaping (BookPosition, Bool) -> Void,
                 @ViewBuilder header: () -> Header, @ViewBuilder footer: () -> Footer) {
         self.start = start
         self.blocks = blocks
         self.offsets = BookWordOffsets(blocks: blocks, chapterWords: wordCount)
         self.imageBase = imageBase
+        self.narrationOverlay = narrationOverlay
+        self.following = following
+        self.annotations = annotations
+        self.scrollTarget = scrollTarget
+        self.onConsumeScrollTarget = onConsumeScrollTarget
+        self.bottomInset = bottomInset
+        self.onUserScroll = onUserScroll
+        self.onHighlight = onHighlight
+        self.onAnnotate = onAnnotate
+        self.onSelectAnnotation = onSelectAnnotation
+        self.onWord = onWord
         self.onPosition = onPosition
         self.header = header()
         self.footer = footer()
@@ -44,7 +81,18 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         header
-                        MarkdownBody(blocks: blocks, overlay: nil, imageBase: imageBase, tracksBookPosition: true) { _ in }
+                        MarkdownBody(
+                            blocks: blocks,
+                            overlay: narrationOverlay,
+                            imageBase: imageBase,
+                            annotations: annotations,
+                            scrollTarget: scrollTarget,
+                            tracksBookPosition: true,
+                            onHighlight: onHighlight,
+                            onAnnotate: onAnnotate,
+                            onSelectAnnotation: onSelectAnnotation,
+                            onWord: onWord
+                        )
                         footer
                     }
 #if os(iOS)
@@ -52,10 +100,12 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
 #else
                     .padding(.horizontal, 32).padding(.vertical, 40)
 #endif
+                    .padding(.bottom, bottomInset)
                     .frame(maxWidth: 700, alignment: .leading)
                     .frame(maxWidth: .infinity)
                     .environment(\.articleScroll, ArticleScrollAction { index in
                         movedByReader = true
+                        onUserScroll()
                         proxy.scrollTo(MarkdownBody.blockID(index), anchor: .top)
                     })
                     .backgroundPreferenceValue(BookBlockAnchors.self) { anchors in
@@ -68,33 +118,97 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
                             ))
                         }
                     }
+                    .backgroundPreferenceValue(SpokenWordAnchorKey.self) { spoken in
+                        GeometryReader { g in
+                            let wordY: CGFloat? = spoken.flatMap { mark in
+                                let frame = g[mark.anchor]
+                                return ReadAlongScroll.wordY(blockMinY: frame.minY, blockHeight: frame.height,
+                                                             wordFraction: mark.fraction, contentHeight: g.size.height)
+                            }
+                            Color.clear.preference(key: SpokenWordYKey.self, value: wordY)
+                        }
+                    }
+                    .backgroundPreferenceValue(AnnotationTargetAnchorKey.self) { targetMark in
+                        GeometryReader { g in
+                            let targetY: CGFloat? = targetMark.flatMap { mark in
+                                let frame = g[mark.anchor]
+                                return AnnotationScrollPosition.targetOffset(
+                                    blockMinY: frame.minY,
+                                    blockHeight: frame.height,
+                                    passageFraction: mark.fraction,
+                                    viewport: viewport.size.height,
+                                    contentHeight: g.size.height
+                                )
+                            }
+                            Color.clear
+                                .onChange(of: targetMark?.targetID, initial: true) { _, newID in
+                                    guard let newID, newID != handledAnnotationJumpID, let y = targetY else { return }
+                                    handledAnnotationJumpID = newID
+                                    movedByReader = true
+                                    onUserScroll()
+                                    DispatchQueue.main.async {
+                                        _ = scroller.scroll(to: y, force: true)
+                                        onConsumeScrollTarget?(newID)
+                                    }
+                                }
+                        }
+                    }
                     .background(ScrollViewFinder(scroller: scroller, onUserScroll: {
                         movedByReader = true
                         restoredOffset = nil
+                        onUserScroll()
                     }, onAttach: {
                         attached = true
-                        restoreIfReady()
+                        restoreIfReady(proxy: proxy)
                     }))
                 }
                 .coordinateSpace(name: "book-chapter")
+                .onPreferenceChange(SpokenWordYKey.self) { y in
+                    wordY = y
+                    keepWordInView(force: false)
+                }
+                .onChange(of: following) { _, now in
+                    if now {
+                        keepWordInView(force: true)
+                    } else {
+                        lastFollowTarget = nil
+                    }
+                }
+                .onChange(of: scrollTarget) { _, target in
+                    guard let target else { return }
+                    movedByReader = true
+                    onUserScroll()
+                    DispatchQueue.main.async {
+                        if handledAnnotationJumpID != target.id {
+                            handledAnnotationJumpID = target.id
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                proxy.scrollTo(MarkdownBody.blockID(target.blockIndex), anchor: .top)
+                            }
+                            onConsumeScrollTarget?(target.id)
+                        }
+                    }
+                }
                 .onPreferenceChange(BookScrollMetricsKey.self) { new in
                     guard let new else { return }
                     let old = metrics
                     metrics = new
                     if !didRestore {
-                        restoreIfReady()
+                        restoreIfReady(proxy: proxy)
                         return
                     }
                     guard let old else { return }
                     let sameSize = abs(new.height - old.height) < 1 && abs(new.viewport - old.viewport) < 1
-                    if !movedByReader, let block = start.block, !sameSize || new.blocks[block] != old.blocks[block] {
+                    if !movedByReader, scrollTarget == nil, let block = start.block, !sameSize || new.blocks[block] != old.blocks[block] {
                         // Images and window resizing can move the saved block after the first layout.
                         scrollToStart(in: new)
                         return
                     }
                     let reachedEnd = sameSize && new.maxOffset > 1 && new.maxOffset - new.clampedOffset < 1
                         && new.maxOffset - old.clampedOffset >= 1
-                    guard reachedEnd || abs(new.clampedOffset - old.clampedOffset) > 0.5 else { return }
+                    guard reachedEnd || abs(new.clampedOffset - old.clampedOffset) > 0.5 else {
+                        keepWordInView(force: false)
+                        return
+                    }
                     if let restoredOffset, abs(new.clampedOffset - restoredOffset) < 2 {
                         self.restoredOffset = nil
                         return
@@ -104,16 +218,29 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
                     movedByReader = true
                     let location = new.position(at: new.clampedOffset, chapter: start.chapter, offsets: offsets)
                     onPosition(location, reachedEnd)
+                    keepWordInView(force: false)
                 }
             }
         }
     }
 
-    private func restoreIfReady() {
+    private func restoreIfReady(proxy: ScrollViewProxy) {
         guard attached, let metrics, metrics.height > 0, metrics.viewport > 0, !didRestore,
               blocks.isEmpty || !metrics.blocks.isEmpty else { return }
         didRestore = true
-        scrollToStart(in: metrics)
+        if let target = scrollTarget {
+            movedByReader = true
+            DispatchQueue.main.async {
+                if handledAnnotationJumpID != target.id {
+                    handledAnnotationJumpID = target.id
+                    proxy.scrollTo(MarkdownBody.blockID(target.blockIndex), anchor: .top)
+                    onConsumeScrollTarget?(target.id)
+                }
+            }
+        } else {
+            scrollToStart(in: metrics)
+        }
+        keepWordInView(force: false)
     }
 
     private func scrollToStart(in metrics: BookScrollMetrics) {
@@ -121,6 +248,16 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
         let target = min(block.minY + block.height * start.fraction, metrics.maxOffset)
         restoredOffset = target
         _ = scroller.scroll(to: target, animated: false)
+    }
+
+    private func keepWordInView(force: Bool) {
+        guard following, let y = wordY, let metrics else { return }
+        guard let target = ReadAlongScroll.targetOffset(wordY: y, viewport: metrics.viewport, contentHeight: metrics.height,
+                                                         currentOffset: metrics.clampedOffset, force: force) else { return }
+        if !force, let lastFollowTarget, abs(lastFollowTarget - target) < 4 { return }
+        if scroller.scroll(to: target, force: force) {
+            lastFollowTarget = target
+        }
     }
 }
 

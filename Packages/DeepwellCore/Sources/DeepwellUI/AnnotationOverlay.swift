@@ -1,16 +1,18 @@
 import SwiftUI
 import DeepwellModel
 
-/// A request for `ScrollProgressView` to scroll directly to an annotated block.
+/// A request for `ScrollProgressView` or `BookChapterScroll` to scroll directly to an annotated block.
 public struct AnnotationScrollTarget: Equatable, Sendable {
     public let id: UUID
     public let blockIndex: Int
     public let annotationID: String?
+    public let chapter: Int?
 
-    public init(id: UUID = UUID(), blockIndex: Int, annotationID: String? = nil) {
+    public init(id: UUID = UUID(), blockIndex: Int, annotationID: String? = nil, chapter: Int? = nil) {
         self.id = id
         self.blockIndex = blockIndex
         self.annotationID = annotationID
+        self.chapter = chapter
     }
 }
 
@@ -65,10 +67,11 @@ public struct AnnotationOverlay: Equatable, Sendable {
     public var spansByBlock: [Int: [Span]]
     public var focusedAnnotationID: String?
 
-    public init(annotations: [Annotation], focusedAnnotationID: String? = nil) {
+    public init(annotations: [Annotation], focusedAnnotationID: String? = nil, chapter: Int? = nil) {
         var map: [Int: [Span]] = [:]
         for ann in annotations where !ann.isDeleted {
             guard let anchor = ann.anchor else { continue }
+            if let chapter, anchor.chapter != chapter { continue }
             map[anchor.blockIndex, default: []].append(Span(annotationID: ann.id, anchor: anchor, hasNote: ann.hasNote))
         }
         self.spansByBlock = map

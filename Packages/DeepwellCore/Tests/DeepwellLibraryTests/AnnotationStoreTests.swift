@@ -204,4 +204,59 @@ final class AnnotationStoreTests: XCTestCase {
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: realURL.path))
     }
+
+    func testMergePreservesBookAnnotationsWithChaptersAcrossDevices() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = Date(timeIntervalSince1970: 1_700_000_060)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_120)
+
+        let baseCh2 = Annotation(
+            id: "b-ch2",
+            itemID: "book-1",
+            anchor: AnnotationAnchor(blockIndex: 1, start: 0, end: 6, quote: "garden", chapter: 2),
+            note: "Initial",
+            createdAt: t0,
+            updatedAt: t0
+        )
+        let baseCh3 = Annotation(
+            id: "b-ch3",
+            itemID: "book-1",
+            anchor: AnnotationAnchor(blockIndex: 0, start: 0, end: 4, quote: "rain", chapter: 3),
+            createdAt: t0,
+            updatedAt: t0
+        )
+
+        // Device A edits chapter 2 note and adds a chapter 0 highlight
+        var editedCh2 = baseCh2; editedCh2.note = "Updated on Mac"; editedCh2.updatedAt = t1
+        let addedCh0 = Annotation(
+            id: "b-ch0",
+            itemID: "book-1",
+            anchor: AnnotationAnchor(blockIndex: 2, start: 3, end: 9, quote: "spring", chapter: 0),
+            note: "Opening motif",
+            createdAt: t1,
+            updatedAt: t1
+        )
+        let deviceA = AnnotationDocument(itemID: "book-1", annotations: [editedCh2, baseCh3, addedCh0])
+
+        // Device B adds a chapter 1 highlight and deletes chapter 3 highlight
+        let addedCh1 = Annotation(
+            id: "b-ch1",
+            itemID: "book-1",
+            anchor: AnnotationAnchor(blockIndex: 5, start: 1, end: 8, quote: "orchard", chapter: 1),
+            createdAt: t2,
+            updatedAt: t2
+        )
+        var deletedCh3 = baseCh3; deletedCh3.updatedAt = t2; deletedCh3.deletedAt = t2
+        let deviceB = AnnotationDocument(itemID: "book-1", annotations: [baseCh2, addedCh1, deletedCh3])
+
+        let merged = AnnotationMerge.merge(current: deviceA, others: [deviceB])
+        let byID = Dictionary(uniqueKeysWithValues: merged.annotations.map { ($0.id, $0) })
+
+        XCTAssertEqual(byID["b-ch0"]?.anchor?.chapter, 0)
+        XCTAssertEqual(byID["b-ch1"]?.anchor?.chapter, 1)
+        XCTAssertEqual(byID["b-ch2"]?.anchor?.chapter, 2)
+        XCTAssertEqual(byID["b-ch2"]?.note, "Updated on Mac")
+        XCTAssertTrue(byID["b-ch3"]?.isDeleted == true)
+        XCTAssertEqual(merged.activeAnnotations.map(\.id), ["b-ch0", "b-ch1", "b-ch2"])
+    }
 }

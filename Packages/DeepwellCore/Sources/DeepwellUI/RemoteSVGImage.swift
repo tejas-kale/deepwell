@@ -12,6 +12,7 @@ enum ArticleImageFormat {
 struct SVGDataImage: View {
     let data: Data
     let alt: String
+    var fitted: Bool = false
     let onFailure: () -> Void
 
     @State private var size: CGSize?
@@ -25,20 +26,20 @@ struct SVGDataImage: View {
                     onFailure()
                 }
             }
-            .aspectRatio(size.map { $0.width / $0.height }, contentMode: .fit)
-            .frame(maxWidth: .infinity)
-            .frame(height: size == nil ? 1 : nil)
+            .aspectRatio(size.map { $0.width / $0.height }, contentMode: fitted ? .fill : .fit)
+            .frame(maxWidth: .infinity, maxHeight: fitted ? .infinity : nil)
+            .frame(height: (!fitted && size == nil) ? 1 : nil)
             .opacity(size == nil ? 0 : 1)
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(alt)
             .accessibilityHidden(size == nil)
 
-            if size == nil {
+            if !fitted, size == nil {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: fitted ? .infinity : nil)
     }
 }
 

@@ -133,4 +133,43 @@ final class AnnotationIndexTests: XCTestCase {
         XCTAssertTrue(try index.annotations(forItemID: "plain-1").isEmpty)
         XCTAssertTrue(try index.listAnnotations().isEmpty)
     }
+
+    func testSearchAnnotationsFindsBookHighlightWithBookTitleAndChapter() throws {
+        let booksDir = BookFiles.folder(in: tempDir)
+        let bookAssets = booksDir.appendingPathComponent("book-42", isDirectory: true)
+        try FileManager.default.createDirectory(at: bookAssets, withIntermediateDirectories: true)
+        try "First chapter prose.".write(to: bookAssets.appendingPathComponent("01-first.md"), atomically: true, encoding: .utf8)
+        try "Celestial mechanics govern every comet.".write(to: bookAssets.appendingPathComponent("02-second.md"), atomically: true, encoding: .utf8)
+
+        var book = Item(id: "book-42", type: .book, title: "Atlas of Comets", author: "Halley", issueID: "book-42")
+        book.bookDetails = BookDetails(chapters: [
+            BookChapter(title: "First", fileName: "01-first.md", wordCount: 3),
+            BookChapter(title: "Second", fileName: "02-second.md", wordCount: 5),
+        ])
+        let bookFile = booksDir.appendingPathComponent("book-42.md")
+        try FrontmatterCodec.encode(ItemDocument(item: book, body: "First chapter prose."))
+            .write(to: bookFile, atomically: true, encoding: .utf8)
+
+        let store = AnnotationStore(library: tempDir)
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        try store.addHighlight(
+            itemID: "book-42",
+            anchor: AnnotationAnchor(blockIndex: 0, start: 0, end: 19, quote: "Celestial mechanics", chapter: 1),
+            note: "Key orbital principle",
+            id: "bh-1",
+            now: t1
+        )
+
+        let index = try LibraryIndex()
+        try LibrarySync(root: tempDir, index: index).sync()
+
+        let hits = try index.searchAnnotations("Celestial")
+        XCTAssertEqual(hits.count, 1)
+        XCTAssertEqual(hits[0].annotation.id, "bh-1")
+        XCTAssertEqual(hits[0].itemTitle, "Atlas of Comets")
+        XCTAssertEqual(hits[0].itemType, .book)
+        XCTAssertEqual(hits[0].itemPath, "books/book-42.md")
+        XCTAssertEqual(hits[0].annotation.anchor?.chapter, 1)
+        XCTAssertEqual(hits[0].annotation.anchor?.blockIndex, 0)
+    }
 }
