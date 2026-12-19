@@ -3,6 +3,7 @@ import DeepwellModel
 import DeepwellTagging
 import DeepwellTranscription
 @testable import DeepwellNarration
+@testable import DeepwellUI
 
 /// Records speech requests and answers each with fake MP3 bytes, or with the next queued status.
 final class SpeechStub: HTTPTransport, @unchecked Sendable {
@@ -496,5 +497,37 @@ final class NarrationSessionTests: XCTestCase {
         let loc = try XCTUnwrap(apple.location)
         let plain = Array(ArticleBlocks.plainText(blocks[loc.block].inlineMarkdown!))
         XCTAssertEqual(String(plain[loc.range]), "Apples")
+    }
+
+    func testStoppingChapterNarrationWhileOpeningCancelsPlaybackAndSpeechRequests() async throws {
+        let controller = BookChapterNarrationController()
+        let stub = SpeechStub()
+        let chapterFolder = library.appendingPathComponent("01-opening.narration", isDirectory: true)
+
+        controller.startOrToggle(
+            makeSession: {
+                NarrationSession(
+                    chapterTitle: "Opening",
+                    chapterBody: "Opening\n\nFirst sentence of the chapter.",
+                    folder: chapterFolder,
+                    settings: NarrationSettings(),
+                    pronunciations: [:],
+                    keys: self.keys,
+                    transport: stub,
+                    transcriber: nil,
+                    durationOf: { _ in 5 },
+                    retryDelays: [0]
+                )
+            },
+            title: "Book: Opening"
+        )
+        let startedPlayer = try XCTUnwrap(controller.player)
+        // Immediately leave the chapter before `session.open()` finishes.
+        controller.stop()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertNil(controller.player)
+        XCTAssertEqual(startedPlayer.state, .idle)
+        XCTAssertTrue(stub.requests.isEmpty)
     }
 }

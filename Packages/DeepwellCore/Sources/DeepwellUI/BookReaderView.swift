@@ -1,8 +1,51 @@
 import SwiftUI
+import Observation
 import DeepwellIndex
 import DeepwellLibrary
 import DeepwellModel
 import DeepwellNarration
+
+/// Manages chapter-scoped narration lifecycle so switching chapters or leaving the reader cancels any pending
+/// `NarrationSession.open()` before playback can start.
+@Observable
+@MainActor
+final class BookChapterNarrationController {
+    private(set) var player: NarrationPlayer?
+    private(set) var overlayWords: [Int: [(range: Range<Int>, index: Int)]] = [:]
+    var following = true
+    @ObservationIgnored private var startTask: Task<Void, Never>?
+
+    var activePlayer: NarrationPlayer? {
+        player?.isActive == true ? player : nil
+    }
+
+    func startOrToggle(makeSession: () -> NarrationSession, title: String) {
+        if let player {
+            player.toggle()
+            return
+        }
+        let session = makeSession()
+        let newPlayer = NarrationPlayer(session: session, title: title)
+        overlayWords = NarrationOverlay.words(of: session.script)
+        player = newPlayer
+        following = true
+        startTask?.cancel()
+        startTask = Task { [weak self, weak newPlayer] in
+            await session.open()
+            guard !Task.isCancelled, let self, let newPlayer, self.player === newPlayer else { return }
+            newPlayer.start()
+        }
+    }
+
+    func stop() {
+        startTask?.cancel()
+        startTask = nil
+        player?.stop()
+        player = nil
+        overlayWords = [:]
+        following = true
+    }
+}
 
 public struct BookReaderView: View {
     let url: URL
@@ -18,9 +61,7 @@ public struct BookReaderView: View {
     @State private var resetCount = 0
     @State private var loadedChapterIndex: Int?
     @State private var loadedChapterBody: String?
-    @State private var narration: NarrationPlayer?
-    @State private var overlayWords: [Int: [(range: Range<Int>, index: Int)]] = [:]
-    @State private var following = true
+    @State private var narrationController = BookChapterNarrationController()
     @State private var coverFailed = false
 
     public init(item: Item, url: URL,
@@ -48,13 +89,13 @@ public struct BookReaderView: View {
 
     public var body: some View {
         let chapters = session.item.bookChapters
-        let activeNarration = narration?.isActive == true ? narration : nil
+        let activeNarration = narrationController.activePlayer
         let nextIndex = start.chapter + 1
         let nextChapter = chapters.indices.contains(nextIndex) ? chapters[nextIndex] : nil
         Group {
             if chapters.indices.contains(start.chapter) {
                 VStack(spacing: 0) {
-                    Picker("Chapter", selection: Binding(get: { start.chapter }, set: selectChapter)) {
+                    Picker("Chapter", selection: Binding(get: { start.chapter }, set: { selectChapter($0) })) {
                         ForEach(chapters.indices, id: \.self) { i in
                             Text(chapters[i].title).tag(i)
                         }
@@ -72,7 +113,7 @@ public struct BookReaderView: View {
                     if let activeNarration {
                         ListenOverlay(
                             player: activeNarration,
-                            following: $following,
+                            following: $narrationController.following,
                             nextChapterTitle: nextChapter?.title,
                             onNextChapter: nextChapter == nil ? nil : { selectChapter(nextIndex) }
                         )
@@ -106,14 +147,14 @@ public struct BookReaderView: View {
         .onChange(of: annotationsModel?.scrollTarget) { _, target in
             guard let target, let chapter = target.chapter,
                   chapters.indices.contains(chapter), chapter != start.chapter else { return }
-            selectChapter(chapter)
+            selectChapter(chapter, preserveScrollTarget: true)
         }
         .onChange(of: listenTrigger) { _, newValue in
             guard newValue > 0 else { return }
             listen()
         }
         .onDisappear {
-            stopNarration()
+            narrationController.stop()
             session.flush()
         }
 #if os(iOS)
@@ -123,8 +164,8 @@ public struct BookReaderView: View {
 
     private var listenButton: some View {
         Button { listen() } label: {
-            Label(narration?.state == .playing ? "Pause" : "Listen",
-                  systemImage: narration?.state == .playing ? "pause.fill" : "headphones")
+            Label(narrationController.player?.state == .playing ? "Pause" : "Listen",
+                  systemImage: narrationController.player?.state == .playing ? "pause.fill" : "headphones")
         }
         .disabled(loadedChapterIndex != start.chapter || loadedChapterBody == nil)
         .help("Listen to this chapter (⇧⌘L)")
@@ -149,7 +190,7 @@ public struct BookReaderView: View {
         let chapterStart = start
         let chapterReset = resetCount
         let narrationOverlay = activeNarration.map {
-            NarrationOverlay(script: $0.session.script, current: $0.currentWord, words: overlayWords)
+            NarrationOverlay(script: $0.session.script, current: $0.currentWord, words: narrationController.overlayWords)
         }
         let chapterTarget: AnnotationScrollTarget? = {
             guard let target = annotationsModel?.scrollTarget else { return nil }
@@ -169,16 +210,17 @@ public struct BookReaderView: View {
             itemURL: url,
             start: chapterStart,
             narrationOverlay: narrationOverlay,
-            following: activeNarration != nil && following,
+            following: activeNarration != nil && narrationController.following,
             annotations: annotationsModel?.overlay(forChapter: index),
             scrollTarget: chapterTarget,
+            onConsumeScrollTarget: { id in annotationsModel?.consumeScrollTarget(id) },
             bottomInset: bottomInset,
             onLoaded: { body in
                 guard start.chapter == index else { return }
                 loadedChapterIndex = index
                 loadedChapterBody = body
             },
-            onUserScroll: { if activeNarration != nil { following = false } },
+            onUserScroll: { if activeNarration != nil { narrationController.following = false } },
             onHighlight: annotationsModel == nil ? nil : { anchor in
                 var chAnchor = anchor
                 chAnchor.chapter = index
@@ -199,8 +241,8 @@ public struct BookReaderView: View {
                 }
             },
             onWord: { w in
-                following = true
-                narration?.play(fromWord: w)
+                narrationController.following = true
+                narrationController.player?.play(fromWord: w)
             },
             onPosition: { position, end in
                 guard start == chapterStart, resetCount == chapterReset else { return }
@@ -245,10 +287,6 @@ public struct BookReaderView: View {
     }
 
     private func listen() {
-        if let narration {
-            narration.toggle()
-            return
-        }
         let chapters = session.item.bookChapters
         guard let makeNarrationSession,
               chapters.indices.contains(start.chapter),
@@ -256,27 +294,18 @@ public struct BookReaderView: View {
               let chapterBody = loadedChapterBody else { return }
         let chapter = chapters[start.chapter]
         guard let folder = NarrationSession.folder(forBookChapter: chapter, itemFile: url) else { return }
-        let narrationSession = makeNarrationSession(chapter.title, chapterBody, folder)
-        let player = NarrationPlayer(session: narrationSession, title: "\(session.item.title): \(chapter.title)")
-        overlayWords = NarrationOverlay.words(of: narrationSession.script)
-        narration = player
-        following = true
-        Task {
-            await narrationSession.open()
-            player.start()
-        }
+        narrationController.startOrToggle(
+            makeSession: { makeNarrationSession(chapter.title, chapterBody, folder) },
+            title: "\(session.item.title): \(chapter.title)"
+        )
     }
 
-    private func stopNarration() {
-        narration?.stop()
-        narration = nil
-        overlayWords = [:]
-        following = true
-    }
-
-    private func selectChapter(_ index: Int) {
+    private func selectChapter(_ index: Int, preserveScrollTarget: Bool = false) {
         guard index != start.chapter else { return }
-        stopNarration()
+        narrationController.stop()
+        if !preserveScrollTarget {
+            annotationsModel?.scrollTarget = nil
+        }
         loadedChapterIndex = nil
         loadedChapterBody = nil
         start = BookPosition(chapter: index)
@@ -285,7 +314,8 @@ public struct BookReaderView: View {
 
     private func markStatus(_ status: ItemStatus) {
         guard session.setStatus(status), status == .unread else { return }
-        stopNarration()
+        narrationController.stop()
+        annotationsModel?.scrollTarget = nil
         loadedChapterIndex = nil
         loadedChapterBody = nil
         start = BookPosition(chapter: 0)
@@ -306,6 +336,7 @@ private struct BookChapterView<Header: View, Footer: View>: View {
     let following: Bool
     let annotations: AnnotationOverlay?
     let scrollTarget: AnnotationScrollTarget?
+    let onConsumeScrollTarget: (UUID) -> Void
     let bottomInset: CGFloat
     let onLoaded: (String) -> Void
     let onUserScroll: () -> Void
@@ -332,6 +363,7 @@ private struct BookChapterView<Header: View, Footer: View>: View {
                     following: following,
                     annotations: annotations,
                     scrollTarget: scrollTarget,
+                    onConsumeScrollTarget: onConsumeScrollTarget,
                     bottomInset: bottomInset,
                     onUserScroll: onUserScroll,
                     onHighlight: onHighlight,

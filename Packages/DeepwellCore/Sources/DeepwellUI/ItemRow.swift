@@ -82,6 +82,7 @@ struct BookCoverImage: View {
     let onFailed: () -> Void
 
     @State private var image: Image?
+    @State private var svgData: Data?
 
     init(url: URL, width: CGFloat, height: CGFloat, cornerRadius: CGFloat = 4, onFailed: @escaping () -> Void = {}) {
         self.url = url
@@ -100,17 +101,28 @@ struct BookCoverImage: View {
                     .frame(width: width, height: height)
                     .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
                     .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(.quaternary))
+            } else if let svgData {
+                SVGDataImage(data: svgData, alt: "", fitted: true) {
+                    self.svgData = nil
+                    onFailed()
+                }
+                .frame(width: width, height: height)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+                .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(.quaternary))
             } else {
                 Color.clear.frame(width: width, height: height)
             }
         }
         .task(id: url) {
             image = nil
+            svgData = nil
             guard let data = await LocalImageLoader.load(url: url), !Task.isCancelled else {
                 if !Task.isCancelled { onFailed() }
                 return
             }
-            if let decoded = Self.decode(data) {
+            if ArticleImageFormat.isSVG(url: url, mimeType: nil) {
+                svgData = data
+            } else if let decoded = Self.decode(data) {
                 image = decoded
             } else {
                 onFailed()

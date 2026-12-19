@@ -51,6 +51,8 @@ package struct EPUBMetadata: Equatable, Sendable {
 package final class OPFParser: NSObject, XMLParserDelegate {
     package var manifest: [String: String] = [:]
     package var spine: [String] = []
+    /// First `<itemref>` in the spine regardless of `linear="no"` (used for cover fallback).
+    package var firstSpineID: String?
     package var title: String?
     package var metadata = EPUBMetadata()
     package var isValid = false
@@ -81,8 +83,9 @@ package final class OPFParser: NSObject, XMLParserDelegate {
             if props.contains("nav") { navHref = href }
             if coverImageHref == nil, props.contains("cover-image") { coverImageHref = href }
             if a["media-type"] == "application/x-dtbncx+xml" { ncxHref = href }
-        } else if local == "itemref", let r = a["idref"], a["linear"] != "no" {
-            spine.append(r)
+        } else if local == "itemref", let r = a["idref"] {
+            if firstSpineID == nil { firstSpineID = r }
+            if a["linear"] != "no" { spine.append(r) }
         } else if local == "metadata" {
             inMetadata = true
         } else if inMetadata, local == "meta", coverMetaID == nil,

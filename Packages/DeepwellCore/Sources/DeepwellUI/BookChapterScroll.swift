@@ -20,6 +20,7 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
     private let following: Bool
     private let annotations: AnnotationOverlay?
     private let scrollTarget: AnnotationScrollTarget?
+    private let onConsumeScrollTarget: ((UUID) -> Void)?
     private let bottomInset: CGFloat
     private let onUserScroll: () -> Void
     private let onHighlight: ((AnnotationAnchor) -> Void)?
@@ -45,6 +46,7 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
                 following: Bool = false,
                 annotations: AnnotationOverlay? = nil,
                 scrollTarget: AnnotationScrollTarget? = nil,
+                onConsumeScrollTarget: ((UUID) -> Void)? = nil,
                 bottomInset: CGFloat = 0,
                 onUserScroll: @escaping () -> Void = {},
                 onHighlight: ((AnnotationAnchor) -> Void)? = nil,
@@ -61,6 +63,7 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
         self.following = following
         self.annotations = annotations
         self.scrollTarget = scrollTarget
+        self.onConsumeScrollTarget = onConsumeScrollTarget
         self.bottomInset = bottomInset
         self.onUserScroll = onUserScroll
         self.onHighlight = onHighlight
@@ -145,6 +148,7 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
                                     onUserScroll()
                                     DispatchQueue.main.async {
                                         _ = scroller.scroll(to: y, force: true)
+                                        onConsumeScrollTarget?(newID)
                                     }
                                 }
                         }
@@ -176,9 +180,11 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
                     onUserScroll()
                     DispatchQueue.main.async {
                         if handledAnnotationJumpID != target.id {
+                            handledAnnotationJumpID = target.id
                             withAnimation(.easeInOut(duration: 0.25)) {
                                 proxy.scrollTo(MarkdownBody.blockID(target.blockIndex), anchor: .top)
                             }
+                            onConsumeScrollTarget?(target.id)
                         }
                     }
                 }
@@ -226,7 +232,9 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
             movedByReader = true
             DispatchQueue.main.async {
                 if handledAnnotationJumpID != target.id {
+                    handledAnnotationJumpID = target.id
                     proxy.scrollTo(MarkdownBody.blockID(target.blockIndex), anchor: .top)
+                    onConsumeScrollTarget?(target.id)
                 }
             }
         } else {

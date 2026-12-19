@@ -199,8 +199,15 @@ final class AnnotationWorkflowTests: XCTestCase {
         XCTAssertEqual(ch2Overlay.spansByBlock[0]?.map(\.annotationID), [h2.id])
 
         model.jumpTo(h2)
+        let targetID = try XCTUnwrap(model.scrollTarget?.id)
         XCTAssertEqual(model.scrollTarget?.chapter, 2)
         XCTAssertEqual(model.scrollTarget?.blockIndex, 0)
         XCTAssertEqual(model.scrollTarget?.annotationID, h2.id)
+
+        // Consuming a different id does not clear the current target; consuming the matching id clears it.
+        model.consumeScrollTarget(UUID())
+        XCTAssertEqual(model.scrollTarget?.id, targetID)
+        model.consumeScrollTarget(targetID)
+        XCTAssertNil(model.scrollTarget)
     }
 }

@@ -109,8 +109,17 @@ public struct EPUBPackage: Equatable, Sendable {
 
         var units: [EPUBUnit] = [], texts: [String] = [], images: [String] = []
         var chapterTitles: [String?] = [], frontMatter: [Bool] = []
+        let coverSpinePath = parsed.firstSpineID
+            .flatMap { parsed.manifest[$0] }
+            .map { EPUBPackageFile.resolve($0, base: base) }
+            ?? paths.first
         var firstSpineImage: String?
-        for (spineIndex, path) in paths.enumerated() {
+        if let coverSpinePath, !paths.contains(coverSpinePath),
+           let coverHTML = (try? zip.read(coverSpinePath)).map({ String(decoding: $0, as: UTF8.self) }) {
+            let docBase = (coverSpinePath as NSString).deletingLastPathComponent
+            firstSpineImage = Self.firstImagePath(in: coverHTML, docBase: docBase, zip: zip)
+        }
+        for path in paths {
             let html: String
             if forBook {
                 guard let text = String(data: try zip.read(path), encoding: .utf8),
@@ -122,7 +131,7 @@ public struct EPUBPackage: Equatable, Sendable {
                 html = (try? zip.read(path)).map { String(decoding: $0, as: UTF8.self) } ?? ""
             }
             let docBase = (path as NSString).deletingLastPathComponent
-            if spineIndex == 0, firstSpineImage == nil {
+            if path == coverSpinePath, firstSpineImage == nil {
                 firstSpineImage = Self.firstImagePath(in: html, docBase: docBase, zip: zip)
             }
             let link: ((String) -> String?)? = imageFolder.map { folder in

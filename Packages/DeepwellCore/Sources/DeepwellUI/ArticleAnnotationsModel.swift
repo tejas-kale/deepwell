@@ -120,6 +120,12 @@ public final class ArticleAnnotationsModel {
         scrollTarget = AnnotationScrollTarget(blockIndex: blockIndex, annotationID: annotationID, chapter: chapter)
     }
 
+    public func consumeScrollTarget(_ id: UUID) {
+        if scrollTarget?.id == id {
+            scrollTarget = nil
+        }
+    }
+
     private func syncAndReload(store: AnnotationStore) {
         do {
             let doc = try AnnotationIndexSync.refresh(itemID: itemID, library: library, index: index)

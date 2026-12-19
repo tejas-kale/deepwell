@@ -320,6 +320,51 @@ final class BookImportTests: XCTestCase {
         XCTAssertNil(docNone.item.bookDetails?.cover)
         XCTAssertNil(BookFiles.coverURL(forItem: docNone.item, at: resNone.url))
     }
+
+    func testCoverFallbackUsesNonLinearFirstSpineDocumentWithoutChangingChapterOrder() throws {
+        let dir = try Fixtures.tempDir()
+        let epub = dir.appendingPathComponent("nonlinear-cover.epub")
+        let fm = FileManager.default
+        let staging = dir.appendingPathComponent("staging", isDirectory: true)
+        try fm.createDirectory(at: staging.appendingPathComponent("META-INF"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: staging.appendingPathComponent("OEBPS/text"), withIntermediateDirectories: true)
+        try "application/epub+zip".write(to: staging.appendingPathComponent("mimetype"), atomically: true, encoding: .utf8)
+        try """
+        <?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>
+        """.write(to: staging.appendingPathComponent("META-INF/container.xml"), atomically: true, encoding: .utf8)
+        try "<html><body><img src='../cover.png' alt='Cover'/></body></html>"
+            .write(to: staging.appendingPathComponent("OEBPS/text/cover.xhtml"), atomically: true, encoding: .utf8)
+        try "<html><body><h1>Chapter One</h1><p>Story begins.</p><img src='../figure.png' alt='Figure'/></body></html>"
+            .write(to: staging.appendingPathComponent("OEBPS/text/ch1.xhtml"), atomically: true, encoding: .utf8)
+        try "NONLINEARCOVER".write(to: staging.appendingPathComponent("OEBPS/cover.png"), atomically: true, encoding: .utf8)
+        try "CHAPTERFIGURE".write(to: staging.appendingPathComponent("OEBPS/figure.png"), atomically: true, encoding: .utf8)
+        try """
+        <?xml version="1.0"?><package xmlns="http://www.idpf.org/opf" version="3.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>Non-Linear Cover Book</dc:title>
+            <dc:identifier>urn:isbn:9780000000005</dc:identifier>
+          </metadata>
+          <manifest>
+            <item id="covpage" href="text/cover.xhtml" media-type="application/xhtml+xml"/>
+            <item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine>
+            <itemref idref="covpage" linear="no"/>
+            <itemref idref="c1"/>
+          </spine>
+        </package>
+        """.write(to: staging.appendingPathComponent("OEBPS/content.opf"), atomically: true, encoding: .utf8)
+        try Fixtures.run("/usr/bin/zip", ["-X0q", epub.path, "mimetype"], in: staging)
+        try Fixtures.run("/usr/bin/zip", ["-Xrq", epub.path, "META-INF", "OEBPS"], in: staging)
+
+        let library = try Fixtures.tempDir()
+        let result = try EPUBImport(epub).saveBook(in: library)
+        let doc = try FrontmatterCodec.decode(CoordinatedFile.readString(result.url))
+        XCTAssertEqual(doc.item.bookChapters.map(\.title), ["Chapter One"])
+        XCTAssertEqual(doc.item.bookDetails?.cover, "cover.png")
+        let coverURL = try XCTUnwrap(BookFiles.coverURL(forItem: doc.item, at: result.url))
+        XCTAssertEqual(try String(contentsOf: coverURL, encoding: .utf8), "NONLINEARCOVER")
+    }
 }
 
 private actor BookTaggingTransport: HTTPTransport {
