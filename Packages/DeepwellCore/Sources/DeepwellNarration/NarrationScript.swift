@@ -24,7 +24,8 @@ public struct ScriptChunk: Equatable, Sendable {
     public var words: Range<Int>
     /// Exactly the text sent to the speech API.
     public var text: String
-    /// sha256(model, voice, text): reused while it matches, regenerated when any of the three changes.
+    /// sha256(model, voice, text), plus the style cue for providers that get one (`SpeechClient.style(for:)`):
+    /// reused while it matches, regenerated when any part changes.
     public var key: String
 }
 
@@ -39,12 +40,8 @@ public struct NarrationScript: Equatable, Sendable {
         chunks.firstIndex { $0.words.contains(word) } ?? max(0, chunks.count - 1)
     }
 
-    // MARK: Limits (readcast's)
+    // MARK: Limits
 
-    static let wordLimit = 350
-    static let charLimit = 1900
-    /// Later chunks pack whole blocks up to about this many words: paragraph-sized, without one request per heading.
-    static let targetWords = 120
     /// The first chunk is cut short so playback starts within a second or two.
     static let firstChunkWords = 14
     static let firstChunkSentences = 2
@@ -69,9 +66,11 @@ public struct NarrationScript: Equatable, Sendable {
     private static func finish(builder b: inout Builder, model: String, voice: String) -> NarrationScript {
         b.endSentence()
         var script = NarrationScript(words: b.words, sentences: b.sentences, chunks: [])
-        script.chunks = Chunker.chunks(script: script, blockStarts: b.blockStarts).map { range in
+        let style = SpeechClient.style(for: model)
+        script.chunks = Chunker.chunks(script: script, blockStarts: b.blockStarts, limits: .forModel(model)).map { range in
             let text = Chunker.text(script.words, range)
-            return ScriptChunk(words: range, text: text, key: digest(model, voice, text))
+            let key = style.map { digest(model, voice, text, $0) } ?? digest(model, voice, text)
+            return ScriptChunk(words: range, text: text, key: key)
         }
         return script
     }
@@ -86,6 +85,27 @@ public struct NarrationScript: Equatable, Sendable {
             h.update(data: d)
         }
         return h.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// How big later chunks may grow. Each speech request is stateless, so fewer, larger chunks mean fewer chances for the
+/// voice's pace or tone to jump between them.
+struct ChunkLimits: Equatable, Sendable {
+    var wordLimit: Int
+    var charLimit: Int
+    /// Later chunks pack whole blocks up to about this many words.
+    var targetWords: Int
+
+    /// readcast's limits: paragraph-sized, without one request per heading.
+    static let openRouter = ChunkLimits(wordLimit: 350, charLimit: 1900, targetWords: 120)
+    /// Gemini TTS drifts in speed between requests, so it gets about four times fewer of them.
+    static let gemini = ChunkLimits(wordLimit: 700, charLimit: 4500, targetWords: 450)
+
+    static func forModel(_ model: String) -> ChunkLimits {
+        switch NarrationSettings.provider(for: model) {
+        case .openRouter: .openRouter
+        case .gemini: .gemini
+        }
     }
 }
 
@@ -277,12 +297,11 @@ enum Chunker {
         return out
     }
 
-    private static func fits(_ words: [ScriptWord], _ r: Range<Int>) -> Bool {
-        words[r].filter { !$0.spoken.isEmpty }.count <= NarrationScript.wordLimit && text(words, r).count <= NarrationScript.charLimit
-    }
-
-    static func chunks(script: NarrationScript, blockStarts: [Int]) -> [Range<Int>] {
+    static func chunks(script: NarrationScript, blockStarts: [Int], limits: ChunkLimits) -> [Range<Int>] {
         let words = script.words
+        func fits(_ words: [ScriptWord], _ r: Range<Int>) -> Bool {
+            words[r].filter { !$0.spoken.isEmpty }.count <= limits.wordLimit && text(words, r).count <= limits.charLimit
+        }
         guard !words.isEmpty else { return [] }
         var out: [Range<Int>] = []
 
@@ -293,7 +312,7 @@ enum Chunker {
             first = s.upperBound
             if n + 1 >= NarrationScript.firstChunkSentences || first >= NarrationScript.firstChunkWords { break }
         }
-        if first == 0 { first = min(words.count, NarrationScript.wordLimit) }   // one giant sentence: cut hard
+        if first == 0 { first = min(words.count, limits.wordLimit) }   // one giant sentence: cut hard
         out.append(0..<first)
 
         // Units after it: the rest of the first chunk's block, then each block.
@@ -305,23 +324,24 @@ enum Chunker {
         var cur: Range<Int>?
         func close() { if let c = cur { out.append(c); cur = nil } }
         for unit in units where !unit.isEmpty {
-            let pieces = fits(words, unit) ? [unit] : split(unit, script: script)
+            let pieces = fits(words, unit) ? [unit] : split(unit, script: script, fits: fits)
             for p in pieces {
                 if let c = cur {
                     let joined = c.lowerBound..<p.upperBound
                     let spoken = words[c].filter { !$0.spoken.isEmpty }.count
-                    if spoken < NarrationScript.targetWords, fits(words, joined) { cur = joined } else { close(); cur = p }
+                    if spoken < limits.targetWords, fits(words, joined) { cur = joined } else { close(); cur = p }
                 } else { cur = p }
             }
             // A block that alone reaches the target is its own chunk.
-            if let c = cur, words[c].filter({ !$0.spoken.isEmpty }).count >= NarrationScript.targetWords { close() }
+            if let c = cur, words[c].filter({ !$0.spoken.isEmpty }).count >= limits.targetWords { close() }
         }
         close()
         return out
     }
 
     /// An oversized block, packed by sentence (a sentence over the limit is cut at the word limit).
-    private static func split(_ unit: Range<Int>, script: NarrationScript) -> [Range<Int>] {
+    private static func split(_ unit: Range<Int>, script: NarrationScript,
+                              fits: ([ScriptWord], Range<Int>) -> Bool) -> [Range<Int>] {
         let words = script.words
         var sentences: [Range<Int>] = script.sentences.compactMap { s in
             let r = max(s.lowerBound, unit.lowerBound)..<min(s.upperBound, unit.upperBound)

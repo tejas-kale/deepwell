@@ -24,7 +24,7 @@ public enum NarrationError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .missingKey: "No speech API key set. Add one in Settings (Accounts on the Mac)."
-        case .api(.openRouter, 402, let m): "OpenRouter: out of credits (402)\(m.isEmpty ? "" : ": \(m)")"
+        case .api(let p, 402, let m): "\(p.displayName): out of credits (402)\(m.isEmpty ? "" : ": \(m)")"
         case .api(let p, let s, let m): "\(p.displayName) error \(s)\(m.isEmpty ? "" : ": \(m)")"
         case .badResponse(let m): "Unexpected speech reply: \(m)"
         case .network(let m): "Network error: \(m)"
@@ -58,6 +58,15 @@ public func previewSpeech(_ text: String, settings: NarrationSettings, keys: API
 struct SpeechClient {
     static let openRouterEndpoint = URL(string: "https://openrouter.ai/api/v1/audio/speech")!
     static let geminiBaseURL = "https://generativelanguage.googleapis.com/v1beta/models"
+    /// Delivery cue sent with every Gemini request as `speechMetadata.style`, so each stateless chunk gets the same tone
+    /// and pace. Gemini 3.8 TTS reads `text` aloud verbatim, so the cue never goes there. It is part of the chunk key:
+    /// changing it regenerates cached Gemini audio.
+    static let geminiStyle = "Narrate in a calm, steady voice at an even, moderate pace."
+
+    /// The style cue the model's provider is sent, if any.
+    static func style(for model: String) -> String? {
+        NarrationSettings.provider(for: model) == .gemini ? geminiStyle : nil
+    }
 
     let keys: APIKeyStore
     let transport: HTTPTransport
@@ -118,7 +127,7 @@ struct SpeechClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
             "contents": [
-                ["parts": [["text": text]]]
+                ["role": "user", "parts": [["text": text, "speechMetadata": ["style": Self.geminiStyle]]]]
             ],
             "generationConfig": [
                 "responseModalities": ["AUDIO"],
