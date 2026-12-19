@@ -122,10 +122,11 @@ final class MobileAppModel {
             messages.append(magazines == 1 ? "Saved 1 magazine issue. Your Mac splits it into articles."
                 : "Saved \(magazines) magazine issues. Your Mac splits them into articles.")
         }
-        if !result.failures.isEmpty {
-            bookImportFailures = ([bookImportFailures].compactMap { $0 } + result.failures).joined(separator: "\n\n")
-            messages.append(contentsOf: result.failures)
+        if !result.refusals.isEmpty {
+            bookImportFailures = ([bookImportFailures].compactMap { $0 } + result.refusals).joined(separator: "\n\n")
+            messages.append(contentsOf: result.refusals)
         }
+        messages.append(contentsOf: result.retryMessages)
         if let duplicate = result.books.last(where: { !$0.isNew }) {
             queuedExistingBook = ExistingBook(url: duplicate.url)
             openQueuedBook()

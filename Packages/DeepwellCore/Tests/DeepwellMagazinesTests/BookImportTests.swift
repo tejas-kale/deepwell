@@ -106,6 +106,24 @@ final class BookImportTests: XCTestCase {
         XCTAssertTrue(inbox.pending().isEmpty)
     }
 
+    func testPhoneLeavesABookQueuedWhenItCannotWriteTheLibrary() throws {
+        let inbox = IssueInbox(directory: try Fixtures.tempDir())
+        let source = try book()
+        try inbox.enqueue(source, kind: .book)
+
+        // Using a file as the library makes the import fail to create the books folder.
+        let result = MobilePublicationIngestor.drain(inbox: inbox, intoLibrary: source, device: "iPhone")
+        XCTAssertTrue(result.books.isEmpty)
+        XCTAssertTrue(result.refusals.isEmpty)
+        XCTAssertEqual(result.retryMessages.count, 1)
+        XCTAssertTrue(result.retryMessages[0].contains("book.epub"))
+        XCTAssertEqual(inbox.pending().count, 1)
+
+        let retried = MobilePublicationIngestor.drain(inbox: inbox, intoLibrary: try Fixtures.tempDir(), device: "iPhone")
+        XCTAssertTrue(try XCTUnwrap(retried.books.first).isNew)
+        XCTAssertTrue(inbox.pending().isEmpty)
+    }
+
     func testBookTaggingQuotesMetadataAndOnlyTheFirstReadingChapter() async throws {
         let library = try Fixtures.tempDir()
         let result = try EPUBImport(try book()).saveBook(in: library)
@@ -219,9 +237,9 @@ final class BookImportTests: XCTestCase {
         let refused = MobilePublicationIngestor.drain(inbox: inbox, intoLibrary: library, device: "iPhone")
         XCTAssertTrue(refused.books.isEmpty)
         XCTAssertTrue(refused.magazines.isEmpty)
-        XCTAssertEqual(refused.failures.count, 2)
-        XCTAssertTrue(refused.failures.contains { $0.contains("locked.epub") && $0.contains("encrypted") })
-        XCTAssertTrue(refused.failures.contains { $0.contains("broken.epub") && $0.contains("ZIP") })
+        XCTAssertEqual(refused.refusals.count, 2)
+        XCTAssertTrue(refused.refusals.contains { $0.contains("locked.epub") && $0.contains("encrypted") })
+        XCTAssertTrue(refused.refusals.contains { $0.contains("broken.epub") && $0.contains("ZIP") })
         XCTAssertTrue(inbox.pending().isEmpty)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.path), [])
     }

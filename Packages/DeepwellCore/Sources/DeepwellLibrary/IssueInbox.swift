@@ -38,22 +38,24 @@ public struct IssueInbox: Sendable {
 
     /// Unmarked EPUBs and PDFs keep the original magazine hand-off.
     public static func kind(of queued: URL) -> Kind {
-        guard queued.pathExtension.lowercased() == "epub",
-              queued.lastPathComponent.range(of: #"^[0-9]+-[0-9a-f]{8}\.book-"#, options: .regularExpression) != nil
-        else { return .magazine }
+        guard queued.pathExtension.lowercased() == "epub" else { return .magazine }
+        let name = queued.deletingPathExtension().lastPathComponent
+        guard let prefix = prefix(in: name), name[prefix].hasSuffix(".book-") else { return .magazine }
         return .book
     }
 
     /// The name the user shared it under: the queued file's name without the timestamp prefix and extension.
     public static func originalTitle(of queued: URL) -> String {
-        let stem = queued.deletingPathExtension().lastPathComponent
-        if let prefix = stem.range(of: #"^[0-9]+-[0-9a-f]{8}(?:\.book)?-"#, options: .regularExpression) {
-            return String(stem[prefix.upperBound...])
-        }
-        return stem
+        let name = queued.deletingPathExtension().lastPathComponent
+        guard let prefix = prefix(in: name) else { return name }
+        return String(name[prefix.upperBound...])
     }
 
-    static func safeName(_ s: String) -> String {
+    private static func prefix(in name: String) -> Range<String.Index>? {
+        name.range(of: #"^[0-9]+-[0-9a-f]{8}(?:\.book)?-"#, options: .regularExpression)
+    }
+
+    private static func safeName(_ s: String) -> String {
         s.components(separatedBy: CharacterSet(charactersIn: "/\\:\n\r\t")).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }

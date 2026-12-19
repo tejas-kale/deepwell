@@ -6,7 +6,8 @@ public enum MobilePublicationIngestor {
     public struct Result: Sendable {
         public fileprivate(set) var books: [EPUBImport.BookResult] = []
         public fileprivate(set) var magazines: [IssueHandOff.Outcome] = []
-        public fileprivate(set) var failures: [String] = []
+        public fileprivate(set) var refusals: [String] = []
+        public fileprivate(set) var retryMessages: [String] = []
     }
 
     public static func drain(inbox: IssueInbox, intoLibrary library: URL, device: String,
@@ -20,15 +21,15 @@ public enum MobilePublicationIngestor {
                 if imported.isNew { onNewBook(imported.url) }
                 try? fm.removeItem(at: file)
                 result.books.append(imported)
-            } catch let error as EPUBImportError where error.cause is ZipError {
-                // Refused files cannot succeed on retry. I/O failures stay queued for the next foreground.
-                try? fm.removeItem(at: file)
-                result.failures.append(error.localizedDescription)
             } catch {
-                if let failure = error as? EPUBImportError {
-                    result.failures.append(failure.localizedDescription)
+                let importError = error as? EPUBImportError
+                let message = importError?.localizedDescription ?? "Could not import \(name). \(error.localizedDescription)"
+                if importError?.cause is ZipError {
+                    // Refused files cannot succeed on retry.
+                    try? fm.removeItem(at: file)
+                    result.refusals.append(message)
                 } else {
-                    result.failures.append("Could not import \(name). \(error.localizedDescription)")
+                    result.retryMessages.append(message + " Deepwell will retry when you next open the app.")
                 }
             }
         }

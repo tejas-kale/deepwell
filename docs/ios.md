@@ -162,8 +162,8 @@ magazine queue names and follow the hand-off below.
 
 
 ```
-Files / Books / Mail ─ share PDF/EPUB ─ DeepwellMobileShare: "Magazine issue", title from the file name, Save
-   │  IssueInbox.enqueue (DeepwellCapture): copy into group.com.tejaskale.deepwell/MagazineInbox/<ms>-<id8>-<title>.pdf
+Files / Books / Mail ─ share PDF or choose "Magazine issue" for EPUB ─ Save
+   │  IssueInbox.enqueue (DeepwellLibrary): copy into group.com.tejaskale.deepwell/MagazineInbox/<ms>-<id8>-<title>.pdf
    ▼  (temp then rename; no parsing, no network)
 MobileAppModel.ingestCaptures() → ingestPublications(): launch and every foreground, before the capture inbox
    │  IssueHandOff.drain → stage (DeepwellMagazines): SHA-256 issue id, CoordinatedFile.copy into
@@ -188,7 +188,7 @@ iCloud ────────────────────────�
   pending markers when it lists them. It leaves evicted magazine originals in iCloud (`downloadsIssues` is off).
 - **Device names** (`SharedConfig.deviceName`): "iPhone (3fa2c1)" / "<Mac name> (ab12cd)"; the short id is kept in each
   app's defaults so two Macs with the same name still tell their claims apart.
-- Tests: `HandOffTests` (9, DeepwellMagazines), `ClaimTests` (8, DeepwellTranscription), `IssueInboxTests` (1).
+- Tests: `HandOffTests` (9, DeepwellMagazines), `ClaimTests` (8, DeepwellTranscription), `IssueInboxTests` (2).
 
 ## Library and tag curation (ticket 19)
 
