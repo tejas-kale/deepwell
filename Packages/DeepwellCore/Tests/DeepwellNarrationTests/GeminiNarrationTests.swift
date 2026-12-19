@@ -159,6 +159,80 @@ final class GeminiNarrationTests: XCTestCase {
         XCTAssertFalse(msg.contains(text), msg)
     }
 
+    func testGeminiRequestSendsUserRoleAndStyleWithoutChangingTheText() async throws {
+        let stub = GeminiSpeechStub()
+        let settings = NarrationSettings(model: "gemini-3.8-flash-tts", voice: "Kore")
+        let s = NarrationSession(item: item, body: body, folder: folder, settings: settings, pronunciations: [:],
+                                 keys: keys, transport: stub, transcriber: nil, durationOf: { _ in 4 }, retryDelays: [0])
+        await s.open()
+        _ = try await s.prepare(chunk: 0)
+
+        let content = (stub.bodies[0]["contents"] as? [[String: Any]])?.first
+        XCTAssertEqual(content?["role"] as? String, "user")
+        let part = (content?["parts"] as? [[String: Any]])?.first
+        XCTAssertEqual(part?["text"] as? String, s.script.chunks[0].text, "the style is never read aloud")
+        let style = (part?["speechMetadata"] as? [String: Any])?["style"] as? String
+        XCTAssertEqual(style, SpeechClient.geminiStyle)
+        XCTAssertFalse(style?.isEmpty ?? true)
+        XCTAssertFalse(s.script.chunks[0].text.contains(SpeechClient.geminiStyle))
+    }
+
+    func testGeminiStyleIsPartOfTheChunkKeyAndOpenRouterKeysAreUnchanged() {
+        let gemini = NarrationScript.build(item: item, body: body, pronunciations: [:], model: "gemini-3.8-flash-tts", voice: "Kore")
+        let c = gemini.chunks[0]
+        XCTAssertEqual(c.key, NarrationScript.digest("gemini-3.8-flash-tts", "Kore", c.text, SpeechClient.geminiStyle))
+
+        let openRouter = NarrationScript.build(item: item, body: body, pronunciations: [:],
+                                               model: "microsoft/mai-voice-2", voice: "en-US-Harper:MAI-Voice-2")
+        let o = openRouter.chunks[0]
+        XCTAssertEqual(o.key, NarrationScript.digest("microsoft/mai-voice-2", "en-US-Harper:MAI-Voice-2", o.text))
+    }
+
+    func testGeminiPacksLaterChunksLargerAndKeepsTheShortFirstChunk() {
+        let para = (1...60).map { "Sentence number \($0) is here." }.joined(separator: " ")   // 300 words
+        let long = Array(repeating: para, count: 3).joined(separator: "\n\n")
+        func spoken(_ s: NarrationScript, _ c: ScriptChunk) -> Int { s.words[c.words].filter { !$0.spoken.isEmpty }.count }
+
+        let gemini = NarrationScript.build(item: item, body: long, pronunciations: [:], model: "gemini-3.8-flash-lite-tts", voice: "Kore")
+        let openRouter = NarrationScript.build(item: item, body: long, pronunciations: [:], model: "microsoft/mai-voice-2", voice: "v")
+
+        XCTAssertLessThanOrEqual(gemini.words[gemini.chunks[0].words].count, NarrationScript.firstChunkWords + 6)
+        XCTAssertEqual(gemini.chunks[0].words, openRouter.chunks[0].words, "same fast-start chunk for both providers")
+        XCTAssertLessThan(gemini.chunks.count, openRouter.chunks.count)
+        XCTAssertTrue(gemini.chunks.dropFirst().contains { spoken(gemini, $0) > 350 }, "later Gemini chunks pass the OpenRouter limit")
+        for c in gemini.chunks {
+            XCTAssertLessThanOrEqual(spoken(gemini, c), ChunkLimits.gemini.wordLimit)
+            XCTAssertLessThanOrEqual(c.text.count, ChunkLimits.gemini.charLimit)
+        }
+        for c in openRouter.chunks {
+            XCTAssertLessThanOrEqual(spoken(openRouter, c), 350)
+            XCTAssertLessThanOrEqual(c.text.count, 1900)
+        }
+        for s in [gemini, openRouter] {
+            XCTAssertEqual(s.chunks.first!.words.lowerBound, 0)
+            XCTAssertEqual(s.chunks.last!.words.upperBound, s.words.count)
+            for (a, b) in zip(s.chunks, s.chunks.dropFirst()) { XCTAssertEqual(a.words.upperBound, b.words.lowerBound) }
+        }
+    }
+
+    func testALongOpeningSentenceDoesNotJoinTheGeminiFastStartChunk() {
+        // About 2,500 characters: within Gemini's later limits, past OpenRouter's.
+        let opening = (1...120).map { "word\($0)" }.joined(separator: " ") + " " + String(repeating: "x", count: 1500) + "."
+        let titled = Item(type: .article, title: "Wells", author: nil)
+        let gemini = NarrationScript.build(item: titled, body: opening, pronunciations: [:], model: "gemini-3.8-flash-tts", voice: "Kore")
+        let openRouter = NarrationScript.build(item: titled, body: opening, pronunciations: [:], model: "microsoft/mai-voice-2", voice: "v")
+        XCTAssertEqual(openRouter.chunks[0].text, "Wells.")
+        XCTAssertEqual(gemini.chunks[0].words, openRouter.chunks[0].words)
+    }
+
+    func testGeminiOutOfCreditsIsReportedAsSuch() {
+        let msg = NarrationError.api(.gemini, 402, "RESOURCE_EXHAUSTED").errorDescription ?? ""
+        XCTAssertTrue(msg.contains("out of credits"), msg)
+        XCTAssertTrue(msg.hasPrefix("Gemini"), msg)
+        XCTAssertTrue(msg.contains("402"), msg)
+        XCTAssertTrue((NarrationError.api(.openRouter, 402, "").errorDescription ?? "").contains("OpenRouter: out of credits"))
+    }
+
     func testGeminiKeyStoreAndMasking() {
         let store = DeepwellKeys.gemini(accessGroup: "TEAM.com.tejaskale.deepwell")
         XCTAssertEqual(store.service, DeepwellKeys.geminiService)

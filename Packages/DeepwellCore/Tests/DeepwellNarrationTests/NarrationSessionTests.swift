@@ -13,6 +13,8 @@ final class SpeechStub: HTTPTransport, @unchecked Sendable {
     /// Status codes to answer with, in order, before succeeding.
     var failures: [(Int, String)] = []
     var contentType = "audio/mpeg"
+    /// Awaited after a request is recorded and before it is answered, to hold a reply back.
+    var beforeReply: (@Sendable (String) async -> Void)?
 
     var requests: [[String: Any]] { lock.withLock { _requests } }
     var inputs: [String] { requests.map { $0["input"] as! String } }
@@ -25,6 +27,7 @@ final class SpeechStub: HTTPTransport, @unchecked Sendable {
             _headers.append(request.allHTTPHeaderFields ?? [:])
             return failures.isEmpty ? (200, "MP3:" + (json["input"] as! String)) : failures.removeFirst()
         }
+        if let beforeReply { await beforeReply(json["input"] as! String) }
         let type = code == 200 ? contentType : "application/json"
         return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil,
                                                  headerFields: ["Content-Type": type])!)
@@ -329,6 +332,171 @@ final class NarrationSessionTests: XCTestCase {
                                  keys: InMemoryAPIKeyStore(key: nil), transport: SpeechStub(), transcriber: nil,
                                  durationOf: { _ in 5 }, retryDelays: [])
         do { _ = try await s.prepare(chunk: 0); XCTFail() } catch { XCTAssertEqual(error as? NarrationError, .missingKey) }
+    }
+
+    // MARK: Pacing
+
+    /// Five paragraphs of 130 spoken words: chunk 0 is the 10-word fast start, chunk 1 the other 120 words of
+    /// paragraph one, chunks 2 to 5 one paragraph each.
+    private var pacingBody: String {
+        (0..<5).map { p in (1...26).map { "Sentence number \(p * 26 + $0) is here." }.joined(separator: " ") }
+            .joined(separator: "\n\n")
+    }
+
+    /// Answers `durationOf` from a queue (`nil`: the length could not be read), then with `fallback`.
+    private final class Durations {
+        var queue: [TimeInterval?]
+        let fallback: TimeInterval
+        init(_ queue: [TimeInterval?], fallback: TimeInterval = 60) { self.queue = queue; self.fallback = fallback }
+        func next() -> TimeInterval? { queue.isEmpty ? fallback : queue.removeFirst() }
+    }
+
+    /// Holds a reply back until `open()`.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var opened = false
+        private var waiter: CheckedContinuation<Void, Never>?
+        func wait() async {
+            await withCheckedContinuation { c in
+                let go = lock.withLock { if opened { return true }; waiter = c; return false }
+                if go { c.resume() }
+            }
+        }
+        func open() {
+            let c = lock.withLock { opened = true; defer { waiter = nil }; return waiter }
+            c?.resume()
+        }
+    }
+
+    private func pacingSession(_ stub: SpeechStub, _ durations: Durations) -> NarrationSession {
+        NarrationSession(item: Item(type: .article, title: "", author: nil), body: pacingBody, folder: folder,
+                         settings: NarrationSettings(), pronunciations: [:], keys: keys, transport: stub,
+                         transcriber: nil, durationOf: { _ in durations.next() }, retryDelays: [0, 0, 0])
+    }
+
+    private func spokenCount(_ s: NarrationSession, _ i: Int) -> Int {
+        s.script.words[s.script.chunks[i].words].filter { !$0.spoken.isEmpty }.count
+    }
+
+    func testPacingBodyHasTheExpectedChunks() {
+        let s = pacingSession(SpeechStub(), Durations([]))
+        XCTAssertEqual((0..<s.script.chunks.count).map { spokenCount(s, $0) }, [10, 120, 130, 130, 130, 130])
+    }
+
+    func testAChunkWhosePaceDriftsIsRetriedAndTheAttemptNearestTheMedianIsKept() async throws {
+        let stub = SpeechStub()
+        // Chunks 1 and 2 at 120 words a minute; chunk 3's three attempts at 195, 156 and 78 wpm, all more than 15% off.
+        let durations = Durations([60, 65, 40, 50, 100])
+        let s = pacingSession(stub, durations)
+        await s.open()
+        _ = try await s.prepare(chunk: 1)
+        _ = try await s.prepare(chunk: 2)
+        XCTAssertEqual(stub.requests.count, 2)
+
+        stub.failures = [(200, "MP3:fast"), (200, "MP3:closest"), (200, "MP3:slow")]
+        let p = try await s.prepare(chunk: 3)
+        XCTAssertEqual(stub.requests.count, 5, "one request and two retries")
+        XCTAssertEqual(p.duration, 50)
+        XCTAssertEqual(String(decoding: try Data(contentsOf: p.file), as: UTF8.self), "MP3:closest")
+        let saved = try manifest()["chunks"] as! [String: [String: Any]]
+        XCTAssertEqual(saved[s.script.chunks[3].key]?["duration"] as? Double, 50)
+        XCTAssertEqual(files().filter { $0.hasSuffix(".mp3") }.count, 3, "no leftover attempt files")
+    }
+
+    func testRetryingStopsOnceAnAttemptIsWithinFifteenPercent() async throws {
+        let stub = SpeechStub()
+        // 195 wpm, then 130 wpm against a 120 wpm median: 8% off, kept.
+        let s = pacingSession(stub, Durations([60, 65, 40, 60]))
+        await s.open()
+        _ = try await s.prepare(chunk: 1)
+        _ = try await s.prepare(chunk: 2)
+        let p = try await s.prepare(chunk: 3)
+        XCTAssertEqual(stub.requests.count, 4)
+        XCTAssertEqual(p.duration, 60)
+    }
+
+    func testPaceIsNotCheckedWithOnlyOneReferenceChunk() async throws {
+        let stub = SpeechStub()
+        let s = pacingSession(stub, Durations([60, 20]))
+        await s.open()
+        _ = try await s.prepare(chunk: 1)
+        let p = try await s.prepare(chunk: 2)
+        XCTAssertEqual(stub.requests.count, 2, "no retries")
+        XCTAssertEqual(p.duration, 20)
+    }
+
+    func testShortChunksCountAsReferences() async throws {
+        let stub = SpeechStub()
+        // Chunk 0 (10 words, 5 s) and chunk 1 (120 words, 60 s) give a median of 120 wpm; chunk 2 at 390 wpm is retried.
+        let s = pacingSession(stub, Durations([5, 60, 20, 65]))
+        await s.open()
+        _ = try await s.prepare(chunk: 0)
+        _ = try await s.prepare(chunk: 1)
+        let p = try await s.prepare(chunk: 2)
+        XCTAssertEqual(stub.requests.count, 4)
+        XCTAssertEqual(p.duration, 65)
+    }
+
+    func testAnUnmeasurableRetryNeverReplacesAMeasuredAttempt() async throws {
+        let stub = SpeechStub()
+        // Chunk 3: 195 wpm, then a length that cannot be read, then 260 wpm. 195 wpm is nearest the 120 wpm median.
+        let s = pacingSession(stub, Durations([60, 65, 40, nil, 30]))
+        await s.open()
+        _ = try await s.prepare(chunk: 1)
+        _ = try await s.prepare(chunk: 2)
+        stub.failures = [(200, "MP3:fast"), (200, "MP3:unknown"), (200, "MP3:slow")]
+        let p = try await s.prepare(chunk: 3)
+        XCTAssertEqual(stub.requests.count, 5)
+        XCTAssertEqual(p.duration, 40)
+        XCTAssertEqual(String(decoding: try Data(contentsOf: p.file), as: UTF8.self), "MP3:fast")
+        let saved = try manifest()["chunks"] as! [String: [String: Any]]
+        XCTAssertNil(saved[s.script.chunks[3].key]?["estimated"])
+    }
+
+    func testEstimatedLengthsAreNotReferences() async throws {
+        let stub = SpeechStub()
+        // Chunk 1's length cannot be read, so chunk 2 is the only reference when chunk 3 is made.
+        let s = pacingSession(stub, Durations([nil, 65, 40]))
+        await s.open()
+        _ = try await s.prepare(chunk: 1)
+        _ = try await s.prepare(chunk: 2)
+        let p = try await s.prepare(chunk: 3)
+        XCTAssertEqual(stub.requests.count, 3, "no retries")
+        XCTAssertEqual(p.duration, 40)
+        let saved = try manifest()["chunks"] as! [String: [String: Any]]
+        XCTAssertEqual(saved[s.script.chunks[1].key]?["estimated"] as? Bool, true)
+    }
+
+    func testReferencesFinishedWhileAChunkIsBeingMadeCount() async throws {
+        let stub = SpeechStub()
+        let s = pacingSession(stub, Durations([60, 65, 40, 50, 100]))
+        await s.open()
+        let gate = Gate()
+        let held = s.script.chunks[3].text
+        stub.beforeReply = { input in if input == held { await gate.wait() } }
+        let pending = Task { try await s.prepare(chunk: 3) }
+        while stub.requests.isEmpty { await Task.yield() }
+        // Chunk 3's request is out with no reference chunks yet; 1 and 2 finish before its reply arrives.
+        _ = try await s.prepare(chunk: 1)
+        _ = try await s.prepare(chunk: 2)
+        gate.open()
+        let p = try await pending.value
+        XCTAssertEqual(stub.requests.count, 5, "chunk 3 is checked against chunks 1 and 2")
+        XCTAssertEqual(p.duration, 50)
+    }
+
+    func testAFailedRetryKeepsTheBestAttemptSoFar() async throws {
+        let stub = SpeechStub()
+        let s = pacingSession(stub, Durations([60, 65, 40]))
+        await s.open()
+        _ = try await s.prepare(chunk: 1)
+        _ = try await s.prepare(chunk: 2)
+        stub.failures = [(200, "MP3:fast"), (400, #"{"error":"bad"}"#)]
+        let p = try await s.prepare(chunk: 3)
+        XCTAssertEqual(stub.requests.count, 4)
+        XCTAssertEqual(s.statuses[3], .ready)
+        XCTAssertEqual(p.duration, 40)
+        XCTAssertEqual(String(decoding: try Data(contentsOf: p.file), as: UTF8.self), "MP3:fast")
     }
 
     // MARK: Timing
