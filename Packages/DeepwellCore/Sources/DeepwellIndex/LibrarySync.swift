@@ -23,11 +23,14 @@ public struct LibrarySync: Sendable {
     public let root: URL
     public let index: LibraryIndex
     public let downloader: UbiquitousDownloader
+    public let includesBooks: Bool
 
-    public init(root: URL, index: LibraryIndex, downloader: UbiquitousDownloader = SystemUbiquitousDownloader()) {
+    public init(root: URL, index: LibraryIndex, downloader: UbiquitousDownloader = SystemUbiquitousDownloader(),
+                includesBooks: Bool = true) {
         self.root = root
         self.index = index
         self.downloader = downloader
+        self.includesBooks = includesBooks
     }
 
     @discardableResult
@@ -51,6 +54,16 @@ public struct LibrarySync: Sendable {
                                          includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
                                          options: [.skipsPackageDescendants]) else { return report }
         for case let url as URL in walker {
+            let path = relativePath(url, rootPath: rootPath)
+            if path == BookFiles.folderName || path.hasPrefix(BookFiles.folderName + "/") {
+                let directory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                // The books directory contains item files and one asset directory per book.
+                if !includesBooks || (directory && path != BookFiles.folderName) {
+                    if directory { walker.skipDescendants() }
+                    continue
+                }
+                if path.dropFirst(BookFiles.folderName.count + 1).contains("/") { continue }
+            }
             if let real = ICloudPlaceholder.realURL(forPlaceholder: url) {
                 if real.pathExtension.lowercased() == "md" {
                     try? downloader.startDownloading(real) // indexed once it lands and the watcher fires
@@ -63,7 +76,7 @@ public struct LibrarySync: Sendable {
                 continue
             }
             guard url.pathExtension.lowercased() == "md" else { continue }
-            let rel = relativePath(url, rootPath: rootPath)
+            let rel = path
             seen.insert(rel)
             if !downloader.isDownloaded(url) {
                 // Evicted (dataless): keep any existing row, ask for the data; indexed once it lands and the watcher fires.
@@ -84,7 +97,7 @@ public struct LibrarySync: Sendable {
                 modified = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date()
                 report.healed += 1
             }
-            try index.upsert(path: rel, document: doc, modified: modified)
+            try indexDocument(doc, at: url, path: rel, modified: modified)
             if known[rel] == nil { report.added += 1 } else { report.updated += 1 }
         }
         for gone in Set(known.keys).subtracting(seen) {
@@ -96,6 +109,30 @@ public struct LibrarySync: Sendable {
         }
         try syncAnnotations(resolvedRoot: resolvedRoot, fileManager: fm, report: &report)
         return report
+    }
+
+    /// Indexes a book as one document, with its chapter bodies in reading order.
+    public func indexDocument(_ document: ItemDocument, at url: URL, path: String, modified: Date) throws {
+        guard document.item.type == .book else {
+            try index.upsert(path: path, document: document, modified: modified)
+            return
+        }
+        let fm = FileManager.default
+        var texts: [String] = []
+        let chapters = document.item.bookChapters
+        for chapter in chapters {
+            guard let file = BookFiles.chapterURL(chapter, itemURL: url) else { continue }
+            if !downloader.isDownloaded(file) || fm.fileExists(atPath: ICloudPlaceholder.placeholderURL(forReal: file).path) {
+                try? downloader.startDownloading(file)
+                continue
+            }
+            if let text = try? String(contentsOf: file, encoding: .utf8) { texts.append(chapter.title + "\n" + text) }
+        }
+        var searchable = document
+        searchable.body = texts.joined(separator: "\n\n")
+        // A book file can arrive before its chapters. Revisit incomplete books even if their item file is unchanged.
+        let indexedDate = texts.count == chapters.count ? modified : .distantPast
+        try index.upsert(path: path, document: searchable, modified: indexedDate)
     }
 
     private func syncAnnotations(resolvedRoot: URL, fileManager fm: FileManager, report: inout SyncReport) throws {

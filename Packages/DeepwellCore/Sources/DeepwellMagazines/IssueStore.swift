@@ -18,14 +18,24 @@ public enum IssueStore {
 
     /// Copies `source` into `<library>/issues/` (no-op if the same bytes are already there). Fast; no model, no parsing.
     public static func stage(_ source: URL, intoLibrary library: URL, fileManager fm: FileManager = .default) throws -> Ref {
-        guard IssueFormat(pathExtension: source.pathExtension) != nil else { throw MagazineError.unsupportedFile(source.lastPathComponent) }
+        guard let format = IssueFormat(pathExtension: source.pathExtension) else { throw MagazineError.unsupportedFile(source.lastPathComponent) }
         let data = try Data(contentsOf: source, options: .mappedIfSafe)
-        let id = SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return try stage(data, fileName: source.lastPathComponent, format: format,
+                         intoLibrary: library, fileManager: fm)
+    }
+
+    static func contentID(_ data: Data) -> String {
+        SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func stage(_ data: Data, fileName: String, format: IssueFormat, intoLibrary library: URL,
+                      fileManager fm: FileManager = .default) throws -> Ref {
+        let id = contentID(data)
         if let existing = url(for: id, in: library, fileManager: fm) { return Ref(id: id, url: existing, isNew: false) }
         let folder = issuesFolder(in: library)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        let slug = ItemFileWriter.slug(source.deletingPathExtension().lastPathComponent)
-        let dest = folder.appendingPathComponent("\(id)-\(slug).\(source.pathExtension.lowercased())")
+        let slug = ItemFileWriter.slug((fileName as NSString).deletingPathExtension)
+        let dest = folder.appendingPathComponent("\(id)-\(slug).\(format.rawValue)")
         let tmp = folder.appendingPathComponent(".\(id).tmp")
         try? fm.removeItem(at: tmp)
         try data.write(to: tmp)

@@ -20,7 +20,7 @@ struct RootView: View {
             .dropDestination(for: URL.self) { urls, _ in
                 let mags = urls.filter { $0.isFileURL && IssueFormat(pathExtension: $0.pathExtension) != nil }
                 guard !mags.isEmpty else { return false }
-                model.importMagazines(mags)
+                model.importDocuments(mags)
                 return true
             }
         }

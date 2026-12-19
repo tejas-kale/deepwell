@@ -17,7 +17,7 @@ struct DeepwellApp: App {
             RootView(model: model)
                 .frame(minWidth: 1000, minHeight: 560)
                 .onOpenURL { url in   // deepwell://inbox wake-up from the extensions, or a PDF/EPUB opened via the Dock icon
-                    if url.isFileURL { model.importMagazines([url]) }
+                    if url.isFileURL { model.importDocuments([url]) }
                     else { model.drainInbox(); Preferences.shared.handleSaveWakeUp() }
                 }
         }

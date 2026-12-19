@@ -2,6 +2,7 @@ import SwiftUI
 import DeepwellUI
 import DeepwellModel
 import DeepwellIndex
+import DeepwellLibrary
 import DeepwellMagazines
 import DeepwellNarration
 import DeepwellTagging
@@ -76,6 +77,8 @@ struct ReaderView: View {
                 VStack { ProgressView(); Text("Downloading from iCloud…").font(.caption).foregroundStyle(.secondary) }
             case .failed(let msg):
                 Text(msg).foregroundStyle(Ayu.red).padding()
+            case .ready(let doc) where doc.item.type == .book:
+                BookReaderView(item: doc.item, url: url)
             case .ready(let doc) where doc.item.type == .youtube:
                 YouTubeTranscriptView(document: doc)
             case .ready(let doc) where doc.item.type == .podcast:
@@ -115,11 +118,13 @@ struct ReaderView: View {
                     .help("Listen to this article (⇧⌘L)")
                 }
             }
-            ToolbarItem {
-                Picker("Status", selection: Binding(get: { status }, set: setStatus)) {
-                    ForEach(ItemStatus.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+            if entry.item.type != .book {
+                ToolbarItem {
+                    Picker("Status", selection: Binding(get: { status }, set: setStatus)) {
+                        ForEach(ItemStatus.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
             }
         }
         .task { await load() }
@@ -232,7 +237,7 @@ struct ReaderView: View {
             let doc = try FrontmatterCodec.decode(text)
             status = doc.item.status
             lastProgress = doc.item.progress
-            blocks = ArticleBlocks.blocks(for: doc.body, title: doc.item.title)
+            if doc.item.type != .book { blocks = ArticleBlocks.blocks(for: doc.body, title: doc.item.title) }
             if doc.item.type.supportsAnnotations {
                 let model = ArticleAnnotationsModel(itemID: doc.item.id, library: libraryFolder, index: index)
                 if let initialAnnotationTarget {
@@ -257,7 +262,7 @@ struct ReaderView: View {
     }
 
     private func flush() {
-        guard case .ready = phase else { return }
+        guard case .ready(let doc) = phase, doc.item.type != .book else { return }
         if let doc = try? ItemFileUpdater.setProgress(lastProgress, at: url) {
             status = doc.item.status
             onChanged()

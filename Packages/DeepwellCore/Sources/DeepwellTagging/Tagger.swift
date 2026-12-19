@@ -18,9 +18,23 @@ public struct Tagger: Sendable {
 
     public func tag(title: String, text: String, vocabulary: [TagUsage], librarySize: Int) async throws -> TagResult {
         let s = try await model.suggest(title: title, text: text, vocabulary: vocabulary, librarySize: librarySize)
-        var r = try Self.resolve(s.tags, vocabulary: vocabulary.map(\.name))
-        r.summary = s.summary
-        return r
+        return try resolve(s, vocabulary: vocabulary)
+    }
+
+    func tag(item: Item, text: String, vocabulary: [TagUsage], librarySize: Int) async throws -> TagResult {
+        guard let details = item.bookDetails else {
+            return try await tag(title: item.title, text: text, vocabulary: vocabulary, librarySize: librarySize)
+        }
+        let book = BookTaggingInput(title: item.title, author: item.author, description: details.description,
+                                    subjects: details.subjects, chapters: details.chapters.map(\.title), opening: text)
+        let suggestion = try await model.suggest(book: book, vocabulary: vocabulary, librarySize: librarySize)
+        return try resolve(suggestion, vocabulary: vocabulary)
+    }
+
+    private func resolve(_ suggestion: TagSuggestion, vocabulary: [TagUsage]) throws -> TagResult {
+        var result = try Self.resolve(suggestion.tags, vocabulary: vocabulary.map(\.name))
+        result.summary = suggestion.summary
+        return result
     }
 
     /// Canonical comparison form: lowercase, runs of space/underscore/hyphen become one hyphen.

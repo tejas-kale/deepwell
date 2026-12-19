@@ -101,6 +101,7 @@ public struct TagCurator: Sendable {
     /// anything writes the file and updates its index row. One bad file does not stop the rest.
     private func rewrite(candidate: (IndexedItem) -> Bool, change: (inout Item) -> Void) throws -> CurationResult {
         var result = CurationResult()
+        let sync = LibrarySync(root: root, index: index)
         for entry in try index.list() where candidate(entry) {
             let url = root.appendingPathComponent(entry.relativePath)
             do {
@@ -115,7 +116,7 @@ public struct TagCurator: Sendable {
                 }
                 guard let doc = changed else { continue }
                 let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date()
-                try index.upsert(path: entry.relativePath, document: doc, modified: mtime)
+                try sync.indexDocument(doc, at: url, path: entry.relativePath, modified: mtime)
                 result.updated.append(entry.relativePath)
             } catch {
                 result.failed[entry.relativePath] = error.localizedDescription

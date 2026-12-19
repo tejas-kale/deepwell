@@ -32,6 +32,11 @@ public enum ItemDeletion {
         if let itemID = decodedItem?.id {
             AnnotationStore(library: library).removeFile(itemID: itemID, fileManager: fm)
         }
+        if BookFiles.isItemFile(url, in: library) {
+            let assets = BookFiles.assets(forItemAt: url)
+            if fm.fileExists(atPath: assets.path) { try dispose(assets, disposal, fm) }
+            return Outcome()
+        }
         guard let issueID, !IssueStore.isSplit(issueID, inLibrary: library, fileManager: fm) else { return Outcome() }
         if let original = IssueStore.url(for: issueID, in: library, fileManager: fm) { try dispose(original, disposal, fm) }
         let images = IssueStore.imagesFolder(for: issueID, in: library)
