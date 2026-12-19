@@ -2,23 +2,23 @@ import SwiftUI
 import DeepwellIndex
 import DeepwellLibrary
 import DeepwellModel
-import DeepwellUI
 
-struct BookReaderView: View {
+public struct BookReaderView: View {
     let url: URL
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var session: BookReadingSession
     @State private var start: BookPosition
     @State private var resetCount = 0
 
-    init(item: Item, url: URL, onChanged: @escaping () -> Void) {
+    public init(item: Item, url: URL, onChanged: @escaping () -> Void) {
         self.url = url
         _session = State(initialValue: BookReadingSession(item: item, url: url, onChanged: onChanged))
         let saved = item.bookPosition ?? BookPosition(chapter: 0)
         _start = State(initialValue: item.bookChapters.indices.contains(saved.chapter) ? saved : BookPosition(chapter: 0))
     }
 
-    var body: some View {
+    public var body: some View {
         let chapters = session.item.bookChapters
         Group {
             if chapters.indices.contains(start.chapter) {
@@ -42,15 +42,37 @@ struct BookReaderView: View {
             }
         }
         .toolbar {
-            ToolbarItem {
-                Picker("Status", selection: Binding(get: { session.item.status }, set: markStatus)) {
-                    ForEach(ItemStatus.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+#if os(iOS)
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    statusPicker
+                } label: {
+                    Label(session.item.status.rawValue.capitalized, systemImage: statusSymbol)
                 }
-                .pickerStyle(.segmented)
             }
+#else
+            ToolbarItem { statusPicker.pickerStyle(.segmented) }
+#endif
         }
         .task { session.open() }
         .onDisappear { session.flush() }
+#if os(iOS)
+        .onChange(of: scenePhase) { if scenePhase != .active { session.flush() } }
+#endif
+    }
+
+    private var statusPicker: some View {
+        Picker("Status", selection: Binding(get: { session.item.status }, set: markStatus)) {
+            ForEach(ItemStatus.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+        }
+    }
+
+    private var statusSymbol: String {
+        switch session.item.status {
+        case .unread: "circle"
+        case .reading: "circle.lefthalf.filled"
+        case .done: "checkmark.circle.fill"
+        }
     }
 
     private func chapterView(_ chapters: [BookChapter], index: Int) -> some View {
@@ -127,11 +149,17 @@ private struct BookChapterView<Header: View, Footer: View>: View {
         .task {
             do {
                 guard let file = BookFiles.chapterURL(chapter, itemURL: itemURL) else { throw CocoaError(.fileReadInvalidFileName) }
+#if os(iOS)
+                try await ICloudPlaceholder.ensureLocal(file, waitForArrival: true)
+#else
                 try await ICloudPlaceholder.ensureLocal(file)
+#endif
                 try Task.checkCancellation()
                 blocks = ArticleBlocks.blocks(for: try CoordinatedFile.readString(file), title: chapter.title)
             } catch is CancellationError {
                 return
+            } catch ICloudPlaceholder.DownloadError.timedOut {
+                self.error = "\(chapter.title) is still downloading from iCloud. Open the chapter again to retry."
             } catch {
                 self.error = "Could not open \(chapter.title). \(error.localizedDescription)"
             }

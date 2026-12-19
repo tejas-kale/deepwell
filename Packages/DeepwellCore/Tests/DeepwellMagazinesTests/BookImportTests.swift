@@ -26,11 +26,14 @@ final class BookImportTests: XCTestCase {
     }
 
     func testGuessesBookAndMagazineFromMetadata() throws {
-        XCTAssertEqual(try EPUBImport(try book()).guess, .book)
+        let novel = try book()
+        XCTAssertEqual(try EPUBImport(novel).guess, .book)
+        XCTAssertEqual(IssueInbox.Kind.guess(for: novel, fallbackTitle: "Issue 12"), .book)
         let magazine = try Fixtures.tempDir().appendingPathComponent("collection.epub")
         try Fixtures.makeEPUB(at: magazine, chapters: ["<p>Some text.</p>"],
                               metadata: "<dc:title>Field Notes, December 2026</dc:title>")
         XCTAssertEqual(try EPUBImport(magazine).guess, .magazine)
+        XCTAssertEqual(IssueInbox.Kind.guess(for: magazine, fallbackTitle: "Collection"), .magazine)
     }
 
     func testImportWritesOrderedChaptersAndOpensTheSameBookForIdenticalBytes() throws {
@@ -58,6 +61,49 @@ final class BookImportTests: XCTestCase {
         XCTAssertFalse(again.isNew)
         let storedEPUB = chapter.deletingLastPathComponent().appendingPathComponent("original.epub")
         XCTAssertEqual(try Data(contentsOf: storedEPUB), try Data(contentsOf: source))
+    }
+
+    func testPhoneRoutesEachChoiceAndWritesTheSameBookAsMac() throws {
+        let source = try book()
+        let inbox = IssueInbox(directory: try Fixtures.tempDir())
+        let phone = try Fixtures.tempDir(), mac = try Fixtures.tempDir()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        try inbox.enqueue(source, kind: .book)
+        try inbox.enqueue(source, name: "Field Notes", kind: .magazine)
+
+        let result = MobilePublicationIngestor.drain(inbox: inbox, intoLibrary: phone, device: "iPhone", now: now)
+        let imported = try XCTUnwrap(result.books.first)
+        let expected = try EPUBImport(source).saveBook(in: mac)
+        XCTAssertTrue(imported.isNew)
+        let phoneDoc = try FrontmatterCodec.decode(CoordinatedFile.readString(imported.url))
+        let macDoc = try FrontmatterCodec.decode(CoordinatedFile.readString(expected.url))
+        // captured_at reflects the moment of import.
+        XCTAssertEqual(phoneDoc.item.bookDetails, macDoc.item.bookDetails)
+        var phoneItem = phoneDoc.item, macItem = macDoc.item
+        phoneItem.capturedAt = macItem.capturedAt
+        phoneItem.bookDetails = nil
+        macItem.bookDetails = nil
+        XCTAssertEqual(phoneItem, macItem)
+        XCTAssertEqual(phoneDoc.body, macDoc.body)
+        for chapter in macDoc.item.bookChapters {
+            let fromPhone = try XCTUnwrap(BookFiles.chapterURL(chapter, itemURL: imported.url))
+            let fromMac = try XCTUnwrap(BookFiles.chapterURL(chapter, itemURL: expected.url))
+            XCTAssertEqual(try Data(contentsOf: fromPhone), try Data(contentsOf: fromMac))
+        }
+        let issue = try XCTUnwrap(result.magazines.first)
+        let marker = try XCTUnwrap(PendingIssue.read(issueID: issue.issueID, inLibrary: phone))
+        XCTAssertEqual(marker.title, "Field Notes")
+        XCTAssertEqual(marker.sharedFrom, "iPhone")
+        XCTAssertEqual(marker.sharedAt, now)
+        let staged = try XCTUnwrap(IssueStore.url(for: issue.issueID, in: phone))
+        XCTAssertEqual(try Data(contentsOf: staged), try Data(contentsOf: source))
+        XCTAssertTrue(inbox.pending().isEmpty)
+
+        try inbox.enqueue(source, name: "Renamed", kind: .book)
+        let retried = MobilePublicationIngestor.drain(inbox: inbox, intoLibrary: phone, device: "iPhone")
+        XCTAssertEqual(retried.books.map(\.url), [imported.url])
+        XCTAssertEqual(retried.books.map(\.isNew), [false])
+        XCTAssertTrue(inbox.pending().isEmpty)
     }
 
     func testBookTaggingQuotesMetadataAndOnlyTheFirstReadingChapter() async throws {
@@ -89,6 +135,33 @@ final class BookImportTests: XCTestCase {
         let stored = try FrontmatterCodec.decode(CoordinatedFile.readString(result.url))
         XCTAssertEqual(stored.item.tags, ["gardening"])
         XCTAssertEqual(stored.item.bookChapters.count, 3)
+    }
+
+    func testPhoneTaggerOnlyTagsTheBookInItsCaptureLedger() async throws {
+        let library = try Fixtures.tempDir()
+        let inbox = IssueInbox(directory: try Fixtures.tempDir())
+        try inbox.enqueue(try book(), kind: .book)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let ledger = CaptureLedger(defaults: defaults)
+        let imported = MobilePublicationIngestor.drain(inbox: inbox, intoLibrary: library, device: "iPhone") { url in
+            ledger.record("books/\(url.lastPathComponent)")
+        }
+        let result = try XCTUnwrap(imported.books.first)
+        let otherSource = try Fixtures.tempDir().appendingPathComponent("another.epub")
+        try Fixtures.makeEPUB(at: otherSource, chapters: ["<p>Some text.</p>"])
+        let other = try EPUBImport(otherSource).saveBook(in: library)
+
+        let keys = InMemoryAPIKeyStore(key: "key")
+        let transport = BookTaggingTransport()
+        let service = TaggingService(library: DirAccess(url: library), model: AnthropicTaggingModel(keys: keys, transport: transport),
+                                     keys: keys)
+        let first = await PhoneTaggingRun.run(service: service, ledger: ledger)
+        let second = await PhoneTaggingRun.run(service: service, ledger: ledger)
+        XCTAssertEqual(first.tagged, [result.url.deletingPathExtension().lastPathComponent])
+        XCTAssertTrue(second.tagged.isEmpty)
+        XCTAssertTrue(ledger.isEmpty)
+        XCTAssertEqual(try FrontmatterCodec.decode(CoordinatedFile.readString(result.url)).item.tags, ["gardening"])
+        XCTAssertTrue(try FrontmatterCodec.decode(CoordinatedFile.readString(other.url)).item.tags.isEmpty)
     }
 
     func testMagazineChoiceStagesTheOriginalForTheExistingSplitter() async throws {
@@ -138,6 +211,18 @@ final class BookImportTests: XCTestCase {
                 XCTAssertTrue(error.localizedDescription.contains(reason))
             }
         }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.path), [])
+
+        let inbox = IssueInbox(directory: dir.appendingPathComponent("MagazineInbox"))
+        try inbox.enqueue(encrypted, kind: .book)
+        try inbox.enqueue(broken, kind: .book)
+        let refused = MobilePublicationIngestor.drain(inbox: inbox, intoLibrary: library, device: "iPhone")
+        XCTAssertTrue(refused.books.isEmpty)
+        XCTAssertTrue(refused.magazines.isEmpty)
+        XCTAssertEqual(refused.failures.count, 2)
+        XCTAssertTrue(refused.failures.contains { $0.contains("locked.epub") && $0.contains("encrypted") })
+        XCTAssertTrue(refused.failures.contains { $0.contains("broken.epub") && $0.contains("ZIP") })
+        XCTAssertTrue(inbox.pending().isEmpty)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.path), [])
     }
 }

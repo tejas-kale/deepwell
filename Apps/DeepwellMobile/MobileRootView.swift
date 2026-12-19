@@ -11,6 +11,7 @@ struct MobileRootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
+        @Bindable var app = app
         Group {
             switch app.phase {
             case .opening:
@@ -33,6 +34,28 @@ struct MobileRootView: View {
         .onChange(of: scenePhase) {
             if scenePhase == .active { app.becameActive() }
             if scenePhase == .background { app.enteredBackground() }
+        }
+        .alert("Could not import books", isPresented: Binding(
+            get: { app.bookImportFailures != nil },
+            set: { if !$0 { app.bookImportFailures = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(app.bookImportFailures ?? "")
+        }
+        .onChange(of: app.bookImportFailures) { app.openQueuedBook() }
+        .sheet(item: $app.existingBook, onDismiss: app.openQueuedBook) { book in
+            if let library = app.library {
+                NavigationStack {
+                    MobileReaderView(title: "Book", url: book.url, libraryFolder: library.folder,
+                                     onChanged: { library.itemChanged() })
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { app.existingBook = nil }
+                            }
+                        }
+                }
+            }
         }
         .overlay(alignment: .bottom) {
             if let msg = app.library?.errorMessage {
@@ -220,7 +243,7 @@ private extension View {
 @MainActor
 private func reader(_ library: FocusLibrary, _ entry: IndexedItem, target: AnnotationScrollTarget? = nil) -> some View {
     MobileReaderView(
-        entry: entry,
+        title: entry.item.title,
         url: library.fileURL(for: entry),
         libraryFolder: library.folder,
         index: library.index,

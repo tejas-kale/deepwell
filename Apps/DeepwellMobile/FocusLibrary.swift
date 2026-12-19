@@ -62,7 +62,7 @@ final class FocusLibrary {
         do {
             let index = try LibraryIndex(url: LibraryIndex.defaultIndexURL())
             self.index = index
-            self.sync = LibrarySync(root: location.url, index: index, includesBooks: false)
+            self.sync = LibrarySync(root: location.url, index: index)
             self.annotationsModel = LibraryAnnotationsModel(index: index, library: location.url)
             focusSession = FocusSession(index: index, location: location) { [weak self] in self?.updateFocus() }
         } catch {
@@ -143,7 +143,7 @@ final class FocusLibrary {
     /// it (it's tiny); without it the row still shows, titled by the file name.
     private func loadPendingIssues() {
         let folder = folder
-        let split = Set(allItems.compactMap(\.issueID))
+        let split = Set(allItems.filter { $0.type == .magazineArticle }.compactMap(\.issueID))
         Task { [weak self] in
             let list = await Task.detached { () -> [PendingIssue] in
                 PendingIssue.markerIDs(inLibrary: folder).filter { !split.contains($0) }.map { id in

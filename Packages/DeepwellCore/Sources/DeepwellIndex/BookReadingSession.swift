@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import DeepwellModel
 
-/// The Mac reader's pending bookmark. The last scroll in a burst is saved after a pause or when the reader closes.
+/// The book reader's pending bookmark. The last scroll in a burst is saved after a pause or when the reader closes.
 @MainActor
 @Observable
 public final class BookReadingSession {

@@ -4,10 +4,7 @@ import DeepwellModel
 
 /// Validates the EPUB and retains its bytes while the user confirms how to import it.
 public struct EPUBImport: Sendable {
-    public enum Kind: String, CaseIterable, Sendable {
-        case book = "Book"
-        case magazine = "Magazine issue"
-    }
+    public typealias Kind = EPUBKind
 
     public struct BookResult: Sendable {
         public let url: URL
@@ -18,22 +15,18 @@ public struct EPUBImport: Sendable {
     public let guess: Kind
     private let zip: ZipArchive
 
-    public init(_ source: URL) throws {
-        fileName = source.lastPathComponent
+    public init(_ source: URL, fileName: String? = nil) throws {
+        self.fileName = fileName ?? source.lastPathComponent
         do {
             // Copy the bytes before releasing the file-open grant or showing the confirmation.
             let zip = try ZipArchive(data: Data(contentsOf: source))
             guard !zip.entries.values.contains(where: \.encrypted) else { throw ZipError.encrypted }
             try EPUBEncryption.check(zip)
-            let (package, base) = try EPUBPackage.packageDocument(zip)
-            let title = package.title ?? IssueExtractor.fallbackTitle(source)
-            let spineBytes = package.spine.compactMap { package.manifest[$0] }.reduce(0) { count, href in
-                count + (zip.entries[EPUBPackage.resolve(href, base: base)]?.size ?? 0)
-            }
+            let fallbackTitle = fileName.map { ($0 as NSString).deletingPathExtension } ?? IssueExtractor.fallbackTitle(source)
             self.zip = zip
-            self.guess = Self.guessKind(title: title, metadata: package.metadata, spineBytes: spineBytes)
+            self.guess = try Kind.guess(in: zip, fallbackTitle: fallbackTitle)
         } catch {
-            throw EPUBImportError(fileName: source.lastPathComponent, cause: error)
+            throw EPUBImportError(fileName: self.fileName, cause: error)
         }
     }
 
@@ -115,22 +108,6 @@ public struct EPUBImport: Sendable {
         return BookResult(url: url, isNew: isNew)
     }
 
-    private static func guessKind(title: String, metadata: EPUBMetadata, spineBytes: Int) -> Kind {
-        let ids = metadata.identifiers
-        if ids.contains(where: { $0.localizedCaseInsensitiveContains("issn") }) { return .magazine }
-        let periodical = #"\b(magazine|monthly|quarterly|weekly|issue\s+\d+|vol(?:ume)?\.?\s+\d+)\b"#
-        if ids.contains(where: { $0.localizedCaseInsensitiveContains("isbn") }) { return .book }
-        if title.range(of: periodical, options: [.regularExpression, .caseInsensitive]) != nil { return .magazine }
-        let date = #"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{4}\b"#
-        if title.range(of: date, options: [.regularExpression, .caseInsensitive]) != nil { return .magazine }
-        if ids.contains(where: {
-            let identifier = $0.replacingOccurrences(of: #"[\s-]+"#, with: "", options: .regularExpression)
-            return identifier.range(of: #"^(?:\d{9}[\dXx]|97[89]\d{10})$"#, options: .regularExpression) != nil
-        }) { return .book }
-        if spineBytes < 400_000, let publisher = metadata.publisher,
-           publisher.range(of: periodical, options: [.regularExpression, .caseInsensitive]) != nil { return .magazine }
-        return .book
-    }
 }
 
 private func bookOpening(contents: [Int], package: EPUBPackage, texts: [String], chapters: [BookChapter]) -> String {

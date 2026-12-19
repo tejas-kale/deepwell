@@ -67,7 +67,7 @@ MobileReaderView ── DeepwellUI: ScrollProgressView, ArticleHeader, MarkdownB
   The editor uses the time bounds and reading speed synced from Mac Settings. A local save is ready to use offline.
   Updates from iCloud refresh the queue on `.deepwell/` changes, on reconnect, on foreground and on pull to refresh.
   The per-device index supplies current status and time-weighted progress. See [Current Focus](menu.md#manual-current-focus-issue-47).
-- **Reader.** Articles and magazine articles (article text only; the PDF/EPUB issue view is Mac-only), YouTube (the
+- **Reader.** Books, articles, magazine articles (article text), YouTube (the
   embed, with link-out as the fallback, plus the transcript) and podcasts (`AVPlayer` plus the timestamped transcript;
   audio session `.playback`, foreground only). Articles and magazine articles can be listened to (ticket 17, below). The progress debounce is the Mac's, now shared as
   `ReadingState.shouldSave` / `saveDelayNanoseconds` (a 1% step, 0.7 s, and always at the end). Pending progress is
@@ -120,10 +120,10 @@ Safari, Deepwell in the extensions menu ─ content.js → background.js ─ sen
   `DeepwellYouTube.capture`, as in the Safari extension, so the published captions are used. The sheet shows the
   title (editable), the type (Article, YouTube video, Podcast episode, Link) and a line about what happens next.
   Save writes the payload into the inbox and closes. If extraction fails, the sheet shows the error in red, and Save
-  keeps the link only. A URL from another app is queued as a link (`CapturePayload.link(_:title:)`). A PDF or EPUB
-  shows "Magazine issue" with the file name as an editable title; Save copies it into the app group's
-  `MagazineInbox/` (ticket 20, "Magazine hand-off" below). The extension links DeepwellCapture and DeepwellYouTube
-  only, not DeepwellPodcasts (the Speech framework) or DeepwellMagazines (PDFKit, the splitter).
+  keeps the link only. A URL from another app is queued as a link (`CapturePayload.link(_:title:)`). A PDF
+  shows "Magazine issue" with the file name as an editable title. For an EPUB, the share sheet suggests Book or
+  Magazine issue from the file's metadata and you can change the choice before saving. Save copies the file into
+  the app group's `MagazineInbox/`. The extension uses the same metadata rules as the Mac.
 - **Safari Web Extension** (`DeepwellMobileSafari`). The same `Extensions/SafariExtension/Resources` (manifest,
   background, content scripts) and the same `SafariWebExtensionHandler.swift` as the Mac. Only the Info.plist
   (`Extensions/MobileSafariExtension`) and the entitlements differ. `SharedConfig` (Apps/Shared) is now
@@ -145,13 +145,27 @@ Safari, Deepwell in the extensions menu ─ content.js → background.js ─ sen
   "your Mac" instead of "this Mac".
 - Tests: `InboxIngestorTests` (7) and `tests/share-preprocessing.test.js` (4, the built file run in jsdom).
 
-## Magazine hand-off (ticket 20)
+## Books and magazine hand-off
+
+Share an EPUB as Book, then open Deepwell. The app converts it locally with the Mac's importer and writes the book
+and its chapters to iCloud with coordinated writes. You can read it in Library under the Book filter as soon as it
+finishes. The phone records the import in its usual tagging queue. Sharing the same EPUB again opens the existing
+book. If an EPUB is encrypted or unreadable, the app names the file and gives the reason in an alert.
+
+The reader opens at the saved chapter and position. Use the chapter menu, Previous chapter and Next chapter to
+move between chapters. Deepwell saves position, progress and status to the same item file that the Mac reads.
+If iCloud hasn't downloaded the chapter, the reader requests it and shows a loading message while it waits.
+See [Books](books.md) for storage and reading rules.
+
+The inbox marks files saved as Book in the filename. PDFs and EPUBs saved as Magazine issue use the original
+magazine queue names and follow the hand-off below.
+
 
 ```
 Files / Books / Mail ─ share PDF/EPUB ─ DeepwellMobileShare: "Magazine issue", title from the file name, Save
    │  IssueInbox.enqueue (DeepwellCapture): copy into group.com.tejaskale.deepwell/MagazineInbox/<ms>-<id8>-<title>.pdf
    ▼  (temp then rename; no parsing, no network)
-MobileAppModel.ingestCaptures() → handOffIssues(): launch and every foreground, before the capture inbox
+MobileAppModel.ingestCaptures() → ingestPublications(): launch and every foreground, before the capture inbox
    │  IssueHandOff.drain → stage (DeepwellMagazines): SHA-256 issue id, CoordinatedFile.copy into
    ▼  Documents/issues/<id16>-<slug>.pdf, then the marker Documents/issues/<id16>.pending.json; inbox file removed
 iCloud ─────────────────────────────────────────────────────────────────────────────────────────────────────────▶ Mac
@@ -170,9 +184,8 @@ iCloud ────────────────────────�
 - **"Splitting on Mac".** `FocusLibrary.pendingIssues` (after each index sync): markers in `issues/` whose issue id is
   on no indexed article. They show as a "Magazine issues" section at the top of the Library (it was at the top of Reading until that tab was removed). When the Mac's articles arrive
   the row disappears; they're ordinary `magazine-article` items from then on.
-- **The phone hands splitting and transcription to the Mac.** The iOS app links DeepwellMagazines only for
-  `IssueHandOff` / `PendingIssue` (and so PDFKit, which needs no purpose string). It never downloads evicted originals
-  (`downloadsIssues` is off), only reads a marker when listing it.
+- **The phone hands splitting and transcription to the Mac.** The iOS app stages magazine files and reads the
+  pending markers when it lists them. It leaves evicted magazine originals in iCloud (`downloadsIssues` is off).
 - **Device names** (`SharedConfig.deviceName`): "iPhone (3fa2c1)" / "<Mac name> (ab12cd)"; the short id is kept in each
   app's defaults so two Macs with the same name still tell their claims apart.
 - Tests: `HandOffTests` (9, DeepwellMagazines), `ClaimTests` (8, DeepwellTranscription), `IssueInboxTests` (1).

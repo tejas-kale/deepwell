@@ -9,7 +9,6 @@ struct BookBlockAnchors: PreferenceKey {
     }
 }
 
-#if os(macOS)
 /// Reads the word position at the top of the viewport, using each rendered block's own bounds.
 public struct BookChapterScroll<Header: View, Footer: View>: View {
     private let start: BookPosition
@@ -48,7 +47,11 @@ public struct BookChapterScroll<Header: View, Footer: View>: View {
                         MarkdownBody(blocks: blocks, overlay: nil, imageBase: imageBase, tracksBookPosition: true) { _ in }
                         footer
                     }
+#if os(iOS)
+                    .padding(.horizontal, 20).padding(.vertical, 24)
+#else
                     .padding(.horizontal, 32).padding(.vertical, 40)
+#endif
                     .frame(maxWidth: 700, alignment: .leading)
                     .frame(maxWidth: .infinity)
                     .environment(\.articleScroll, ArticleScrollAction { index in
@@ -149,7 +152,6 @@ private struct BookScrollMetrics: Equatable {
                             wordOffset: offsets.words(before: block.key, fraction: rounded))
     }
 }
-#endif
 
 /// Maps visible text to the chapter's imported count, which also includes Markdown punctuation and the chapter title.
 struct BookWordOffsets {
