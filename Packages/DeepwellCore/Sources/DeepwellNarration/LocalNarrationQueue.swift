@@ -275,6 +275,7 @@ public final class LocalNarrationQueue {
     private let geminiKeys: APIKeyStore?
     private let annotatorModelProvider: () -> String
     private let geminiTransport: HTTPTransport
+    private let geminiRetryDelays: [TimeInterval]
     private let pollInterval: TimeInterval
     private let durationOf: (URL) -> TimeInterval?
     private let now: () -> Date
@@ -286,6 +287,7 @@ public final class LocalNarrationQueue {
         geminiKeys: APIKeyStore? = nil,
         annotatorModelID: @escaping () -> String = { LocalFishNarration.defaultAnnotatorModel },
         geminiTransport: HTTPTransport = URLSessionTransport(),
+        geminiRetryDelays: [TimeInterval] = FishDrama3Annotator.defaultRetryDelays,
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -297,6 +299,7 @@ public final class LocalNarrationQueue {
         self.geminiKeys = geminiKeys
         self.annotatorModelProvider = annotatorModelID
         self.geminiTransport = geminiTransport
+        self.geminiRetryDelays = geminiRetryDelays
         self.pollInterval = pollInterval
         self.durationOf = durationOf
         self.now = now
@@ -309,6 +312,7 @@ public final class LocalNarrationQueue {
         geminiKeys: APIKeyStore? = nil,
         annotatorModelID: @escaping () -> String = { LocalFishNarration.defaultAnnotatorModel },
         geminiTransport: HTTPTransport = URLSessionTransport(),
+        geminiRetryDelays: [TimeInterval] = FishDrama3Annotator.defaultRetryDelays,
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -320,6 +324,7 @@ public final class LocalNarrationQueue {
         self.geminiKeys = geminiKeys
         self.annotatorModelProvider = annotatorModelID
         self.geminiTransport = geminiTransport
+        self.geminiRetryDelays = geminiRetryDelays
         self.pollInterval = pollInterval
         self.durationOf = durationOf
         self.now = now
@@ -826,7 +831,11 @@ public final class LocalNarrationQueue {
         let rawModel = annotatorModelProvider().trimmingCharacters(in: .whitespacesAndNewlines)
         let annotatorModel = rawModel.isEmpty ? LocalFishNarration.defaultAnnotatorModel : rawModel
         let promptVersion = LocalFishNarration.annotatorPromptVersion
-        let annotator = FishDrama3Annotator(keys: geminiKeys, transport: geminiTransport)
+        let annotator = FishDrama3Annotator(
+            keys: geminiKeys,
+            transport: geminiTransport,
+            retryDelays: geminiRetryDelays
+        )
         let totalChunks = request.script.chunks.count
 
         let completedIndices = LocalNarrationStore.completedChunkIndices(

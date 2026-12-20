@@ -1,6 +1,6 @@
 import Foundation
 
-public enum TaggingError: Error, Equatable {
+public enum TaggingError: Error, Equatable, LocalizedError {
     case missingAPIKey
     case network(String)
     case api(status: Int, message: String)
@@ -8,6 +8,60 @@ public enum TaggingError: Error, Equatable {
     case noTags
     /// The reply stopped early: "max_tokens" (budget spent, often on thinking) or "refusal".
     case incomplete(stopReason: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingAPIKey:
+            return "No API key set. Add one in Settings."
+        case .network(let message):
+            let lower = message.lowercased()
+            if lower.contains("timed out") || lower.contains("timeout") {
+                return "Network error: the request timed out."
+            }
+            if lower.contains("offline") || lower.contains("not connected to the internet") {
+                return "Network error: the internet connection appears to be offline."
+            }
+            if lower.contains("connection was lost") {
+                return "Network error: the connection was lost."
+            }
+            if lower.contains("hostname") || lower.contains("cannot find host") || lower.contains("cannot connect to host") {
+                return "Network error: could not reach the server."
+            }
+            return "Network error: could not complete the request."
+        case .api(let status, _):
+            switch status {
+            case 400:
+                return "API error 400: invalid request."
+            case 401:
+                return "API error 401: authentication failed. Check your API key in Settings."
+            case 403:
+                return "API error 403: access denied. Check your API key permissions."
+            case 404:
+                return "API error 404: endpoint not found."
+            case 429:
+                return "API error 429: rate limit exceeded. Try again shortly."
+            case 529:
+                return "API error 529: service overloaded. Try again shortly."
+            case 500...599:
+                return "API error \(status): service temporarily unavailable."
+            default:
+                return "API error \(status): request failed."
+            }
+        case .malformedResponse:
+            return "Unreadable model response."
+        case .noTags:
+            return "Model returned no usable tags."
+        case .incomplete(let stopReason):
+            switch stopReason {
+            case "refusal":
+                return "The model declined this item."
+            case "max_tokens":
+                return "The model reply was cut off before finishing."
+            default:
+                return "The model stopped before finishing."
+            }
+        }
+    }
 }
 
 /// An existing tag and how many library items carry it. The count lets the model avoid tags that already

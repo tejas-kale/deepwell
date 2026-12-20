@@ -130,14 +130,7 @@ public actor TaggingService {
     }
 
     static func describe(_ error: Error) -> String {
-        switch error {
-        case TaggingError.api(let status, let message): return "API \(status): \(message)"
-        case TaggingError.network(let m): return "network: \(m)"
-        case TaggingError.malformedResponse: return "unreadable model response"
-        case TaggingError.noTags: return "model returned no usable tags"
-        case TaggingError.incomplete(let stop): return stop == "refusal" ? "the model declined this item" : "reply cut off (ran out of tokens)"
-        default: return error.localizedDescription
-        }
+        error.localizedDescription
     }
 
     // MARK: File work (synchronous, runs inside library access)

@@ -985,6 +985,7 @@ final class LocalFishNarrationTests: XCTestCase {
             transport: workerStub,
             geminiKeys: InMemoryAPIKeyStore(key: "gm-test-key"),
             geminiTransport: geminiStub,
+            geminiRetryDelays: [0],
             pollInterval: 0.005
         )
 
@@ -1034,6 +1035,7 @@ final class LocalFishNarrationTests: XCTestCase {
             transport: workerStub,
             geminiKeys: InMemoryAPIKeyStore(key: "gm-test-key"),
             geminiTransport: geminiStub,
+            geminiRetryDelays: [0],
             pollInterval: 0.005
         )
 
@@ -1100,6 +1102,7 @@ final class LocalFishNarrationTests: XCTestCase {
             transport: workerStub,
             geminiKeys: InMemoryAPIKeyStore(key: "gm-test-key"),
             geminiTransport: geminiStub,
+            geminiRetryDelays: [0],
             pollInterval: 0.005
         )
 
@@ -1197,6 +1200,7 @@ final class LocalFishNarrationTests: XCTestCase {
             transport: workerStub,
             geminiKeys: InMemoryAPIKeyStore(key: "gm-test-key"),
             geminiTransport: geminiStub,
+            geminiRetryDelays: [0],
             pollInterval: 0.005
         )
 
@@ -1306,6 +1310,7 @@ final class LocalFishNarrationTests: XCTestCase {
             transport: workerStub,
             geminiKeys: InMemoryAPIKeyStore(key: "gm-test-key"),
             geminiTransport: geminiStub,
+            geminiRetryDelays: [0],
             pollInterval: 0.005
         )
 
@@ -1532,6 +1537,7 @@ final class LocalFishNarrationTests: XCTestCase {
             transport: workerStub,
             geminiKeys: InMemoryAPIKeyStore(key: "gm-test-key"),
             geminiTransport: geminiStub,
+            geminiRetryDelays: [0],
             pollInterval: 0.005
         )
 
