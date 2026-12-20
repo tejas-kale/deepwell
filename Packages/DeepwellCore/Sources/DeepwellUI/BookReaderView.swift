@@ -211,7 +211,7 @@ public struct BookReaderView: View {
     private var generateLocalAudioButton: some View {
         let isChapterReady = loadedChapterIndex == start.chapter && loadedChapterBody != nil
         if let localNarrationQueue {
-            LocalNarrationToolbarButton(
+            QueueAudioToolbarButton(
                 queue: localNarrationQueue,
                 folder: currentChapterNarrationFolder,
                 subject: "chapter",
@@ -221,10 +221,10 @@ public struct BookReaderView: View {
             }
         } else {
             Button { triggerGenerateLocalAudio() } label: {
-                Label("Generate Local Audio", systemImage: "waveform.badge.plus")
+                Label("Queue Audio", systemImage: "waveform.badge.plus")
             }
             .disabled(!isChapterReady)
-            .help("Generate local Fish Audio narration for this chapter")
+            .help("Queue local Fish Audio narration for this chapter")
         }
     }
 

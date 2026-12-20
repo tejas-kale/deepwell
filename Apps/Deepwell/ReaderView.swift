@@ -150,7 +150,7 @@ struct ReaderView: View {
             if case .ready(let doc) = phase, canListen(doc), let onGenerateLocalAudio {
                 ToolbarItem {
                     if let localNarration {
-                        LocalNarrationToolbarButton(
+                        QueueAudioToolbarButton(
                             queue: localNarration,
                             folder: NarrationSession.folder(forItemFile: url),
                             subject: "article"
@@ -159,9 +159,9 @@ struct ReaderView: View {
                         }
                     } else {
                         Button { onGenerateLocalAudio(doc.item, doc.body, url) } label: {
-                            Label("Generate Local Audio", systemImage: "waveform.badge.plus")
+                            Label("Queue Audio", systemImage: "waveform.badge.plus")
                         }
-                        .help("Generate local Fish Audio narration for this article")
+                        .help("Queue local Fish Audio narration for this article")
                     }
                 }
             }

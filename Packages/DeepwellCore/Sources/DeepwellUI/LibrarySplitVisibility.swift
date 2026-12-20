@@ -73,6 +73,11 @@ public enum LibrarySplitVisibility {
         .easeInOut(duration: transitionDuration)
     }
 
+    /// True when the leftmost sidebar column is visible (`.all` layout); false when collapsed (`.doubleColumn` or `.detailOnly`).
+    public static func isSidebarVisible(_ visibility: NavigationSplitViewVisibility) -> Bool {
+        LibraryPaneLayout(visibility: visibility) == .all
+    }
+
     /// Clicking a reading nudge collapses to the reader when the item is readable, or reveals
     /// all columns so Current Focus is visible when the item is missing or already done.
     public static func afterOpenNudge(hasReadableItem: Bool) -> NavigationSplitViewVisibility {

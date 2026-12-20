@@ -145,8 +145,59 @@ public struct FishDrama3Annotator: Sendable {
         self.transport = transport
     }
 
+    /// Annotates one chunk (one or more paragraphs) using Gemini, verifying verbatim spoken words
+    /// with one strict retry before falling back cleanly to unannotated text on verbatim/markup mismatch.
+    /// Gemini API or network errors are thrown directly (never swallowed into a fallback).
+    /// If no Gemini API key is configured, skips Gemini cleanly and returns a `missing_api_key` fallback.
+    public func annotateChunk(
+        index: Int,
+        text: String,
+        modelID: String = LocalFishNarration.defaultAnnotatorModel,
+        promptVersion: String = LocalFishNarration.annotatorPromptVersion
+    ) async throws -> FishDrama3ParagraphResult {
+        try Task.checkCancellation()
+        let trimmedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedModel = trimmedModel.isEmpty ? LocalFishNarration.defaultAnnotatorModel : trimmedModel
+        let cleanSource = Self.stripMarkdownEmphasis(text)
+        guard !cleanSource.isEmpty else {
+            return FishDrama3ParagraphResult(
+                index: index,
+                sourceText: text,
+                cleanText: cleanSource,
+                annotatedText: cleanSource,
+                synthesisText: cleanSource,
+                usedFallback: false,
+                fallbackReason: nil,
+                attempts: 0
+            )
+        }
+
+        let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let key = apiKey, !key.isEmpty else {
+            return FishDrama3ParagraphResult(
+                index: index,
+                sourceText: text,
+                cleanText: cleanSource,
+                annotatedText: cleanSource,
+                synthesisText: cleanSource,
+                usedFallback: true,
+                fallbackReason: "missing_api_key",
+                attempts: 0
+            )
+        }
+
+        return try await annotateParagraph(
+            index: index,
+            paragraph: text,
+            cleanSource: cleanSource,
+            apiKey: key,
+            modelID: resolvedModel
+        )
+    }
+
     /// Annotates each paragraph sequentially using Gemini, verifying verbatim spoken words on every
     /// paragraph with one strict retry before falling back cleanly to the unannotated text.
+    /// Gemini API or network errors are thrown directly.
     /// If no Gemini API key is configured, skips Gemini calls cleanly and records fallback metadata.
     public func annotate(
         paragraphs: [String],
@@ -155,49 +206,16 @@ public struct FishDrama3Annotator: Sendable {
     ) async throws -> FishDrama3AnnotationResult {
         let trimmedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedModel = trimmedModel.isEmpty ? LocalFishNarration.defaultAnnotatorModel : trimmedModel
-        let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasKey = apiKey.map { !$0.isEmpty } ?? false
 
         var results: [FishDrama3ParagraphResult] = []
         results.reserveCapacity(paragraphs.count)
 
         for (index, paragraph) in paragraphs.enumerated() {
-            try Task.checkCancellation()
-            let cleanSource = Self.stripMarkdownEmphasis(paragraph)
-            guard !cleanSource.isEmpty else {
-                results.append(FishDrama3ParagraphResult(
-                    index: index,
-                    sourceText: paragraph,
-                    cleanText: cleanSource,
-                    annotatedText: cleanSource,
-                    synthesisText: cleanSource,
-                    usedFallback: false,
-                    fallbackReason: nil,
-                    attempts: 0
-                ))
-                continue
-            }
-
-            guard hasKey, let key = apiKey else {
-                results.append(FishDrama3ParagraphResult(
-                    index: index,
-                    sourceText: paragraph,
-                    cleanText: cleanSource,
-                    annotatedText: cleanSource,
-                    synthesisText: cleanSource,
-                    usedFallback: true,
-                    fallbackReason: "missing_api_key",
-                    attempts: 0
-                ))
-                continue
-            }
-
-            let annotated = try await annotateParagraph(
+            let annotated = try await annotateChunk(
                 index: index,
-                paragraph: paragraph,
-                cleanSource: cleanSource,
-                apiKey: key,
-                modelID: resolvedModel
+                text: paragraph,
+                modelID: resolvedModel,
+                promptVersion: promptVersion
             )
             results.append(annotated)
         }
@@ -220,20 +238,12 @@ public struct FishDrama3Annotator: Sendable {
         for attempt in 1...2 {
             try Task.checkCancellation()
             let strictRetry = attempt == 2
-            let rawCandidate: String
-            do {
-                rawCandidate = try await callGemini(
-                    paragraph: paragraph,
-                    apiKey: apiKey,
-                    modelID: modelID,
-                    strictRetry: strictRetry
-                )
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                lastReason = "annotator_error: \(error.localizedDescription)"
-                continue
-            }
+            let rawCandidate = try await callGemini(
+                paragraph: paragraph,
+                apiKey: apiKey,
+                modelID: modelID,
+                strictRetry: strictRetry
+            )
 
             let synthesisCandidate = Self.stripMarkdownEmphasis(rawCandidate)
             if !synthesisCandidate.isEmpty,

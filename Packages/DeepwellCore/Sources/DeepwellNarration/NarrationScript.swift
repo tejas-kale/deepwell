@@ -35,6 +35,27 @@ public struct NarrationScript: Equatable, Sendable {
     /// Word ranges, in order; `words[i].sentence` indexes this.
     public var sentences: [Range<Int>]
     public var chunks: [ScriptChunk]
+    /// First word index of each spoken unit (intro, then each block), preserved so `forLocalFish`
+    /// reproduces identical OpenRouter chunk boundaries even when re-chunking from a Gemini script.
+    var blockStarts: [Int]
+
+    public init(words: [ScriptWord], sentences: [Range<Int>], chunks: [ScriptChunk]) {
+        self.words = words
+        self.sentences = sentences
+        self.chunks = chunks
+        self.blockStarts = []
+    }
+
+    init(words: [ScriptWord], sentences: [Range<Int>], chunks: [ScriptChunk], blockStarts: [Int]) {
+        self.words = words
+        self.sentences = sentences
+        self.chunks = chunks
+        self.blockStarts = blockStarts
+    }
+
+    public static func == (lhs: NarrationScript, rhs: NarrationScript) -> Bool {
+        lhs.words == rhs.words && lhs.sentences == rhs.sentences && lhs.chunks == rhs.chunks
+    }
 
     public func chunk(containing word: Int) -> Int {
         chunks.firstIndex { $0.words.contains(word) } ?? max(0, chunks.count - 1)
@@ -78,18 +99,54 @@ public struct NarrationScript: Equatable, Sendable {
             .filter { !$0.isEmpty }
     }
 
-    /// Re-chunks this script as a single stitched chunk for a local Fish Audio narration manifest.
+    /// Re-chunks this script using OpenRouter chunk limits for a local Fish Audio narration manifest.
     public func forLocalFish(model: String, voice: String) -> NarrationScript {
-        guard !words.isEmpty else { return NarrationScript(words: words, sentences: sentences, chunks: []) }
+        guard !words.isEmpty else {
+            return NarrationScript(words: words, sentences: sentences, chunks: [], blockStarts: blockStarts)
+        }
+        let starts = blockStarts.isEmpty ? Self.inferredBlockStarts(for: words) : blockStarts
+        let ranges = Chunker.chunks(script: self, blockStarts: starts, limits: .openRouter)
+        let rebuiltChunks = ranges.map { range in
+            let text = Chunker.text(words, range)
+            let key = Self.digest(model, voice, text)
+            return ScriptChunk(words: range, text: text, key: key)
+        }
+        return NarrationScript(words: words, sentences: sentences, chunks: rebuiltChunks, blockStarts: starts)
+    }
+
+    /// Single-chunk representation matching legacy stitched local Fish Audio manifests written before per-chunk batching.
+    public func forLegacySingleChunkLocalFish(model: String, voice: String) -> NarrationScript {
+        guard !words.isEmpty else {
+            return NarrationScript(words: words, sentences: sentences, chunks: [], blockStarts: blockStarts)
+        }
         let range = 0..<words.count
         let text = Chunker.text(words, range)
         let key = Self.digest(model, voice, text)
-        return NarrationScript(words: words, sentences: sentences, chunks: [ScriptChunk(words: range, text: text, key: key)])
+        return NarrationScript(
+            words: words,
+            sentences: sentences,
+            chunks: [ScriptChunk(words: range, text: text, key: key)],
+            blockStarts: blockStarts
+        )
+    }
+
+    private static func inferredBlockStarts(for words: [ScriptWord]) -> [Int] {
+        guard !words.isEmpty else { return [] }
+        var starts = [0]
+        var lastBlock = words[0].location?.block
+        for i in 1..<words.count {
+            let block = words[i].location?.block
+            if block != lastBlock {
+                starts.append(i)
+                lastBlock = block
+            }
+        }
+        return starts
     }
 
     private static func finish(builder b: inout Builder, model: String, voice: String) -> NarrationScript {
         b.endSentence()
-        var script = NarrationScript(words: b.words, sentences: b.sentences, chunks: [])
+        var script = NarrationScript(words: b.words, sentences: b.sentences, chunks: [], blockStarts: b.blockStarts)
         if LocalFishNarration.isLocalModel(model) {
             return script.forLocalFish(model: model, voice: voice)
         }
@@ -336,11 +393,18 @@ enum Chunker {
         // First chunk: whole sentences until it has a dozen-odd words, at most two sentences.
         var first = 0
         for (n, s) in script.sentences.enumerated() {
-            if n > 0, !fits(words, 0..<s.upperBound, NarrationScript.firstChunkLimits) { break }
+            if !fits(words, 0..<s.upperBound, NarrationScript.firstChunkLimits) { break }
             first = s.upperBound
             if n + 1 >= NarrationScript.firstChunkSentences || first >= NarrationScript.firstChunkWords { break }
         }
-        if first == 0 { first = min(words.count, NarrationScript.firstChunkLimits.wordLimit) }   // one giant sentence: cut hard
+        if first == 0 {
+            // One giant opening sentence exceeding firstChunkLimits: cut cleanly within word and char limits.
+            var end = 1
+            while end < words.count && fits(words, 0..<(end + 1), NarrationScript.firstChunkLimits) {
+                end += 1
+            }
+            first = end
+        }
         out.append(0..<first)
 
         // Units after it: the rest of the first chunk's block, then each block.
@@ -367,17 +431,28 @@ enum Chunker {
         return out
     }
 
-    /// An oversized block, packed by sentence (a sentence over the limit is cut at the word limit).
+    /// An oversized block, packed by sentence (a sentence over the limit is cut to fit word and char limits).
     private static func split(_ unit: Range<Int>, script: NarrationScript,
                               fits: ([ScriptWord], Range<Int>) -> Bool) -> [Range<Int>] {
         let words = script.words
         var sentences: [Range<Int>] = script.sentences.compactMap { s in
-            let r = max(s.lowerBound, unit.lowerBound)..<min(s.upperBound, unit.upperBound)
-            return r.isEmpty ? nil : r
+            let lo = max(s.lowerBound, unit.lowerBound)
+            let hi = min(s.upperBound, unit.upperBound)
+            return lo < hi ? lo..<hi : nil
         }
         sentences = sentences.flatMap { s -> [Range<Int>] in
             if fits(words, s) { return [s] }
-            return stride(from: s.lowerBound, to: s.upperBound, by: 200).map { $0..<min($0 + 200, s.upperBound) }
+            var slices: [Range<Int>] = []
+            var start = s.lowerBound
+            while start < s.upperBound {
+                var end = start + 1
+                while end < s.upperBound && fits(words, start..<(end + 1)) {
+                    end += 1
+                }
+                slices.append(start..<end)
+                start = end
+            }
+            return slices
         }
         var out: [Range<Int>] = []
         var cur: Range<Int>?
