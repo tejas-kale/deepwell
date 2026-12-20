@@ -8,12 +8,17 @@ public protocol MenuModel: Sendable {
 }
 
 public struct AnthropicMenuModel: MenuModel {
-    let client: AnthropicClient
+    let client: CompletionClient
     let model: String
     let effort: String
     public init(keys: APIKeyStore, transport: HTTPTransport = URLSessionTransport(),
                 model: String = MenuSettings.defaultModel, effort: String = MenuSettings().effort) {
-        client = AnthropicClient(keys: keys, transport: transport)
+        self.init(client: AnthropicClient(keys: keys, transport: transport), model: model, effort: effort)
+    }
+
+    /// Mac: a `CodexFirstClient`. Codex runs at the nearest level to the configured effort.
+    public init(client: CompletionClient, model: String = MenuSettings.defaultModel, effort: String = MenuSettings().effort) {
+        self.client = client
         self.model = model
         self.effort = effort
     }
@@ -69,6 +74,11 @@ public struct MenuBuilder: Sendable {
     /// The production builder for the given settings (model and effort come from them).
     public static func anthropic(keys: APIKeyStore, settings: MenuSettings) -> MenuBuilder {
         MenuBuilder(model: AnthropicMenuModel(keys: keys, model: settings.model, effort: settings.effort), settings: settings)
+    }
+
+    /// The production builder over any completion client (the Mac passes a `CodexFirstClient`).
+    public static func using(_ client: CompletionClient, settings: MenuSettings) -> MenuBuilder {
+        MenuBuilder(model: AnthropicMenuModel(client: client, model: settings.model, effort: settings.effort), settings: settings)
     }
 
     /// Builds validated bundles. Calls the model; if no bundle survives validation (or the output is

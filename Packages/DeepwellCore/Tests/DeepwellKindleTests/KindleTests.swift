@@ -324,3 +324,49 @@ final class SMTPTests: XCTestCase {
         XCTAssertNil(KindleSettings(kindleAddress: "me@kindle.com", sender: "me@gmail.com").missing)
     }
 }
+
+// MARK: - Codex-first cover art
+
+final class CodexFirstCoverArtTests: XCTestCase {
+    private struct Keys: APIKeyStore {
+        let key: String?
+        func load() -> String? { key }
+        func save(_ key: String) throws {}
+        func delete() throws {}
+    }
+
+    private func artist(bridge: @escaping @Sendable (URLRequest) -> (Int, Data), openRouterKey: String?) -> CodexFirstCoverArt {
+        let fallback = openRouterKey.map { key in
+            OpenRouterCoverArt(keys: Keys(key: key), transport: StubTransport { req in
+                XCTAssertEqual(req.url?.host, "openrouter.ai")
+                let b64 = png(width: 8, height: 8).base64EncodedString()
+                return (200, try! JSONSerialization.data(withJSONObject: ["data": [["b64_json": b64]]]))
+            })
+        }
+        return CodexFirstCoverArt(bridge: CodexBridgeClient(transport: StubTransport(handler: bridge)), fallback: fallback)
+    }
+
+    func testUsesCodexImageWhenTheBridgeAnswers() async throws {
+        let art = png(width: 4, height: 4)
+        let a = artist(bridge: { req in
+            XCTAssertEqual(req.url?.path, "/v1/image")
+            let body = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: Any]
+            XCTAssertTrue((body?["prompt"] as? String)?.contains("text-free") == true)
+            return (200, try! JSONSerialization.data(withJSONObject: ["png_base64": art.base64EncodedString()]))
+        }, openRouterKey: nil)
+        let data = try await a.artwork(title: "Rivers", articleTitles: ["A"])
+        XCTAssertEqual(data, art)
+    }
+
+    func testFallsBackToOpenRouterWhenCodexFails() async throws {
+        let a = artist(bridge: { _ in (502, Data(#"{"error":"imagegen failed"}"#.utf8)) }, openRouterKey: "sk-or")
+        let data = try await a.artwork(title: "Rivers", articleTitles: ["A"])
+        XCTAssertFalse(data.isEmpty)
+    }
+
+    func testWithoutAKeyThePackagerUsesAPlainCoverAndSaysWhy() async throws {
+        let a = artist(bridge: { _ in (502, Data(#"{"error":"imagegen failed"}"#.utf8)) }, openRouterKey: nil)
+        do { _ = try await a.artwork(title: "Rivers", articleTitles: ["A"]); XCTFail() }
+        catch let e as CoverError { XCTAssertTrue("\(e)".contains("Codex failed: imagegen failed"), "\(e)") }
+    }
+}

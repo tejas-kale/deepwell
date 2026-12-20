@@ -20,7 +20,7 @@ public actor MagazineService {
 
     private let library: LibraryAccessing
     private let model: IssueSplittingModel
-    private let keys: APIKeyStore
+    private let isReady: @Sendable () async -> Bool
     private let now: @Sendable () -> Date
     private let baseDelay: TimeInterval
     private let maxAttempts: Int
@@ -32,7 +32,15 @@ public actor MagazineService {
     public init(library: LibraryAccessing, model: IssueSplittingModel, keys: APIKeyStore,
                 baseDelay: TimeInterval = 30, maxAttempts: Int = 5, device: String? = nil,
                 now: @escaping @Sendable () -> Date = { Date() }) {
-        self.library = library; self.model = model; self.keys = keys; self.device = device
+        self.init(library: library, model: model, isReady: { keys.load() != nil }, baseDelay: baseDelay,
+                  maxAttempts: maxAttempts, device: device, now: now)
+    }
+
+    /// `isReady`: on the Mac, codex-bridge is reachable or the Anthropic key is set. When false nothing is split.
+    public init(library: LibraryAccessing, model: IssueSplittingModel, isReady: @escaping @Sendable () async -> Bool,
+                baseDelay: TimeInterval = 30, maxAttempts: Int = 5, device: String? = nil,
+                now: @escaping @Sendable () -> Date = { Date() }) {
+        self.library = library; self.model = model; self.isReady = isReady; self.device = device
         self.baseDelay = baseDelay; self.maxAttempts = maxAttempts; self.now = now
     }
 
@@ -75,7 +83,7 @@ public actor MagazineService {
                     done = true
                     continue
                 }
-                guard keys.load() != nil else { summary.missingKey = true; break }
+                guard await isReady() else { summary.missingKey = true; break }
                 let spans = try await model.split(issueTitle: issue.title, units: issue.units)
                 try write(ref, issue: issue, spans: spans, noText: false)
                 attempts[ref.id] = nil
@@ -83,6 +91,10 @@ public actor MagazineService {
                 done = true
             } catch TaggingError.missingAPIKey {
                 summary.missingKey = true; break
+            } catch TaggingError.codex {
+                // Codex stopped answering and there is no key: not the issue's fault, so no attempt is counted
+                // (counted attempts end in the whole-issue fallback). The next pass tries again.
+                summary.failed += 1; break
             } catch {
                 let n = (attempts[ref.id]?.count ?? 0) + 1
                 if n >= maxAttempts, let issue = try? library.withAccess({ _ in try Self.extract(ref) }) {

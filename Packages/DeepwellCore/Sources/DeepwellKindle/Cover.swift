@@ -13,10 +13,13 @@ public enum CoverError: Error, Equatable, CustomStringConvertible {
     case missingKey
     case api(Int, String)
     case badResponse(String)
+    /// Codex could not make the art and no OpenRouter key is set to fall back to.
+    case codex(String)
 
     public var description: String {
         switch self {
         case .missingKey: "no OpenRouter key set"
+        case .codex(let m): "\(m) No OpenRouter key is set to fall back to"
         case .api(let s, let m): "OpenRouter error \(s): \(m)"
         case .badResponse(let m): "unexpected OpenRouter reply (\(m))"
         }
@@ -82,6 +85,40 @@ public struct OpenRouterCoverArt: CoverArtist {
             throw CoverError.badResponse("image is not base64")
         }
         return bytes
+    }
+}
+
+/// Mac cover art: Codex image generation through codex-bridge first, then OpenRouter when Codex can't answer.
+/// Uses the same title-free prompt as `OpenRouterCoverArt`; the title is typeset locally either way.
+public struct CodexFirstCoverArt: CoverArtist {
+    let bridge: CodexBridgeClient
+    /// Nil when no OpenRouter key is set: a Codex failure is then thrown as `CoverError.codex`.
+    let fallback: OpenRouterCoverArt?
+    let reporter: CodexBridgeReporter
+
+    public init(bridge: CodexBridgeClient, fallback: OpenRouterCoverArt?, reporter: @escaping CodexBridgeReporter = CodexBridgeReporting.none) {
+        self.bridge = bridge
+        self.fallback = fallback
+        self.reporter = reporter
+    }
+
+    public func artwork(title: String, articleTitles: [String]) async throws -> Data {
+        let prompt = OpenRouterCoverArt.prompt(title: title, articleTitles: articleTitles)
+        let codexError: CodexBridgeError
+        do {
+            let png = try await bridge.image(prompt: prompt)
+            await reporter(.codex(succeeded: true, reachable: true))
+            return png
+        } catch let e as CodexBridgeError {
+            codexError = e
+        } catch {
+            codexError = .notRunning(error.localizedDescription)
+        }
+        try Task.checkCancellation()
+        await reporter(.codex(succeeded: false, reachable: !codexError.isUnreachable))
+        guard let fallback else { throw CoverError.codex(codexError.errorDescription ?? "Codex failed.") }
+        await reporter(.api(provider: "OpenRouter"))
+        return try await fallback.artwork(title: title, articleTitles: articleTitles)
     }
 }
 
