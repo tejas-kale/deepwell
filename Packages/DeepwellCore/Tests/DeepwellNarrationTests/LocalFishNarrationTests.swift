@@ -668,24 +668,33 @@ final class LocalFishNarrationTests: XCTestCase {
             XCTFail("expected failed state for corrupt audio")
         }
 
-        // Empty annotator_model must fail validation.
-        let badMetaStub = LocalWorkerStub(audioData: Self.playableM4A)
-        badMetaStub.overrideAnnotatorModel = ""
+        // Empty annotator_model must fail validation in LocalNarrationStore.
         let folder2 = library.appendingPathComponent("bad-meta.narration")
-        let queue2 = LocalNarrationQueue(
-            baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
-            transport: badMetaStub,
-            pollInterval: 0.005
+        let script = NarrationScript.build(
+            item: Item(id: "bad-2", type: .article, title: "Empty Meta"),
+            body: "Hello.",
+            pronunciations: [:],
+            model: LocalFishNarration.defaultModel,
+            voice: LocalFishNarration.defaultVoice
         )
-        queue2.enqueue([
-            .article(item: Item(id: "bad-2", type: .article, title: "Empty Meta"), body: "Hello.", folder: folder2, pronunciations: [:])
-        ])
-        await queue2.waitUntilIdle()
-        if case .failed = queue2.items.first?.state {
-            XCTAssertFalse(FileManager.default.fileExists(atPath: folder2.path))
-        } else {
-            XCTFail("expected failed state for missing annotation metadata")
-        }
+        let invalidPayload = LocalWorkerAnnotationPayload(
+            sourceText: script.plainText,
+            annotatedText: script.plainText,
+            annotatorModel: "",
+            promptVersion: LocalFishNarration.annotatorPromptVersion
+        )
+        XCTAssertThrowsError(
+            try LocalNarrationStore.writeCompleted(
+                script: script,
+                audioData: Self.playableM4A,
+                fileExtension: "m4a",
+                duration: 0.25,
+                estimatedDuration: false,
+                annotation: invalidPayload,
+                to: folder2
+            )
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder2.path))
     }
 
     func testCancelPendingAndActiveJobsPreventsPublishingFiles() async throws {
@@ -787,6 +796,217 @@ final class LocalFishNarrationTests: XCTestCase {
         try NarrationSession.clearNarration(in: folder)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
     }
+
+    // MARK: - Deepwell-side Gemini Drama 3 annotation and toolbar presentation
+
+    func testGeminiAnnotationInsertsValidDrama3CuesAndSavesGoldenSetWithoutWorkerAnnotationEndpoint() async throws {
+        let workerStub = LocalWorkerStub(audioData: Self.playableM4A)
+        let geminiStub = GeminiAnnotatorStub { paragraph, _ in
+            if paragraph.contains("Second") {
+                return "[softly, deliberate] <emphasis>Second</emphasis> paragraph."
+            }
+            return "[curious, questioning] \(paragraph)"
+        }
+
+        let targetFolder = library.appendingPathComponent("annotated.narration")
+        let req = LocalNarrationJobRequest.article(
+            item: Item(id: "item-annotated", type: .article, title: "Annotated"),
+            body: "First paragraph.\n\n**Second** paragraph.",
+            folder: targetFolder,
+            pronunciations: [:]
+        )
+
+        let queue = LocalNarrationQueue(
+            baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
+            transport: workerStub,
+            geminiKeys: InMemoryAPIKeyStore(key: "gm-test-key"),
+            annotatorModelID: { LocalFishNarration.defaultAnnotatorModel },
+            geminiTransport: geminiStub,
+            pollInterval: 0.005
+        )
+
+        queue.enqueue([req])
+        await queue.waitUntilIdle()
+
+        XCTAssertEqual(queue.items.first?.state, .done)
+        XCTAssertEqual(workerStub.annotationEndpointCalls, 0, "must never call /jobs/{id}/annotation on synthesis-only worker")
+        XCTAssertTrue(
+            geminiStub.requestedURLs.allSatisfy {
+                $0.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/\(LocalFishNarration.defaultAnnotatorModel):generateContent"
+            }
+        )
+        XCTAssertEqual(geminiStub.receivedAPIKeys.first, "gm-test-key")
+
+        let submittedParagraphs = try XCTUnwrap(workerStub.submittedParagraphs["item-annotated"])
+        XCTAssertTrue(submittedParagraphs.contains { $0.contains("[curious, questioning]") })
+        XCTAssertTrue(submittedParagraphs.contains { $0.contains("[softly, deliberate] <emphasis>Second</emphasis> paragraph.") })
+
+        let savedAnnotated = try String(
+            contentsOf: targetFolder.appendingPathComponent(LocalNarrationArtefacts.geminiAnnotatedText),
+            encoding: .utf8
+        )
+        XCTAssertTrue(savedAnnotated.contains("[softly, deliberate] <emphasis>Second</emphasis> paragraph."))
+
+        let metaData = try Data(contentsOf: targetFolder.appendingPathComponent(LocalNarrationArtefacts.metadataJSON))
+        let meta = try JSONDecoder.narration.decode(LocalNarrationMetadata.self, from: metaData)
+        XCTAssertEqual(meta.annotatorModel, LocalFishNarration.defaultAnnotatorModel)
+        XCTAssertEqual(meta.promptVersion, LocalFishNarration.annotatorPromptVersion)
+        XCTAssertEqual(meta.fishSettings["tempo"], .number(1.25))
+        XCTAssertTrue(meta.fallbackParagraphs.isEmpty)
+        XCTAssertTrue(meta.paragraphFallbacks.isEmpty)
+    }
+
+    func testMutatedWordsIncludingNonASCIITriggerStrictRetryAndFallbackCleanly() async throws {
+        let workerStub = LocalWorkerStub(audioData: Self.playableM4A)
+        let geminiStub = GeminiAnnotatorStub { paragraph, strictRetry in
+            if paragraph.contains("Café") {
+                // Always mutate the non-ASCII word so both attempts fail verbatim check.
+                return "[warm] Cafe über alles changed."
+            }
+            if paragraph.contains("Retryable") {
+                // Fail first attempt, succeed on strict retry.
+                return strictRetry
+                    ? "[dryly, quoting] \(paragraph)"
+                    : "[dryly, quoting] Rewritten completely."
+            }
+            return "[calm] \(paragraph)"
+        }
+
+        let targetFolder = library.appendingPathComponent("unicode-fallback.narration")
+        let req = LocalNarrationJobRequest.article(
+            item: Item(id: "item-unicode", type: .article, title: "Unicode"),
+            body: "Café über alles.\n\nRetryable sentence.",
+            folder: targetFolder,
+            pronunciations: [:]
+        )
+
+        let queue = LocalNarrationQueue(
+            baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
+            transport: workerStub,
+            geminiKeys: InMemoryAPIKeyStore(key: "gm-test-key"),
+            annotatorModelID: { "gemini-4-hydrogen" },
+            geminiTransport: geminiStub,
+            pollInterval: 0.005
+        )
+
+        queue.enqueue([req])
+        await queue.waitUntilIdle()
+
+        XCTAssertEqual(queue.items.first?.state, .done)
+        XCTAssertEqual(geminiStub.strictRetryFlags.filter { $0 }.count, 2, "both mismatched paragraphs must trigger one strict retry")
+
+        let submitted = try XCTUnwrap(workerStub.submittedParagraphs["item-unicode"])
+        // Paragraph 0 is the title ("Unicode."), paragraph 1 is "Café über alles.", paragraph 2 is "Retryable sentence."
+        XCTAssertTrue(submitted.contains("Café über alles."), "double mismatch must fall back cleanly to clean source text")
+        XCTAssertTrue(submitted.contains("[dryly, quoting] Retryable sentence."), "strict retry success must be kept")
+
+        let metaData = try Data(contentsOf: targetFolder.appendingPathComponent(LocalNarrationArtefacts.metadataJSON))
+        let meta = try JSONDecoder.narration.decode(LocalNarrationMetadata.self, from: metaData)
+        XCTAssertEqual(meta.fallbackParagraphs, [1])
+        XCTAssertEqual(meta.paragraphFallbacks.count, 1)
+        XCTAssertEqual(meta.paragraphFallbacks.first?.index, 1)
+        XCTAssertEqual(meta.paragraphFallbacks.first?.reason, "verbatim_mismatch")
+        XCTAssertEqual(meta.paragraphFallbacks.first?.attempts, 2)
+    }
+
+    func testMissingGeminiKeySkipsGeminiAndRecordsFallbackWithoutFailingJob() async throws {
+        let workerStub = LocalWorkerStub(audioData: Self.playableM4A)
+        let geminiStub = GeminiAnnotatorStub { _, _ in
+            XCTFail("Gemini transport must not be called when API key is missing")
+            return ""
+        }
+
+        let targetFolder = library.appendingPathComponent("missing-key.narration")
+        let req = LocalNarrationJobRequest.article(
+            item: Item(id: "item-nokey", type: .article, title: "No Key"),
+            body: "Plain *italic* paragraph.",
+            folder: targetFolder,
+            pronunciations: [:]
+        )
+
+        let queue = LocalNarrationQueue(
+            baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
+            transport: workerStub,
+            geminiKeys: InMemoryAPIKeyStore(key: nil),
+            geminiTransport: geminiStub,
+            pollInterval: 0.005
+        )
+
+        queue.enqueue([req])
+        await queue.waitUntilIdle()
+
+        XCTAssertEqual(queue.items.first?.state, .done)
+        XCTAssertEqual(geminiStub.callCount, 0)
+        let submitted = try XCTUnwrap(workerStub.submittedParagraphs["item-nokey"])
+        XCTAssertFalse(submitted.joined(separator: " ").contains("*"), "raw Markdown emphasis must still be stripped")
+
+        let metaData = try Data(contentsOf: targetFolder.appendingPathComponent(LocalNarrationArtefacts.metadataJSON))
+        let meta = try JSONDecoder.narration.decode(LocalNarrationMetadata.self, from: metaData)
+        XCTAssertEqual(meta.fallbackParagraphs.count, req.script.paragraphs.count)
+        XCTAssertTrue(meta.paragraphFallbacks.allSatisfy { $0.reason == "missing_api_key" && $0.attempts == 0 })
+    }
+
+    func testQueueStateTransitionsDriveReaderToolbarPresentationAndPopoverAction() async throws {
+        let workerStub = LocalWorkerStub(audioData: Self.playableM4A)
+        let targetFolder = library.appendingPathComponent("toolbar.narration")
+
+        var presentations: [LocalNarrationToolbarPresentation] = []
+        let queue = LocalNarrationQueue(
+            baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
+            transport: workerStub,
+            pollInterval: 0.005,
+            onStateChange: { item in
+                presentations.append(LocalNarrationToolbarPresentation(item: item, subject: "article"))
+            }
+        )
+
+        // Before enqueue: clicking generates local audio.
+        let idle = LocalNarrationToolbarPresentation(item: queue.item(forFolder: targetFolder), subject: "article")
+        XCTAssertEqual(idle.label, "Generate Local Audio")
+        XCTAssertEqual(idle.action, .generate)
+        XCTAssertFalse(idle.showsProgress)
+
+        let req = LocalNarrationJobRequest.article(
+            item: Item(id: "item-toolbar", type: .article, title: "Toolbar Test"),
+            body: "First.\n\nSecond.",
+            folder: targetFolder,
+            pronunciations: [:]
+        )
+        queue.enqueue([req])
+
+        // Immediately after enqueue, toolbar switches to live progress and opens popover on click.
+        let immediate = LocalNarrationToolbarPresentation(item: queue.item(forFolder: targetFolder), subject: "article")
+        XCTAssertEqual(immediate.action, .openPopover)
+        XCTAssertTrue(immediate.showsProgress)
+
+        await queue.waitUntilIdle()
+
+        XCTAssertTrue(presentations.contains { $0.label == "Annotating…" && $0.showsProgress && $0.action == .openPopover })
+        XCTAssertTrue(presentations.contains { $0.label == "Rendering 1/2" && $0.showsProgress && $0.action == .openPopover })
+        XCTAssertTrue(presentations.contains { $0.label == "Encoding…" && $0.showsProgress && $0.action == .openPopover })
+        XCTAssertEqual(presentations.last?.label, "Audio Ready")
+        XCTAssertEqual(presentations.last?.action, .openPopover)
+        XCTAssertEqual(presentations.last?.isDone, true)
+
+        // Failed state drives error presentation and still opens popover on demand.
+        workerStub.failItemIDs["item-toolbar-fail"] = "Worker crashed"
+        let failFolder = library.appendingPathComponent("toolbar-fail.narration")
+        queue.enqueue([
+            .article(
+                item: Item(id: "item-toolbar-fail", type: .article, title: "Fail"),
+                body: "Body.",
+                folder: failFolder,
+                pronunciations: [:]
+            )
+        ])
+        await queue.waitUntilIdle()
+
+        let failedPres = LocalNarrationToolbarPresentation(item: queue.item(forFolder: failFolder), subject: "article")
+        XCTAssertEqual(failedPres.label, "Audio Failed")
+        XCTAssertTrue(failedPres.isError)
+        XCTAssertEqual(failedPres.action, .openPopover)
+        XCTAssertTrue(failedPres.helpText.contains("Worker crashed"))
+    }
 }
 
 // MARK: - Test doubles for Local Fish worker
@@ -814,6 +1034,58 @@ private final class UnreachableTransport: HTTPTransport, @unchecked Sendable {
     }
 }
 
+private final class GeminiAnnotatorStub: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private let handler: @Sendable (String, Bool) throws -> String
+    private var _callCount = 0
+    private var _requestedURLs: [URL] = []
+    private var _receivedAPIKeys: [String] = []
+    private var _strictRetryFlags: [Bool] = []
+
+    init(handler: @escaping @Sendable (String, Bool) throws -> String) {
+        self.handler = handler
+    }
+
+    var callCount: Int { lock.withLock { _callCount } }
+    var requestedURLs: [URL] { lock.withLock { _requestedURLs } }
+    var receivedAPIKeys: [String] { lock.withLock { _receivedAPIKeys } }
+    var strictRetryFlags: [Bool] { lock.withLock { _strictRetryFlags } }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let url = request.url!
+        let apiKey = request.value(forHTTPHeaderField: "x-goog-api-key") ?? ""
+        let json = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+        let sys = ((json["systemInstruction"] as? [String: Any])?["parts"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+        let strictRetry = sys.contains("CRITICAL VERBATIM CHECK FAILED")
+        let contents = json["contents"] as? [[String: Any]] ?? []
+        let userText = ((contents.first?["parts"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+        let paragraph = userText
+            .replacingOccurrences(of: "<source_paragraph>\n", with: "")
+            .replacingOccurrences(of: "\n</source_paragraph>", with: "")
+
+        lock.withLock {
+            _callCount += 1
+            _requestedURLs.append(url)
+            _receivedAPIKeys.append(apiKey)
+            _strictRetryFlags.append(strictRetry)
+        }
+
+        let replyText = try handler(paragraph, strictRetry)
+        let body: [String: Any] = [
+            "candidates": [
+                [
+                    "content": [
+                        "parts": [["text": replyText]]
+                    ]
+                ]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: body)
+        let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        return (data, resp)
+    }
+}
+
 private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private let audioData: Data
@@ -822,11 +1094,12 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
     private var activeJobs = 0
     private var _maxConcurrentJobs = 0
     private var _submittedItemIDs: [String] = []
+    private var _submittedParagraphs: [String: [String]] = [:]
+    private var _annotationEndpointCalls = 0
 
     var failItemIDs: [String: String] = [:]
     var unknownStatusItemIDs: Set<String> = []
     var overrideAudioURL: String?
-    var overrideAnnotatorModel: String?
     var beforeSubmit: (@Sendable (String) async -> Void)?
 
     init(audioData: Data) {
@@ -843,6 +1116,8 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
 
     var maxConcurrentJobs: Int { lock.withLock { _maxConcurrentJobs } }
     var submittedItemIDs: [String] { lock.withLock { _submittedItemIDs } }
+    var submittedParagraphs: [String: [String]] { lock.withLock { _submittedParagraphs } }
+    var annotationEndpointCalls: Int { lock.withLock { _annotationEndpointCalls } }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let url = request.url!
@@ -853,12 +1128,11 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
             let body: [String: Any] = [
                 "status": "ok",
                 "ready": true,
-                "model_id": "mlx-community/fish-audio-drama-3-4bit",
-                "annotator_model_id": "gemini-2.5-flash",
+                "fish_model_id": "mlx-community/fish-audio-drama-3-4bit",
                 "mlx_audio_available": true,
                 "ffmpeg_available": true,
-                "reference_clip_ready": true,
-                "busy": false,
+                "reference_clip": ["ready": true],
+                "job_running": false,
             ]
             return try jsonResponse(url: url, code: 200, object: body)
         }
@@ -867,6 +1141,7 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
             let json = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
             let itemID = json["item_id"] as! String
             let text = json["text"] as! String
+            let paragraphs = (json["paragraphs"] as? [String]) ?? []
 
             if let beforeSubmit { await beforeSubmit(itemID) }
 
@@ -874,6 +1149,7 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
                 nextJobNumber += 1
                 let id = "job-\(nextJobNumber)"
                 _submittedItemIDs.append(itemID)
+                _submittedParagraphs[itemID] = paragraphs
                 activeJobs += 1
                 _maxConcurrentJobs = max(_maxConcurrentJobs, activeJobs)
                 jobs[id] = JobRecord(
@@ -885,11 +1161,16 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
                 )
                 return id
             }
-            return try jsonResponse(url: url, code: 202, object: ["job_id": jobID, "status": "queued"])
+            return try jsonResponse(url: url, code: 202, object: ["job_id": jobID, "state": "queued"])
         }
 
         if method == "DELETE", path.hasPrefix("/jobs/") {
-            return try jsonResponse(url: url, code: 200, object: ["status": "cancelled"])
+            return try jsonResponse(url: url, code: 200, object: ["state": "cancelled"])
+        }
+
+        if method == "GET", path.hasPrefix("/jobs/"), path.hasSuffix("/annotation") {
+            lock.withLock { _annotationEndpointCalls += 1 }
+            return try jsonResponse(url: url, code: 404, object: ["detail": "annotation endpoint removed"])
         }
 
         if method == "GET", path.hasPrefix("/jobs/"), path.hasSuffix("/audio") {
@@ -900,41 +1181,36 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
         if method == "GET", path.hasPrefix("/jobs/") {
             let jobID = String(path.dropFirst("/jobs/".count))
             let payload: [String: Any] = lock.withLock {
-                guard var rec = jobs[jobID] else { return ["status": "failed", "error": "unknown job"] }
+                guard var rec = jobs[jobID] else { return ["state": "failed", "error": "unknown job"] }
                 rec.pollCount += 1
                 jobs[jobID] = rec
                 if rec.returnUnknownStatus {
                     activeJobs = max(0, activeJobs - 1)
-                    return ["job_id": jobID, "status": "mystery_state"]
+                    return ["job_id": jobID, "state": "mystery_state"]
                 }
                 if let err = rec.failMessage {
                     activeJobs = max(0, activeJobs - 1)
-                    return ["job_id": jobID, "status": "failed", "error": err]
+                    return ["job_id": jobID, "state": "failed", "error": err]
                 }
                 switch rec.pollCount {
                 case 1:
-                    return ["job_id": jobID, "status": "annotating", "completed_paragraphs": 0, "total_paragraphs": 2]
+                    return ["job_id": jobID, "state": "queued", "completed_paragraphs": 0, "total_paragraphs": 2]
                 case 2:
-                    return ["job_id": jobID, "status": "rendering", "completed_paragraphs": 1, "total_paragraphs": 2]
+                    return ["job_id": jobID, "state": "rendering", "completed_paragraphs": 1, "total_paragraphs": 2]
                 case 3:
-                    return ["job_id": jobID, "status": "encoding", "completed_paragraphs": 2, "total_paragraphs": 2]
+                    return ["job_id": jobID, "state": "encoding", "completed_paragraphs": 2, "total_paragraphs": 2]
                 default:
                     activeJobs = max(0, activeJobs - 1)
                     return [
                         "job_id": jobID,
-                        "status": "completed",
+                        "state": "completed",
                         "completed_paragraphs": 2,
                         "total_paragraphs": 2,
-                        "audio_url": overrideAudioURL ?? "/jobs/\(jobID)/audio",
-                        "audio_format": "m4a",
-                        "annotation": [
-                            "source_text": rec.text,
-                            "annotated_text": "[calm] " + rec.text,
-                            "annotator_model": overrideAnnotatorModel ?? "gemini-2.5-flash",
-                            "prompt_version": "v1",
-                            "fish_settings": ["tempo": 1.25],
-                            "fallback_paragraphs": [],
+                        "audio": [
+                            "download_url": overrideAudioURL ?? "/jobs/\(jobID)/audio",
+                            "codec": "m4a",
                         ],
+                        "fish_settings": ["tempo": 1.25],
                     ]
                 }
             }

@@ -574,6 +574,8 @@ private struct ListenSettingsView: View {
             Section {
                 TextField("Worker URL", text: $preferences.localFishWorkerURL, prompt: Text(LocalFishNarration.defaultWorkerURL))
                     .font(.body.monospaced())
+                TextField("Annotator model", text: $preferences.localFishAnnotatorModel, prompt: Text(LocalFishNarration.defaultAnnotatorModel))
+                    .font(.body.monospaced())
                 LabeledContent("Status") {
                     HStack(spacing: 8) {
                         workerStatusLabel
@@ -584,7 +586,7 @@ private struct ListenSettingsView: View {
             } header: {
                 Text("Local Fish Audio")
             } footer: {
-                Text("Fish Audio and Gemini annotator settings stay in the local worker's config file.")
+                Text("Fish Audio synthesis settings stay in the local worker's config file. Drama 3 cues are annotated in Deepwell using your Gemini API key from Accounts.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 

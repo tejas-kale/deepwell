@@ -109,6 +109,85 @@ public enum LocalNarrationJobState: Equatable, Sendable {
             return message
         }
     }
+
+    /// Short stage text suitable for compact toolbar controls.
+    public var compactStatusText: String {
+        switch self {
+        case .queued:
+            return "Queued"
+        case .annotating:
+            return "Annotating…"
+        case .rendering(let completed, let total):
+            if total > 0 {
+                return "Rendering \(min(completed, total))/\(total)"
+            }
+            return "Rendering…"
+        case .encoding:
+            return "Encoding…"
+        case .done:
+            return "Audio Ready"
+        case .failed:
+            return "Audio Failed"
+        }
+    }
+}
+
+/// Pure toolbar presentation derived from the queue state of a reader item's narration folder.
+public struct LocalNarrationToolbarPresentation: Equatable, Sendable {
+    public enum Action: Equatable, Sendable {
+        case generate
+        case openPopover
+    }
+
+    public var label: String
+    public var systemImage: String?
+    public var showsProgress: Bool
+    public var isError: Bool
+    public var isDone: Bool
+    public var helpText: String
+    public var action: Action
+
+    public init(item: LocalNarrationQueueItem?, subject: String = "article") {
+        guard let item else {
+            self.label = "Generate Local Audio"
+            self.systemImage = "waveform.badge.plus"
+            self.showsProgress = false
+            self.isError = false
+            self.isDone = false
+            self.helpText = "Generate local Fish Audio narration for this \(subject)"
+            self.action = .generate
+            return
+        }
+
+        self.label = item.state.compactStatusText
+        self.action = .openPopover
+        switch item.state {
+        case .queued:
+            self.systemImage = nil
+            self.showsProgress = true
+            self.isError = false
+            self.isDone = false
+            self.helpText = "Queued for local audio generation. Click to view progress."
+        case .annotating, .rendering, .encoding:
+            self.systemImage = nil
+            self.showsProgress = true
+            self.isError = false
+            self.isDone = false
+            self.helpText = "\(item.state.statusText). Click to view local audio queue."
+        case .done:
+            self.systemImage = "checkmark.circle.fill"
+            self.showsProgress = false
+            self.isError = false
+            self.isDone = true
+            self.helpText = "Local audio is ready. Click to view queue details."
+        case .failed(let message):
+            self.systemImage = "exclamationmark.triangle.fill"
+            self.showsProgress = false
+            self.isError = true
+            self.isDone = false
+            self.helpText = "Local audio failed: \(message). Click to view details."
+        }
+    }
 }
 
 /// One entry in `LocalNarrationQueue`.
@@ -146,6 +225,9 @@ public final class LocalNarrationQueue {
     private let baseURLProvider: () -> URL?
     private let rawURLProvider: () -> String
     private let transport: HTTPTransport
+    private let geminiKeys: APIKeyStore?
+    private let annotatorModelProvider: () -> String
+    private let geminiTransport: HTTPTransport
     private let pollInterval: TimeInterval
     private let durationOf: (URL) -> TimeInterval?
     private let now: () -> Date
@@ -154,6 +236,9 @@ public final class LocalNarrationQueue {
     public init(
         baseURLProvider: @escaping () -> URL,
         transport: HTTPTransport = LoopbackURLSessionTransport(),
+        geminiKeys: APIKeyStore? = nil,
+        annotatorModelID: @escaping () -> String = { LocalFishNarration.defaultAnnotatorModel },
+        geminiTransport: HTTPTransport = URLSessionTransport(),
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -162,6 +247,9 @@ public final class LocalNarrationQueue {
         self.baseURLProvider = { baseURLProvider() }
         self.rawURLProvider = { baseURLProvider().absoluteString }
         self.transport = transport
+        self.geminiKeys = geminiKeys
+        self.annotatorModelProvider = annotatorModelID
+        self.geminiTransport = geminiTransport
         self.pollInterval = pollInterval
         self.durationOf = durationOf
         self.now = now
@@ -171,6 +259,9 @@ public final class LocalNarrationQueue {
     public init(
         workerURLString: @escaping () -> String,
         transport: HTTPTransport = LoopbackURLSessionTransport(),
+        geminiKeys: APIKeyStore? = nil,
+        annotatorModelID: @escaping () -> String = { LocalFishNarration.defaultAnnotatorModel },
+        geminiTransport: HTTPTransport = URLSessionTransport(),
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -179,6 +270,9 @@ public final class LocalNarrationQueue {
         self.rawURLProvider = workerURLString
         self.baseURLProvider = { try? LocalFishWorkerClient.parseBaseURL(workerURLString()) }
         self.transport = transport
+        self.geminiKeys = geminiKeys
+        self.annotatorModelProvider = annotatorModelID
+        self.geminiTransport = geminiTransport
         self.pollInterval = pollInterval
         self.durationOf = durationOf
         self.now = now
@@ -207,6 +301,16 @@ public final class LocalNarrationQueue {
 
     public var hasVisibleActivity: Bool {
         !items.isEmpty
+    }
+
+    /// Returns the active or queued item targeting `folder`, or otherwise the most recent terminal item
+    /// for that folder so the reader toolbar reflects live progress, completion, or errors.
+    public func item(forFolder folder: URL) -> LocalNarrationQueueItem? {
+        let target = folder.standardizedFileURL
+        if let live = items.first(where: { $0.folder.standardizedFileURL == target && !$0.state.isTerminal }) {
+            return live
+        }
+        return items.last(where: { $0.folder.standardizedFileURL == target })
     }
 
     /// Appends pre-built requests in FIFO order, skipping folders already queued or actively generating,
@@ -587,11 +691,22 @@ public final class LocalNarrationQueue {
 
         do {
             updateState(id: request.id, state: .annotating)
+            let annotator = FishDrama3Annotator(keys: geminiKeys, transport: geminiTransport)
+            let annotationResult = try await annotator.annotate(
+                paragraphs: request.script.paragraphs,
+                modelID: annotatorModelProvider()
+            )
+            try Task.checkCancellation()
+            guard !cancelledIDs.contains(request.id) else { return }
+
+            let synthesisParagraphs = annotationResult.synthesisParagraphs
+            let synthesisText = synthesisParagraphs.joined(separator: "\n\n")
+
             let jobID = try await client.submitJob(
                 itemID: request.itemID,
                 title: request.title,
-                text: request.script.plainText,
-                paragraphs: request.script.paragraphs
+                text: synthesisText,
+                paragraphs: synthesisParagraphs
             )
             try Task.checkCancellation()
             guard !cancelledIDs.contains(request.id) else {
@@ -611,7 +726,9 @@ public final class LocalNarrationQueue {
                 try Task.checkCancellation()
 
                 switch status.status.lowercased() {
-                case "queued", "annotating":
+                case "queued":
+                    break
+                case "annotating":
                     updateState(id: request.id, state: .annotating)
                 case "rendering", "synthesizing", "synthesising":
                     updateState(id: request.id, state: .rendering(completed: status.completedParagraphs, total: status.totalParagraphs))
@@ -639,12 +756,15 @@ public final class LocalNarrationQueue {
             )
             try Task.checkCancellation()
 
-            let annotation: LocalWorkerAnnotationPayload
-            if let inline = completed.annotation {
-                annotation = inline
-            } else {
-                annotation = try await client.downloadAnnotation(jobID: jobID, annotationURL: completed.annotationURL)
-            }
+            let annotation = LocalWorkerAnnotationPayload(
+                sourceText: request.script.plainText,
+                annotatedText: annotationResult.annotatedText,
+                annotatorModel: annotationResult.annotatorModel,
+                promptVersion: annotationResult.promptVersion,
+                fishSettings: completed.fishSettings,
+                fallbackParagraphs: annotationResult.fallbackParagraphs,
+                paragraphFallbacks: annotationResult.paragraphFallbacks
+            )
             try annotation.validate()
             try Task.checkCancellation()
 

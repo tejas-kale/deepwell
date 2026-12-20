@@ -23,6 +23,7 @@ struct ReaderView: View {
     var index: LibraryIndex? = nil
     var initialAnnotationTarget: AnnotationScrollTarget? = nil
     var annotationsRevision: Int = 0
+    var localNarration: LocalNarrationQueue? = nil
     var onGenerateLocalAudio: ((Item, String, URL) -> Void)? = nil
     var onGenerateLocalAudioForChapter: ((String, String, String, URL) -> Void)? = nil
     let onChanged: () -> Void
@@ -103,6 +104,7 @@ struct ReaderView: View {
                     },
                     hasSpeechKey: hasSpeechKey,
                     listenTrigger: bookListenTrigger,
+                    localNarrationQueue: localNarration,
                     onGenerateLocalAudio: onGenerateLocalAudioForChapter,
                     onChanged: onChanged
                 )
@@ -147,10 +149,20 @@ struct ReaderView: View {
             }
             if case .ready(let doc) = phase, canListen(doc), let onGenerateLocalAudio {
                 ToolbarItem {
-                    Button { onGenerateLocalAudio(doc.item, doc.body, url) } label: {
-                        Label("Generate Local Audio", systemImage: "waveform.badge.plus")
+                    if let localNarration {
+                        LocalNarrationToolbarButton(
+                            queue: localNarration,
+                            folder: NarrationSession.folder(forItemFile: url),
+                            subject: "article"
+                        ) {
+                            onGenerateLocalAudio(doc.item, doc.body, url)
+                        }
+                    } else {
+                        Button { onGenerateLocalAudio(doc.item, doc.body, url) } label: {
+                            Label("Generate Local Audio", systemImage: "waveform.badge.plus")
+                        }
+                        .help("Generate local Fish Audio narration for this article")
                     }
-                    .help("Generate local Fish Audio narration for this article")
                 }
             }
             if entry.item.type != .book {
