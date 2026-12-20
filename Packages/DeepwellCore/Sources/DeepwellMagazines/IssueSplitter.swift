@@ -87,18 +87,23 @@ public enum SplitParser {
 /// Splits an issue with Claude (Sonnet: it has to read a table of contents and match it to the text).
 public struct AnthropicIssueSplitter: IssueSplittingModel {
     public static let defaultModel = "claude-sonnet-5-5"
-    let client: AnthropicClient
+    let client: CompletionClient
     let model: String
 
     public init(keys: APIKeyStore, transport: HTTPTransport = URLSessionTransport(), model: String = defaultModel) {
-        client = AnthropicClient(keys: keys, transport: transport)
+        self.init(client: AnthropicClient(keys: keys, transport: transport), model: model)
+    }
+
+    /// Mac: a `CodexFirstClient`.
+    public init(client: CompletionClient, model: String = defaultModel) {
+        self.client = client
         self.model = model
     }
 
     public func split(issueTitle: String, units: [String]) async throws -> [ArticleSpan] {
-        let reply = try await client.complete(model: model, system: SplitPrompt.system,
-                                              user: SplitPrompt.user(issueTitle: issueTitle, units: units),
-                                              maxTokens: 4096, timeout: 180)
-        return try SplitParser.parse(reply, unitCount: units.count)
+        try await client.complete(model: model, system: SplitPrompt.system,
+                                  user: SplitPrompt.user(issueTitle: issueTitle, units: units),
+                                  maxTokens: 4096, timeout: 180, effort: nil, schema: nil,
+                                  parse: { try SplitParser.parse($0, unitCount: units.count) })
     }
 }

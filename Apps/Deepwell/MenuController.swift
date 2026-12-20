@@ -18,16 +18,14 @@ final class MenuController {
     var currentFocus: CurrentFocus { CurrentFocus(queue: state.queue, items: items) }
     private(set) var isBuilding = false
     private(set) var errorMessage: String?
-    var hasAnthropicKey: Bool {
-        ProviderAvailability(anthropic: MacKeys.anthropic,
-                             openRouter: OpenRouterAccount.shared.keys,
-                             gemini: GeminiAccount.shared.keys).canBuildWeeklyMenu
-    }
+    /// Codex through codex-bridge is reachable or the Anthropic key is set.
+    var canBuildWeeklyMenu: Bool { MacCodex.availability.canBuildWeeklyMenu }
     private let index: LibraryIndex
 
-    /// Made per use so a change in Settings > Weekly Menu applies to the next build.
-    private var service: MenuService {
-        MenuService(index: index, builder: .anthropic(keys: MacKeys.anthropic, settings: settings),
+    /// Made per use so a change in Settings > Weekly Menu applies to the next build. `ledger` records which provider
+    /// this build used.
+    private func service(ledger: CodexCallLedger) -> MenuService {
+        MenuService(index: index, builder: .using(MacCodex.completionClient(ledger: ledger), settings: settings),
                     store: focusSession.store)
     }
     private var settings: MenuSettings { Preferences.shared.menu }
@@ -61,14 +59,21 @@ final class MenuController {
     }
 
     func rebuild() {
-        guard !isBuilding, hasAnthropicKey else { return }
-        let service = self.service
+        guard !isBuilding, canBuildWeeklyMenu else { return }
+        let ledger = MacCodex.ledger()
+        let service = self.service(ledger: ledger)
         let settings = self.settings
         isBuilding = true
         errorMessage = nil
         Task {
-            do { try await service.rebuild() }
-            catch TaggingError.missingAPIKey { errorMessage = "Set your Anthropic API key in Settings first." }
+            do {
+                try await service.rebuild()
+                if let phrase = ledger.fallbackPhrase {
+                    MacCodex.status.notice = "Built the weekly menu \(phrase)."
+                }
+            }
+            catch TaggingError.missingAPIKey { errorMessage = "Start codex-bridge or set your Anthropic API key in Settings first." }
+            catch TaggingError.codex(let message) { errorMessage = "\(message) Set an Anthropic API key in Settings to use it instead." }
             catch MenuError.notEnoughItems(let n, let minutes) {
                 errorMessage = "Not enough to build a bundle yet: \(n) unread item\(n == 1 ? "" : "s") with a known length, "
                     + "\(formatMinutes(minutes)) in total. A bundle needs at least \(settings.minItems) items and "

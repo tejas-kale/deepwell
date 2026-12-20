@@ -209,7 +209,8 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private var statusBar: some View {
-        let hasStandardStatus = model.errorMessage != nil || kindle.status != nil || tagging.lastStatus != nil
+        let codexNotice = MacCodex.status.notice
+        let hasStandardStatus = model.errorMessage != nil || kindle.status != nil || tagging.lastStatus != nil || codexNotice != nil
         let showCollapsedQueueStatus = localNarration.hasVisibleActivity && !LibrarySplitVisibility.isSidebarVisible(columns)
         if hasStandardStatus || showCollapsedQueueStatus {
             HStack(spacing: 12) {
@@ -220,6 +221,14 @@ struct LibraryView: View {
                         if kindle.isSending { ProgressView().controlSize(.mini) }
                         Text(s).font(.caption).foregroundStyle(kindle.statusIsError ? AnyShapeStyle(Ayu.red) : AnyShapeStyle(.secondary))
                     }
+                } else if let s = codexNotice {
+                    // A weekly menu or magazine pass that used an API key instead of Codex.
+                    Text(s).font(.caption).foregroundStyle(.secondary)
+                        .onTapGesture { MacCodex.status.notice = nil }
+                        .task(id: s) {
+                            try? await Task.sleep(nanoseconds: 60_000_000_000)
+                            if MacCodex.status.notice == s { MacCodex.status.notice = nil }
+                        }
                 } else if let s = tagging.lastStatus {
                     Text(s).font(.caption).foregroundStyle(.secondary)
                 }
@@ -319,6 +328,7 @@ private struct SidebarView: View {
     var pane: FocusState<Pane?>.Binding
     /// Folded until you open it; then it stays the way you left it.
     @AppStorage("sidebar.tagsExpanded") private var tagsExpanded = false
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         List(selection: Binding(get: { model.section }, set: { if let s = $0 { model.section = s } })) {
@@ -362,7 +372,10 @@ private struct SidebarView: View {
         .listStyle(.sidebar)
         .focused(pane, equals: .sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            LocalNarrationSidebarActivityCard(queue: localNarration)
+            VStack(spacing: 0) {
+                LocalNarrationSidebarActivityCard(queue: localNarration)
+                CodexBridgeSidebarCard(status: MacCodex.status) { openSettings() }
+            }
         }
         .ayuSurface(Ayu.panel)
         .onChange(of: model.section) { if case .tag = model.section { tagsExpanded = true } }

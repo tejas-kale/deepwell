@@ -171,7 +171,7 @@ struct MenuView: View {
                     }
                     Spacer()
                     if controller.isBuilding { ProgressView().controlSize(.small) }
-                    if controller.hasAnthropicKey {
+                    if controller.canBuildWeeklyMenu {
                         Button(controller.isBuilding ? "Building…" : (controller.state.menu == nil ? "Build Menu" : "Rebuild")) { controller.rebuild() }
                             .disabled(controller.isBuilding)
                     }

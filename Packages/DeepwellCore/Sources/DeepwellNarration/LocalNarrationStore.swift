@@ -109,6 +109,23 @@ public struct CachedChunkAnnotation: Codable, Equatable, Sendable {
         self.createdAt = createdAt
     }
 
+    /// The cache entry for one annotated chunk (keyed by the hash of its source text).
+    public init(paragraph r: FishDrama3ParagraphResult, annotatorModel: String, promptVersion: String, createdAt: Date) {
+        self.init(
+            sourceTextHash: LocalNarrationStore.sourceTextHash(r.sourceText),
+            annotatorModel: annotatorModel,
+            promptVersion: promptVersion,
+            sourceText: r.sourceText,
+            cleanText: r.cleanText,
+            annotatedText: r.annotatedText,
+            synthesisText: r.synthesisText,
+            usedFallback: r.usedFallback,
+            fallbackReason: r.fallbackReason,
+            attempts: r.attempts,
+            createdAt: createdAt
+        )
+    }
+
     public func asParagraphResult(index: Int) -> FishDrama3ParagraphResult {
         FishDrama3ParagraphResult(
             index: index,

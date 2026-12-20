@@ -8,6 +8,8 @@ public enum TaggingError: Error, Equatable, LocalizedError {
     case noTags
     /// The reply stopped early: "max_tokens" (budget spent, often on thinking) or "refusal".
     case incomplete(stopReason: String)
+    /// Codex (through codex-bridge) could not answer and no API key is set to fall back to.
+    case codex(String)
 
     public var errorDescription: String? {
         switch self {
@@ -47,6 +49,8 @@ public enum TaggingError: Error, Equatable, LocalizedError {
             default:
                 return "API error \(status): request failed."
             }
+        case .codex(let message):
+            return "\(message) No API key is set to fall back to."
         case .malformedResponse:
             return "Unreadable model response."
         case .noTags:
@@ -136,13 +140,16 @@ public struct AnthropicTaggingModel: TaggingModel {
     /// Characters of article text sent; keeps cost and latency small. Tagging needs the gist only.
     public static let maxTextCharacters = 8000
 
-    let keys: APIKeyStore
-    let transport: HTTPTransport
+    let client: CompletionClient
     let model: String
 
     public init(keys: APIKeyStore, transport: HTTPTransport = URLSessionTransport(), model: String = defaultModel) {
-        self.keys = keys
-        self.transport = transport
+        self.init(client: AnthropicClient(keys: keys, transport: transport), model: model)
+    }
+
+    /// Mac: a `CodexFirstClient`, so tagging uses Codex and falls back to the Anthropic key.
+    public init(client: CompletionClient, model: String = defaultModel) {
+        self.client = client
         self.model = model
     }
 
@@ -216,10 +223,10 @@ public struct AnthropicTaggingModel: TaggingModel {
     }
 
     private func suggest(system: String, user: String) async throws -> TagSuggestion {
-        let reply = try await AnthropicClient(keys: keys, transport: transport).complete(
+        try await client.complete(
             model: model, system: system, user: user,
-            maxTokens: Self.maxTokens, timeout: 60, effort: "low", schema: Self.schema)
-        return try Self.parseSuggestion(reply)
+            maxTokens: Self.maxTokens, timeout: 60, effort: "low", schema: Self.schema,
+            parse: Self.parseSuggestion)
     }
 
     /// Accepts `{"summary": ..., "tags": [...]}`, bare or wrapped in prose / code fences. A bare tag array is

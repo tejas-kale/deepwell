@@ -49,7 +49,7 @@ public actor TaggingService {
 
     private let library: LibraryAccessing
     private let tagger: Tagger
-    private let keys: APIKeyStore
+    private let isReady: @Sendable () async -> Bool
     private let now: @Sendable () -> Date
     private let baseDelay: TimeInterval
     private var attempts: [String: (count: Int, next: Date)] = [:]
@@ -62,9 +62,16 @@ public actor TaggingService {
 
     public init(library: LibraryAccessing, model: TaggingModel, keys: APIKeyStore,
                 baseDelay: TimeInterval = 30, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.init(library: library, model: model, isReady: { keys.load() != nil }, baseDelay: baseDelay, now: now)
+    }
+
+    /// `isReady` says whether a pass may call the model at all. On the Mac it is true when codex-bridge is reachable
+    /// or the Anthropic key is set; when false the pass reports `missingKey` and calls nothing.
+    public init(library: LibraryAccessing, model: TaggingModel, isReady: @escaping @Sendable () async -> Bool,
+                baseDelay: TimeInterval = 30, now: @escaping @Sendable () -> Date = { Date() }) {
         self.library = library
         self.tagger = Tagger(model: model)
-        self.keys = keys
+        self.isReady = isReady
         self.baseDelay = baseDelay
         self.now = now
     }
@@ -77,7 +84,7 @@ public actor TaggingService {
         var summary = RunSummary()
         guard !running else { return summary }
         running = true; defer { running = false }
-        guard keys.load() != nil else { summary.missingKey = true; return summary }
+        guard await isReady() else { summary.missingKey = true; return summary }
         guard now() >= pausedUntil else { summary.pausedUntil = pausedUntil; return summary }
 
         let scan: Scan
@@ -125,6 +132,8 @@ public actor TaggingService {
         switch error {
         case TaggingError.api(let status, _): return status == 429 || status == 529 || status >= 500
         case TaggingError.network: return true
+        // Codex failed with no key to fall back to: every item would fail the same way, so pause the pass.
+        case TaggingError.codex: return true
         default: return false
         }
     }

@@ -8,12 +8,17 @@ public protocol MenuModel: Sendable {
 }
 
 public struct AnthropicMenuModel: MenuModel {
-    let client: AnthropicClient
+    let client: CompletionClient
     let model: String
     let effort: String
     public init(keys: APIKeyStore, transport: HTTPTransport = URLSessionTransport(),
                 model: String = MenuSettings.defaultModel, effort: String = MenuSettings().effort) {
-        client = AnthropicClient(keys: keys, transport: transport)
+        self.init(client: AnthropicClient(keys: keys, transport: transport), model: model, effort: effort)
+    }
+
+    /// Mac: a `CodexFirstClient`. Codex runs at the nearest level to the configured effort.
+    public init(client: CompletionClient, model: String = MenuSettings.defaultModel, effort: String = MenuSettings().effort) {
+        self.client = client
         self.model = model
         self.effort = effort
     }
@@ -50,8 +55,12 @@ public struct AnthropicMenuModel: MenuModel {
     /// could end before any JSON. Medium effort (the default setting) and a 16k budget (the non-streaming
     /// ceiling) leave room for both.
     public func complete(system: String, user: String) async throws -> String {
+        // A Codex reply that is not a JSON object with "bundles" falls back to Anthropic. Finer checks (and the one
+        // retry) stay in MenuBuilder, for either provider.
         try await client.complete(model: model, system: system, user: user, maxTokens: 16000, timeout: 300,
-                                  effort: effort, schema: Self.schema)
+                                  effort: effort, schema: Self.schema, codexAccepts: { reply in
+            ((try? JSONSerialization.jsonObject(with: Data(reply.utf8))) as? [String: Any])?["bundles"] is [Any]
+        })
     }
 }
 
@@ -69,6 +78,11 @@ public struct MenuBuilder: Sendable {
     /// The production builder for the given settings (model and effort come from them).
     public static func anthropic(keys: APIKeyStore, settings: MenuSettings) -> MenuBuilder {
         MenuBuilder(model: AnthropicMenuModel(keys: keys, model: settings.model, effort: settings.effort), settings: settings)
+    }
+
+    /// The production builder over any completion client (the Mac passes a `CodexFirstClient`).
+    public static func using(_ client: CompletionClient, settings: MenuSettings) -> MenuBuilder {
+        MenuBuilder(model: AnthropicMenuModel(client: client, model: settings.model, effort: settings.effort), settings: settings)
     }
 
     /// Builds validated bundles. Calls the model; if no bundle survives validation (or the output is
