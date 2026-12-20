@@ -1,6 +1,6 @@
 import Foundation
 
-public enum TaggingError: Error, Equatable {
+public enum TaggingError: Error, Equatable, LocalizedError {
     case missingAPIKey
     case network(String)
     case api(status: Int, message: String)
@@ -8,6 +8,43 @@ public enum TaggingError: Error, Equatable {
     case noTags
     /// The reply stopped early: "max_tokens" (budget spent, often on thinking) or "refusal".
     case incomplete(stopReason: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingAPIKey:
+            return "No API key set. Add one in Settings."
+        case .network(let message):
+            let detail = Self.sanitise(message)
+            return detail.isEmpty ? "Network error." : "Network error: \(detail)"
+        case .api(let status, let message):
+            let detail = Self.sanitise(message)
+            return detail.isEmpty ? "API error \(status)." : "API error \(status): \(detail)"
+        case .malformedResponse:
+            return "Unreadable model response."
+        case .noTags:
+            return "Model returned no usable tags."
+        case .incomplete(let stopReason):
+            switch stopReason {
+            case "refusal":
+                return "The model declined this item."
+            case "max_tokens":
+                return "The model reply was cut off before finishing."
+            default:
+                let detail = Self.sanitise(stopReason)
+                return detail.isEmpty ? "The model stopped before finishing." : "The model stopped early (\(detail))."
+            }
+        }
+    }
+
+    /// Strips control characters, redacts common API key patterns, and caps length so error strings stay concise.
+    private static func sanitise(_ raw: String) -> String {
+        var cleaned = raw.replacingOccurrences(of: #"[\x00-\x1f\x7f]+"#, with: " ", options: .regularExpression)
+        cleaned = cleaned.replacingOccurrences(of: #"(?i)([?&]key=)[^&\s]+"#, with: "$1[redacted]", options: .regularExpression)
+        cleaned = cleaned.replacingOccurrences(of: #"sk-ant-[A-Za-z0-9_-]{8,}"#, with: "[redacted]", options: .regularExpression)
+        cleaned = cleaned.replacingOccurrences(of: #"AIza[A-Za-z0-9_-]{16,}"#, with: "[redacted]", options: .regularExpression)
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(cleaned.prefix(200))
+    }
 }
 
 /// An existing tag and how many library items carry it. The count lets the model avoid tags that already

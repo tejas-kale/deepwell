@@ -293,3 +293,54 @@ extension TaggingServiceTests {
         XCTAssertEqual(try read(url).tags, [])
     }
 }
+
+final class TaggingErrorLocalizedErrorTests: XCTestCase {
+    func testEveryCaseProvidesHumanReadableLocalizedDescription() {
+        let cases: [(TaggingError, [String])] = [
+            (.missingAPIKey, ["API key", "Settings"]),
+            (.network("The request timed out."), ["Network error", "timed out"]),
+            (.network(""), ["Network error"]),
+            (.api(status: 503, message: "Service unavailable"), ["503", "Service unavailable"]),
+            (.api(status: 429, message: ""), ["429"]),
+            (.malformedResponse, ["Unreadable", "response"]),
+            (.noTags, ["no usable tags"]),
+            (.incomplete(stopReason: "max_tokens"), ["cut off"]),
+            (.incomplete(stopReason: "refusal"), ["declined"]),
+            (.incomplete(stopReason: "content_filter"), ["content_filter"]),
+        ]
+
+        for (error, expectedSubstrings) in cases {
+            let description = (error as Error).localizedDescription
+            XCTAssertFalse(
+                description.contains("DeepwellTagging.TaggingError"),
+                "TaggingError.\(error) must not fall back to generic NSError bridge string: \(description)"
+            )
+            XCTAssertFalse(
+                description.contains("The operation couldn"),
+                "TaggingError.\(error) must not use generic NSError wording: \(description)"
+            )
+            for substring in expectedSubstrings {
+                XCTAssertTrue(
+                    description.localizedCaseInsensitiveContains(substring),
+                    "Expected '\(description)' to contain '\(substring)' for \(error)"
+                )
+            }
+        }
+    }
+
+    func testLocalizedDescriptionStripsControlCharactersRedactsKeysAndTruncatesLongMessages() {
+        let longBody = String(repeating: "article prose ", count: 40)
+        let networkDesc = (TaggingError.network("bad\n\tresponse https://example.com?key=secret123 \(longBody)") as Error).localizedDescription
+        XCTAssertFalse(networkDesc.contains("\n"))
+        XCTAssertFalse(networkDesc.contains("\t"))
+        XCTAssertFalse(networkDesc.contains("secret123"))
+        XCTAssertLessThanOrEqual(networkDesc.count, 260)
+
+        let apiDesc = (TaggingError.api(status: 500, message: "error sk-ant-api03-verysecretkey AIzaSyDummySecretKey123456\r\n\(longBody)") as Error).localizedDescription
+        XCTAssertFalse(apiDesc.contains("\r"))
+        XCTAssertFalse(apiDesc.contains("\n"))
+        XCTAssertFalse(apiDesc.contains("verysecretkey"))
+        XCTAssertFalse(apiDesc.contains("DummySecretKey"))
+        XCTAssertLessThanOrEqual(apiDesc.count, 260)
+    }
+}

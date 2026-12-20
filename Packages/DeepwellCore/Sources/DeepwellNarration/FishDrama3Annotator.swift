@@ -91,6 +91,7 @@ public struct FishDrama3AnnotationResult: Equatable, Sendable {
 /// single strict retry, and clean fallback for Fish Audio Drama 3.
 public struct FishDrama3Annotator: Sendable {
     public static let geminiBaseURL = "https://generativelanguage.googleapis.com/v1beta/models"
+    public static let defaultRetryDelays: [TimeInterval] = [1, 2, 4]
 
     static let systemInstructions = """
     You are an audiobook narration director preparing plain article or book prose for \
@@ -128,21 +129,26 @@ public struct FishDrama3Annotator: Sendable {
 
     private let apiKeyProvider: @Sendable () -> String?
     private let transport: HTTPTransport
+    private let retryDelays: [TimeInterval]
 
     public init(
         apiKeyProvider: @escaping @Sendable () -> String?,
-        transport: HTTPTransport = URLSessionTransport()
+        transport: HTTPTransport = URLSessionTransport(),
+        retryDelays: [TimeInterval] = FishDrama3Annotator.defaultRetryDelays
     ) {
         self.apiKeyProvider = apiKeyProvider
         self.transport = transport
+        self.retryDelays = retryDelays
     }
 
     public init(
         keys: APIKeyStore?,
-        transport: HTTPTransport = URLSessionTransport()
+        transport: HTTPTransport = URLSessionTransport(),
+        retryDelays: [TimeInterval] = FishDrama3Annotator.defaultRetryDelays
     ) {
         self.apiKeyProvider = { keys?.load() }
         self.transport = transport
+        self.retryDelays = retryDelays
     }
 
     /// Annotates one chunk (one or more paragraphs) using Gemini, verifying verbatim spoken words
@@ -314,13 +320,41 @@ public struct FishDrama3Annotator: Sendable {
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (data, resp) = try await transport.send(req)
-        guard (200..<300).contains(resp.statusCode) else {
-            let detail = Self.geminiErrorMessage(from: data)
-            throw LocalWorkerError.http(resp.statusCode, detail.isEmpty ? "Gemini annotator error" : detail)
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                let (data, resp) = try await transport.send(req)
+                guard (200..<300).contains(resp.statusCode) else {
+                    let detail = Self.geminiErrorMessage(from: data)
+                    throw LocalWorkerError.http(resp.statusCode, detail.isEmpty ? "Gemini annotator error" : detail)
+                }
+                return try Self.parseGeminiText(data)
+            } catch {
+                if error is CancellationError { throw error }
+                try Task.checkCancellation()
+                guard Self.isRetryable(error), attempt < retryDelays.count else { throw error }
+                let delay = retryDelays[attempt]
+                if delay > 0 {
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+                try Task.checkCancellation()
+                attempt += 1
+            }
         }
+    }
 
-        return try Self.parseGeminiText(data)
+    private static func isRetryable(_ error: Error) -> Bool {
+        switch error {
+        case TaggingError.network:
+            return true
+        case TaggingError.api(let status, _):
+            return status == 429 || (500...599).contains(status)
+        case LocalWorkerError.http(let status, _):
+            return status == 429 || (500...599).contains(status)
+        default:
+            return false
+        }
     }
 
     static func parseGeminiText(_ data: Data) throws -> String {
