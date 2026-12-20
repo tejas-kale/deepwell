@@ -8,22 +8,39 @@ import DeepwellTagging
 
 private let settingsTabWidth: CGFloat = 500
 
+/// Settings tabs, so other windows can open Settings on a given tab (the codex-bridge card opens Accounts).
+enum SettingsTab: String {
+    case general, menu, listen, kindle, accounts
+    static let storageKey = "settings.selectedTab"
+
+    /// Picks the tab Settings shows next (or now, when it is open).
+    static func select(_ tab: SettingsTab) { UserDefaults.standard.set(tab.rawValue, forKey: storageKey) }
+}
+
 /// The Mac's Settings window: General, Weekly Menu, Listen, Kindle, Accounts.
 struct SettingsView: View {
     let tagging: TaggingController
+    let codex: CodexBridgeStatus
     let kindle: KindleController
     let localNarration: LocalNarrationQueue
     let preferences: Preferences
     /// Library root, for the pronunciation map (nil while the library is still opening).
     let libraryFolder: URL?
 
+    @AppStorage(SettingsTab.storageKey) private var selectedTab = SettingsTab.general.rawValue
+
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             GeneralSettingsView(preferences: preferences).tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general.rawValue)
             MenuSettingsView(preferences: preferences).tabItem { Label("Weekly Menu", systemImage: "square.stack") }
+                .tag(SettingsTab.menu.rawValue)
             ListenSettingsView(preferences: preferences, localNarration: localNarration, libraryFolder: libraryFolder).tabItem { Label("Listen", systemImage: "headphones") }
+                .tag(SettingsTab.listen.rawValue)
             KindleSettingsView(kindle: kindle).tabItem { Label("Kindle", systemImage: "book") }
-            AccountsSettingsView(tagging: tagging, openRouter: OpenRouterAccount.shared, gemini: GeminiAccount.shared).tabItem { Label("Accounts", systemImage: "key") }
+                .tag(SettingsTab.kindle.rawValue)
+            AccountsSettingsView(tagging: tagging, codex: codex, openRouter: OpenRouterAccount.shared, gemini: GeminiAccount.shared).tabItem { Label("Accounts", systemImage: "key") }
+                .tag(SettingsTab.accounts.rawValue)
         }
         .ayuTheme()
     }
@@ -221,9 +238,11 @@ private struct AccountEntry: Identifiable {
     let remove: () throws -> Void
 }
 
-/// The Accounts tab: the Anthropic, OpenRouter and Google AI Studio keys, all synced iCloud Keychain items (docs/tagging.md, Keys).
+/// The Accounts tab: Codex through codex-bridge, then the Anthropic, OpenRouter and Google AI Studio keys, all synced
+/// iCloud Keychain items (docs/tagging.md, Keys and Codex bridge).
 private struct AccountsSettingsView: View {
     let tagging: TaggingController
+    let codex: CodexBridgeStatus
     let openRouter: OpenRouterAccount
     let gemini: GeminiAccount
     @State private var editingAccount: AccountEntry?
@@ -233,7 +252,7 @@ private struct AccountsSettingsView: View {
             AccountEntry(
                 id: "anthropic",
                 name: "Anthropic",
-                caption: "Tagging, weekly menu",
+                caption: "Tagging, weekly menu, magazines, when Codex isn't running",
                 prompt: "sk-ant-…",
                 removeMessage: "New captures stay untagged until you add a key again.",
                 hasKey: tagging.hasKey,
@@ -244,7 +263,7 @@ private struct AccountsSettingsView: View {
             AccountEntry(
                 id: "openRouter",
                 name: "OpenRouter",
-                caption: "Listen, Kindle covers",
+                caption: "Listen, and Kindle covers when Codex isn't running",
                 prompt: "sk-or-…",
                 removeMessage: "Listen (OpenRouter models) and Kindle cover art stop until you add a key again.",
                 hasKey: openRouter.hasKey,
@@ -255,7 +274,7 @@ private struct AccountsSettingsView: View {
             AccountEntry(
                 id: "gemini",
                 name: "Google AI Studio",
-                caption: "Listen with Gemini voices",
+                caption: "Listen with Gemini voices, and audio cues when Codex isn't running",
                 prompt: "AIza…",
                 removeMessage: "Listen with Gemini voices stops until you add a key again.",
                 hasKey: gemini.hasKey,
@@ -268,6 +287,9 @@ private struct AccountsSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                CodexBridgeAccountRow(status: codex)
+            }
             Section {
                 ForEach(accounts) { account in
                     HStack {
@@ -586,7 +608,7 @@ private struct ListenSettingsView: View {
             } header: {
                 Text("Local Fish Audio")
             } footer: {
-                Text("Fish Audio synthesis settings stay in the local worker's config file. Drama 3 cues are annotated in Deepwell using your Gemini API key from Accounts.")
+                Text("Fish Audio synthesis settings stay in the local worker's config file. Drama 3 cues are annotated in Deepwell with Codex through codex-bridge, or with your Gemini API key from Accounts when Codex isn't running.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 

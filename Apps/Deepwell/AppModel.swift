@@ -48,15 +48,24 @@ final class AppModel {
     let transcription: TranscriptionController
     let magazines: MagazineController
     let kindle = KindleController()
+    /// codex-bridge reachability and call counts, shown at the foot of the sidebar and in Settings > Accounts.
+    let codex = MacCodex.status
     let localNarration = LocalNarrationQueue(
         workerURLString: { Preferences.shared.localFishWorkerURL },
         geminiKeys: GeminiAccount.shared.keys,
-        annotatorModelID: { Preferences.shared.localFishAnnotatorModel }
+        annotatorModelID: { Preferences.shared.localFishAnnotatorModel },
+        codexBridge: MacCodex.status.client,
+        bridgeReporter: MacCodex.status.reporter
     )
 
     init() {
         MacKeys.migrate()   // ticket 16: before any controller reads a key
-        tagging = TaggingController(library: folderStore)
+        tagging = TaggingController(library: folderStore, codex: codex)
+        let taggingKeys = tagging
+        // Observable key state, so the bridge card changes as soon as a key is added or removed.
+        codex.hasAnyKey = { taggingKeys.hasKey || OpenRouterAccount.shared.hasKey || GeminiAccount.shared.hasKey }
+        let codex = self.codex
+        Task { await codex.checkNow() }   // launch check
         transcription = TranscriptionController(folderStore: folderStore)
         let tagging = self.tagging
         magazines = MagazineController(library: folderStore) { tagging.kick() }

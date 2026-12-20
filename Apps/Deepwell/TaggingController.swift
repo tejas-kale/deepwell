@@ -15,12 +15,21 @@ final class TaggingController {
     /// Masked form of the stored key for display, e.g. "sk-ant-…x7Qa"; never the key itself.
     private(set) var keyHint: String?
     private(set) var lastStatus: String?
+    private let codex: CodexBridgeStatus
 
-    init(library: LibraryAccessing, keys: APIKeyStore = MacKeys.anthropic) {
+    /// Tagging can run: codex-bridge answered its last check or the Anthropic key is set.
+    var canTag: Bool { codex.isReachable || hasKey }
+
+    init(library: LibraryAccessing, codex: CodexBridgeStatus, keys: APIKeyStore = MacKeys.anthropic) {
         self.keys = keys
+        self.codex = codex
         self.hasKey = keys.load() != nil
         self.keyHint = Self.mask(keys.load())
-        self.service = TaggingService(library: library, model: AnthropicTaggingModel(keys: keys), keys: keys)
+        // Codex first through codex-bridge, then the Anthropic key (docs/tagging.md, Codex bridge).
+        self.service = TaggingService(
+            library: library,
+            model: AnthropicTaggingModel(client: MacCodex.completionClient(keys: keys)),
+            isReady: { @MainActor in codex.isReachable || keys.load() != nil })
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.runNow() }
         }
@@ -43,20 +52,21 @@ final class TaggingController {
         if Self.mask(key) != keyHint { keyHint = Self.mask(key) }
     }
 
+    /// One tagging pass. codex-bridge is checked first (so this also checks it once a minute), then the pass runs.
     func runNow() {
         refreshKey()
-        Task { [service] in
+        Task { [service, codex] in
+            await codex.checkNow()
+            let apiCallsBefore = codex.apiCalls
             let s = await service.processPending()
-            await MainActor.run {
-                if s.missingKey { self.lastStatus = nil }
-                else if let until = s.pausedUntil {
-                    let done = s.tagged.isEmpty ? "" : "Tagged \(s.tagged.count) item(s). "
-                    self.lastStatus = "\(done)Tagging paused until \(until.formatted(date: .omitted, time: .shortened))"
-                        + (s.lastError.map { " (\($0))" } ?? "") + "."
-                }
-                else if s.failed > 0 { self.lastStatus = "\(s.failed) item(s) could not be tagged (\(s.lastError ?? "unknown error")); will retry." }
-                else if !s.tagged.isEmpty { self.lastStatus = "Tagged \(s.tagged.count) item(s)." }
+            if s.missingKey { self.lastStatus = nil }
+            else if let until = s.pausedUntil {
+                let done = s.tagged.isEmpty ? "" : MacCodex.describe("Tagged \(s.tagged.count) item(s)", apiCallsBefore: apiCallsBefore) + " "
+                self.lastStatus = "\(done)Tagging paused until \(until.formatted(date: .omitted, time: .shortened))"
+                    + (s.lastError.map { " (\($0))" } ?? "") + "."
             }
+            else if s.failed > 0 { self.lastStatus = "\(s.failed) item(s) could not be tagged (\(s.lastError ?? "unknown error")); will retry." }
+            else if !s.tagged.isEmpty { self.lastStatus = MacCodex.describe("Tagged \(s.tagged.count) item(s)", apiCallsBefore: apiCallsBefore) }
         }
     }
 

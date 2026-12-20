@@ -34,13 +34,13 @@ struct DeepwellApp: App {
             }
             CommandMenu("Library") {
                 Menu("Build New Focus") {
-                    if model.tagging.hasKey {
+                    if model.tagging.canTag {
                         Button("Automatic") { NotificationCenter.default.post(name: .deepwellBuildFocus, object: nil) }
                             .keyboardShortcut("n", modifiers: [.command, .shift])
                     }
                     Button("Manual") { NotificationCenter.default.post(name: .deepwellNewManualFocus, object: nil) }
                 }
-                if model.tagging.hasKey {
+                if model.tagging.canTag {
                     Button("Weekly Menu") { NotificationCenter.default.post(name: .deepwellOpenMenu, object: nil) }
                         .keyboardShortcut("m", modifiers: [.command, .shift])
                 }
@@ -59,6 +59,7 @@ struct DeepwellApp: App {
         Settings {
             SettingsView(
                 tagging: model.tagging,
+                codex: model.codex,
                 kindle: model.kindle,
                 localNarration: model.localNarration,
                 preferences: Preferences.shared,

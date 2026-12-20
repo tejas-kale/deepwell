@@ -23,7 +23,10 @@ final class MagazineController {
         self.library = library
         self.onNewArticles = onNewArticles
         // Ticket 20: claims (`device`) so a second Mac on the same library leaves an issue this one is splitting alone.
-        service = MagazineService(library: library, model: AnthropicIssueSplitter(keys: keys), keys: keys,
+        // Codex first through codex-bridge, then the Anthropic key.
+        let codex = MacCodex.status
+        service = MagazineService(library: library, model: AnthropicIssueSplitter(client: MacCodex.completionClient(keys: keys)),
+                                  isReady: { @MainActor in codex.isReachable || keys.load() != nil },
                                   device: SharedConfig.deviceName)
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.run() }
@@ -66,15 +69,19 @@ final class MagazineController {
         guard !running else { runAgain = true; return }
         running = true
         Task { [service] in
+            let apiCallsBefore = MacCodex.status.apiCalls
             let s = await service.processPending()
-            await MainActor.run {
-                self.running = false
-                defer { if self.runAgain { self.runAgain = false; self.run() } }
-                if s.missingKey { self.status = nil }
-                else if s.failed > 0 { self.status = "\(s.failed) issue(s) could not be split; will retry." }
-                else if s.articles > 0 { self.status = "Split \(s.imported.count) issue(s) into \(s.articles) article(s)." }
-                if s.articles > 0 { self.onNewArticles() }
+            self.running = false
+            defer { if self.runAgain { self.runAgain = false; self.run() } }
+            if s.missingKey { self.status = nil }
+            else if s.failed > 0 { self.status = "\(s.failed) issue(s) could not be split; will retry." }
+            else if s.articles > 0 {
+                let done = MacCodex.describe("Split \(s.imported.count) issue(s) into \(s.articles) article(s)", apiCallsBefore: apiCallsBefore)
+                self.status = done
+                // The status bar shows fallbacks; a plain success stays out of it.
+                if MacCodex.status.fallbackPhrase(since: apiCallsBefore) != nil { MacCodex.status.notice = done }
             }
+            if s.articles > 0 { self.onNewArticles() }
         }
     }
 }
