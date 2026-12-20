@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE: Deepwell codex-bridge status</title>
+<!--
+  PROTOTYPE, throw away. Question: where and how should the Deepwell Mac app show whether codex-bridge is reachable,
+  and when it has fallen back to paid API keys?
+  Three variants of the Mac library window, switchable with ?variant=A|B|C, each in three bridge states (?state=).
+  Settings > Accounts with the new Codex row is shown under every variant: it is the same in all three.
+  Colours: Ayu Mirage (dark) and Ayu Light, from DeepwellUI/Theme.swift. Layout: LibraryView.swift and SettingsView.swift.
+-->
+<style>
+  :root {
+    --bg: #242936; --panel: #1F2430; --text: #CCCAC2; --secondary: #9BA0A8; --accent: #FFCC66;
+    --blue: #73D0FF; --green: #87D96C; --orange: #FFAD66; --red: #FF6666; --chip: rgba(112,122,140,.18);
+    --divider: rgba(204,202,194,.12); --group: rgba(255,255,255,.04); --button: rgba(204,202,194,.14);
+    --selection: rgba(255,204,102,.18); --titlebar: #1A1E28; --desk: #151821;
+  }
+  body.light {
+    --bg: #FCFCFC; --panel: #F8F9FA; --text: #5C6166; --secondary: #767B80; --accent: #FFAA33;
+    --blue: #399EE6; --green: #86B300; --orange: #FA8D3E; --red: #E65050; --chip: rgba(138,145,153,.18);
+    --divider: rgba(92,97,102,.14); --group: rgba(0,0,0,.035); --button: rgba(92,97,102,.13);
+    --selection: rgba(255,170,51,.20); --titlebar: #ECEDEE; --desk: #DADCDF;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--desk); color: var(--text);
+         font: 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; }
+  .stage { padding: 24px 16px 120px; display: flex; flex-direction: column; gap: 32px; align-items: center; }
+  .caption { max-width: 1180px; width: 100%; color: var(--secondary); font-size: 12px; }
+  .caption b { color: var(--text); font-weight: 600; }
+
+  /* Window chrome */
+  .window { width: min(1180px, 100%); border-radius: 10px; overflow: hidden; background: var(--bg);
+            box-shadow: 0 20px 50px rgba(0,0,0,.35), 0 0 0 1px rgba(0,0,0,.4); position: relative; }
+  .titlebar { height: 38px; background: var(--titlebar); display: flex; align-items: center; padding: 0 14px; gap: 8px;
+              border-bottom: 1px solid var(--divider); }
+  .lights { display: flex; gap: 8px; }
+  .lights span { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .lights span:nth-child(1) { background: #FF5F57; } .lights span:nth-child(2) { background: #FEBC2E; }
+  .lights span:nth-child(3) { background: #28C840; }
+  .titlebar .title { flex: 1; text-align: center; font-weight: 600; font-size: 13px; }
+  .tb-btn { width: 30px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--secondary);
+            border: 0; background: transparent; position: relative; cursor: pointer; }
+  .tb-btn:hover { background: var(--button); }
+  .tb-dot { position: absolute; right: 4px; top: 3px; width: 7px; height: 7px; border-radius: 50%;
+            border: 1.5px solid var(--titlebar); }
+
+  /* Library window: sidebar | list | reader */
+  .split { display: grid; grid-template-columns: 220px 280px minmax(0, 1fr); height: 600px; }
+  .sidebar { background: var(--panel); border-right: 1px solid var(--divider); display: flex; flex-direction: column; }
+  .sidebar .list { flex: 1; padding: 8px 10px; overflow: hidden; }
+  .sec-head { font-size: 11px; font-weight: 600; color: var(--secondary); margin: 12px 8px 4px; display: flex; }
+  .row { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-radius: 6px; }
+  .row.sel { background: var(--selection); }
+  .row svg { color: var(--accent); flex: none; }
+  .row .badge { margin-left: auto; color: var(--secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .items { border-right: 1px solid var(--divider); background: var(--panel); overflow: hidden; }
+  .item { padding: 10px 14px; border-bottom: 1px solid var(--divider); }
+  .item.sel { background: var(--selection); }
+  .item .t { font-weight: 600; } .item .m { color: var(--secondary); font-size: 12px; margin-top: 2px; }
+  .chips { display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap; }
+  .chip { background: var(--chip); border-radius: 4px; padding: 1px 6px; font-size: 11px; }
+  .reader { padding: 40px 56px; overflow: hidden; }
+  .reader h2 { font: 600 24px/1.25 Georgia, "Times New Roman", serif; margin: 0 0 6px; }
+  .reader .by { color: var(--secondary); margin-bottom: 22px; }
+  .reader p { font: 16px/1.6 Georgia, "Times New Roman", serif; max-width: 640px; margin: 0 0 14px; }
+  .statusbar { display: flex; gap: 12px; align-items: center; padding: 4px 8px; border-top: 1px solid var(--divider);
+               font-size: 11px; color: var(--secondary); background: var(--bg); min-height: 22px; }
+
+  /* Sidebar activity card (as LocalNarrationSidebarActivityCard) */
+  .card { border-top: 1px solid var(--divider); padding: 10px 12px; background: var(--panel); cursor: pointer; }
+  .card .head { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 500; }
+  .card .stage-text { font-size: 10px; color: var(--secondary); margin-top: 4px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
+
+  /* Popover */
+  .popover { position: absolute; width: 300px; background: var(--bg); border-radius: 10px; padding: 14px;
+             box-shadow: 0 12px 30px rgba(0,0,0,.35), 0 0 0 1px var(--divider); z-index: 5; }
+  .popover h3 { margin: 0 0 6px; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .popover p { margin: 0 0 8px; font-size: 12px; color: var(--secondary); }
+  .popover dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 11px; margin: 8px 0 12px; }
+  .popover dt { color: var(--secondary); } .popover dd { margin: 0; }
+  .btn { border: 0; border-radius: 6px; background: var(--button); color: var(--text); font: inherit; font-size: 12px;
+         padding: 3px 10px; cursor: pointer; }
+  .btn:hover { filter: brightness(1.15); }
+
+  /* Settings window (grouped Form, 500 pt wide) */
+  .window.settings { width: 500px; }
+  .tabs { display: flex; justify-content: center; gap: 4px; padding: 8px; background: var(--titlebar);
+          border-bottom: 1px solid var(--divider); }
+  .tab { width: 72px; padding: 4px 0; border-radius: 6px; text-align: center; font-size: 11px; color: var(--secondary); }
+  .tab svg { display: block; margin: 0 auto 2px; }
+  .tab.on { background: var(--button); color: var(--accent); }
+  .form { padding: 20px; display: flex; flex-direction: column; gap: 6px; }
+  .group { background: var(--group); border-radius: 10px; padding: 0 14px; }
+  .grow { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--divider); }
+  .grow:last-child { border-bottom: 0; }
+  .grow .name small { display: block; font-size: 11px; color: var(--secondary); }
+  .grow .right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; color: var(--secondary); font-size: 12px; }
+  .foot { font-size: 11px; color: var(--secondary); padding: 0 4px 12px; }
+  .status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+
+  /* Prototype switcher: not part of the design */
+  .switcher { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 50;
+              display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 999px;
+              background: #0B0D12; color: #fff; box-shadow: 0 8px 24px rgba(0,0,0,.5); font: 12px/1 system-ui, sans-serif; }
+  #states { display: flex; gap: 6px; white-space: nowrap; }
+  .switcher button { white-space: nowrap; background: #2A2F3A; color: #fff; border: 0; border-radius: 999px; padding: 6px 10px;
+                     font: inherit; cursor: pointer; }
+  .switcher button.on { background: #fff; color: #0B0D12; }
+  .switcher .label { min-width: 210px; text-align: center; font-weight: 600; }
+  .switcher .sep { width: 1px; height: 18px; background: #3A404C; }
+</style>
+</head>
+<body>
+<div class="stage" id="stage"></div>
+<nav class="switcher" aria-label="Prototype controls">
+  <button id="prev" aria-label="Previous variant">←</button>
+  <span class="label" id="vlabel"></span>
+  <button id="next" aria-label="Next variant">→</button>
+  <span class="sep"></span>
+  <span id="states"></span>
+  <span class="sep"></span>
+  <button id="mode">Light</button>
+</nav>
+<script>
+const VARIANTS = {
+  A: "Status bar + Settings only",
+  B: "Sidebar activity card",
+  C: "Toolbar indicator",
+};
+const STATES = {
+  connected: { label: "Connected", dot: "green", short: "Connected",
+    detail: "Tagging, the weekly menu, magazine splitting, Fish cues and Kindle covers use Codex on your ChatGPT login. API keys are used only if a Codex call fails.",
+    statusBar: "Tagged 3 items with Codex." },
+  fallback: { label: "Not running", dot: "orange", short: "Not running · using API keys",
+    detail: "Using your Anthropic, OpenRouter and Google AI Studio keys, which are billed. Start the bridge with codex-bridge install.",
+    statusBar: "Tagged 3 items with the Anthropic API because Codex is not running." },
+  off: { label: "Not running", dot: "red", short: "Not running · AI features paused",
+    detail: "No Anthropic key is set either, so tagging, the weekly menu and magazine splitting are paused. Start the bridge with codex-bridge install.",
+    statusBar: "Tagging paused: Codex is not running and no Anthropic key is set." },
+};
+
+const params = new URLSearchParams(location.search);
+let variant = VARIANTS[params.get("variant")] ? params.get("variant") : "A";
+let state = STATES[params.get("state")] ? params.get("state") : "connected";
+let light = params.get("mode") === "light";
+
+// Inline stroke icons standing in for the SF Symbols the app uses.
+const P = {
+  scope: '<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.5"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2"/>',
+  tray: '<path d="M2 9l2-6h8l2 6v4H2z"/><path d="M2 9h3.5l1 1.5h3L10.5 9H14"/>',
+  highlighter: '<path d="M4 12l6-8 3 2-6 8H4z"/><path d="M3 14h5"/>',
+  doc: '<path d="M4 1.5h5l3 3V14.5H4z"/><path d="M6 8h4M6 10.5h4"/>',
+  play: '<rect x="1.5" y="3.5" width="13" height="9" rx="2"/><path d="M7 6v4l3-2z"/>',
+  mic: '<rect x="6" y="1.5" width="4" height="8" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 009 0M8 12v2.5"/>',
+  magazine: '<path d="M2 3h5a2 2 0 012 2v9a2 2 0 00-2-2H2zM14 3H9v11a2 2 0 012-2h3z"/>',
+  book: '<path d="M3 2h8a2 2 0 012 2v10H5a2 2 0 01-2-2z"/><path d="M3 12a2 2 0 012-2h8"/>',
+  circle: '<circle cx="8" cy="8" r="5.5"/>',
+  half: '<circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 000-11z" fill="currentColor"/>',
+  check: '<circle cx="8" cy="8" r="5.5"/><path d="M5.5 8l2 2 3-3.5"/>',
+  tag: '<path d="M2 2h6l6 6-6 6-6-6z"/><circle cx="5" cy="5" r="1"/>',
+  terminal: '<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4.5 6l2 2-2 2M8 10h3.5"/>',
+  gear: '<circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
+  stack: '<path d="M2 5l6-3 6 3-6 3z"/><path d="M2 8l6 3 6-3M2 11l6 3 6-3"/>',
+  headphones: '<path d="M2.5 10V8a5.5 5.5 0 0111 0v2"/><rect x="2" y="9.5" width="3" height="4.5" rx="1"/><rect x="11" y="9.5" width="3" height="4.5" rx="1"/>',
+  key: '<circle cx="5" cy="8" r="3"/><path d="M8 8h6.5M12 8v2.5M14 8v1.5"/>',
+};
+const icon = (name, size = 14) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name]}</svg>`;
+const dot = (color) => `<span class="dot" style="background: var(--${color})" aria-hidden="true"></span>`;
+
+function sidebarRows() {
+  const row = (ic, label, badge, sel) =>
+    `<div class="row${sel ? " sel" : ""}">${icon(ic)}<span>${label}</span><span class="badge">${badge}</span></div>`;
+  return `
+    ${row("scope", "Current Focus", 6, true)}${row("tray", "All Captures", 214)}${row("highlighter", "Annotations", 37)}
+    <div class="sec-head">Type</div>
+    ${row("doc", "Articles", 131)}${row("play", "Videos", 28)}${row("mic", "Podcasts", 22)}${row("magazine", "Magazines", 26)}${row("book", "Books", 7)}
+    <div class="sec-head">Status</div>
+    ${row("circle", "Unread", 162)}${row("half", "Reading", 9)}${row("check", "Done", 43)}
+    <div class="sec-head"><span>Tags</span></div>`;
+}
+
+function items() {
+  const it = (t, m, tags, sel) => `<div class="item${sel ? " sel" : ""}"><div class="t">${t}</div><div class="m">${m}</div>
+    <div class="chips">${tags.map((x) => `<span class="chip">${x}</span>`).join("")}</div></div>`;
+  const untagged = state === "off";
+  return `
+    ${it("Why central banks stopped trusting their models", "Article · 14 min", ["economics", "central-banking"], true)}
+    ${it("The quiet comeback of the tram", "Article · 9 min", ["urbanism", "public-transport"])}
+    ${it("Inside a memory system for coding agents", "Video · 41 min", untagged ? [] : ["machine-learning", "agent-memory"])}
+    ${it("How Rome fed a million people", "Podcast · 52 min", untagged ? [] : ["history", "roman-empire"])}
+    ${it("The Economist, 19 December 2026", "Magazine · 23 articles", ["economics"])}`;
+}
+
+function reader() {
+  return `<h2>Why central banks stopped trusting their models</h2>
+    <div class="by">Article · Saved 18 December</div>
+    <p>For two decades, the forecasting models at most central banks assumed that inflation would drift back to target on its own. The last five years broke that assumption.</p>
+    <p>This piece follows three research departments as they rebuilt their forecasts around supply shocks, and asks what the new models still cannot see.</p>`;
+}
+
+function bridgePopover(style) {
+  const s = STATES[state];
+  return `<div class="popover" style="${style}" role="dialog" aria-label="Codex status">
+    <h3>${dot(s.dot)} Codex: ${s.label}</h3>
+    <p>${s.detail}</p>
+    <dl>
+      <dt>Bridge</dt><dd class="mono">127.0.0.1:47615</dd>
+      <dt>Last checked</dt><dd>14:02</dd>
+      <dt>Last 24 hours</dt><dd>${state === "connected" ? "41 Codex calls, 0 API calls" : state === "fallback" ? "12 Codex calls, 29 API calls" : "0 calls"}</dd>
+    </dl>
+    <button class="btn">Check Now</button> <button class="btn">Open Accounts…</button>
+  </div>`;
+}
+
+function libraryWindow() {
+  const s = STATES[state];
+  const showCard = variant === "B";
+  const showToolbar = variant === "C";
+  const card = showCard ? `<div class="card" role="button" tabindex="0" aria-label="Codex status">
+      <div class="head">${dot(s.dot)}<span>Codex</span></div>
+      <div class="stage-text" style="${state === "off" ? "color: var(--red)" : ""}">${s.short}</div>
+      <div class="stage-text">Last checked 14:02</div>
+    </div>` : "";
+  const toolbarBtn = showToolbar ? `<button class="tb-btn" aria-label="Codex status: ${s.label}" title="Codex: ${s.label}">
+      ${icon("terminal", 16)}<span class="tb-dot" style="background: var(--${s.dot})"></span></button>` : "";
+  const popover = showCard ? bridgePopover("left: 228px; bottom: 30px")
+                : showToolbar ? bridgePopover("right: 14px; top: 44px") : "";
+  // The status bar shows only messages, as now: variant A leans on it alone.
+  const statusText = variant === "A" || state !== "connected" ? s.statusBar : "";
+  const statusColour = state === "off" ? "var(--red)" : state === "fallback" && variant === "A" ? "var(--orange)" : "var(--secondary)";
+  return `<div class="window" aria-label="Deepwell library window">
+    <div class="titlebar"><div class="lights" aria-hidden="true"><span></span><span></span><span></span></div>
+      <div class="title">Current Focus</div>${toolbarBtn}</div>
+    <div class="split">
+      <div class="sidebar"><div class="list">${sidebarRows()}</div>${card}</div>
+      <div class="items">${items()}</div>
+      <div class="reader">${reader()}</div>
+    </div>
+    <div class="statusbar"><span style="color: ${statusColour}">${statusText}</span></div>
+    ${popover}
+  </div>`;
+}
+
+function settingsWindow() {
+  const s = STATES[state];
+  const tab = (ic, label, on) => `<div class="tab${on ? " on" : ""}">${icon(ic, 18)}${label}</div>`;
+  const keyRow = (name, caption, hint) => `<div class="grow"><div class="name">${name}<small>${caption}</small></div>
+      <div class="right">${hint ? `<span class="mono">${hint}</span><button class="btn">Edit…</button>` : `<button class="btn">Add Key…</button>`}</div></div>`;
+  const hasKeys = state !== "off";
+  return `<div class="window settings" aria-label="Deepwell Settings, Accounts tab">
+    <div class="titlebar"><div class="lights" aria-hidden="true"><span></span><span></span><span></span></div><div class="title">Accounts</div></div>
+    <div class="tabs">${tab("gear", "General")}${tab("stack", "Weekly Menu")}${tab("headphones", "Listen")}${tab("book", "Kindle")}${tab("key", "Accounts", true)}</div>
+    <div class="form">
+      <div class="group">
+        <div class="grow"><div class="name">Codex<small>ChatGPT login, through codex-bridge</small></div>
+          <div class="right"><span class="status">${dot(s.dot)}${s.label}</span><button class="btn">Check Now</button></div></div>
+      </div>
+      <div class="foot">${s.detail}</div>
+      <div class="group">
+        ${keyRow("Anthropic", "Tagging, weekly menu (when Codex is not running)", hasKeys ? "sk-ant-…x7Qa" : null)}
+        ${keyRow("OpenRouter", "Listen, Kindle covers (when Codex is not running)", hasKeys ? "sk-or-…41bd" : null)}
+        ${keyRow("Google AI Studio", "Listen with Gemini voices", hasKeys ? "AIza…9kQe" : null)}
+      </div>
+      <div class="foot">Keys sync through iCloud Keychain.</div>
+    </div>
+  </div>`;
+}
+
+function render() {
+  document.body.classList.toggle("light", light);
+  const notes = {
+    A: "<b>A. Status bar and Settings only.</b> Nothing new in the main window. The bottom status bar names the provider after each tagging pass, in orange when it fell back to a paid key. The Codex row in Settings > Accounts shows reachability.",
+    B: "<b>B. Sidebar activity card.</b> A card at the foot of the sidebar, built like the Fish narration activity card, always shows Codex status. Clicking it opens the popover with details and Check Now.",
+    C: "<b>C. Toolbar indicator.</b> A toolbar button with a status dot; the popover opens from it. The sidebar and status bar stay as they are until something falls back.",
+  };
+  document.getElementById("stage").innerHTML =
+    `<div class="caption">${notes[variant]} Settings > Accounts, below, is the same in every variant.</div>` +
+    libraryWindow() + settingsWindow();
+  document.getElementById("vlabel").textContent = `${variant} (${VARIANTS[variant]})`;
+  document.getElementById("states").innerHTML = Object.keys(STATES).map((k) =>
+    `<button data-state="${k}" class="${k === state ? "on" : ""}">${k === "connected" ? "Connected" : k === "fallback" ? "Fallback" : "No bridge, no key"}</button>`).join(" ");
+  document.getElementById("mode").textContent = light ? "Dark" : "Light";
+  const q = new URLSearchParams({ variant, state, ...(light ? { mode: "light" } : {}) });
+  history.replaceState(null, "", `?${q}`);
+}
+
+function cycle(step) {
+  const keys = Object.keys(VARIANTS);
+  variant = keys[(keys.indexOf(variant) + step + keys.length) % keys.length];
+  render();
+}
+document.getElementById("prev").onclick = () => cycle(-1);
+document.getElementById("next").onclick = () => cycle(1);
+document.getElementById("states").onclick = (e) => { if (e.target.dataset.state) { state = e.target.dataset.state; render(); } };
+document.getElementById("mode").onclick = () => { light = !light; render(); };
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest("input, textarea, [contenteditable]")) return;
+  if (e.key === "ArrowLeft") cycle(-1);
+  if (e.key === "ArrowRight") cycle(1);
+});
+render();
+</script>
+</body>
+</html>
