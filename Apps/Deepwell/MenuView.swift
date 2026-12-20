@@ -2,6 +2,7 @@ import SwiftUI
 import DeepwellUI
 import DeepwellMenu
 import DeepwellModel
+import DeepwellIndex
 
 func formatMinutes(_ m: Int) -> String { m >= 60 ? "\(m / 60) h \(m % 60) min" : "\(m) min" }
 
@@ -14,6 +15,7 @@ struct CurrentFocusView: View {
     @Binding var browsingMenu: Bool
     @Binding var draft: ManualFocusDraft?
     @Binding var reviewing: Bool
+    var onGenerateLocalAudio: (([IndexedItem]) -> Void)? = nil
     var pane: FocusState<Pane?>.Binding
 
     var body: some View {
@@ -39,6 +41,7 @@ struct CurrentFocusView: View {
                     QueueView(controller: controller, library: library, selection: $selection,
                               browseMenu: { browsingMenu = true },
                               onEdit: controller.focusSession.snapshot?.offersEditFocus == true ? editFocus : nil,
+                              onGenerateLocalAudio: onGenerateLocalAudio,
                               pane: pane)
                 }
             }
@@ -57,6 +60,7 @@ private struct QueueView: View {
     @Binding var selection: String?
     let browseMenu: () -> Void
     var onEdit: (() -> Void)?
+    var onGenerateLocalAudio: (([IndexedItem]) -> Void)? = nil
     var pane: FocusState<Pane?>.Binding
 
     var body: some View {
@@ -66,6 +70,13 @@ private struct QueueView: View {
                     ForEach(Array(p.rows.enumerated()), id: \.offset) { i, row in
                         let entry = library.entry(id: row.entry.itemID)
                         QueueRow(number: i + 1, row: row, type: entry?.item.type)
+                            .contextMenu {
+                                if let entry,
+                                   entry.item.type == .article || entry.item.type == .magazineArticle || entry.item.type == .book,
+                                   let onGenerateLocalAudio {
+                                    Button("Generate Local Audio") { onGenerateLocalAudio([entry]) }
+                                }
+                            }
                             .tag(entry?.relativePath ?? "missing:\(row.entry.itemID)")
                     }
                 } header: {

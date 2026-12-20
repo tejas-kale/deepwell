@@ -8,6 +8,9 @@ import DeepwellCapture
 import DeepwellTagging
 import DeepwellPodcasts
 import DeepwellMagazines
+import DeepwellModel
+import DeepwellIndex
+import DeepwellNarration
 
 @Observable
 @MainActor
@@ -45,6 +48,7 @@ final class AppModel {
     let transcription: TranscriptionController
     let magazines: MagazineController
     let kindle = KindleController()
+    let localNarration = LocalNarrationQueue(workerURLString: { Preferences.shared.localFishWorkerURL })
 
     init() {
         MacKeys.migrate()   // ticket 16: before any controller reads a key
@@ -147,6 +151,99 @@ extension AppModel {
         guard columnVisibility != layout.visibility else { return }
         withAnimation(LibrarySplitVisibility.transitionAnimation) {
             columnVisibility = layout.visibility
+        }
+    }
+
+    /// Queues one or more library items (articles, magazine articles, or all chapters of selected books)
+    /// for sequential local Fish Audio generation.
+    func enqueueLocalAudio(entries: [IndexedItem]) {
+        guard let libraryFolder else { return }
+        let narratable = entries.filter {
+            $0.item.type == .article || $0.item.type == .magazineArticle || $0.item.type == .book
+        }
+        guard !narratable.isEmpty else { return }
+        let pronunciations = PronunciationStore(libraryFolder: libraryFolder).merged()
+        Task { [weak self] in
+            let requests: [LocalNarrationJobRequest] = await Task.detached {
+                var out: [LocalNarrationJobRequest] = []
+                for entry in narratable {
+                    let itemURL = libraryFolder.appendingPathComponent(entry.relativePath)
+                    try? await ICloudPlaceholder.ensureLocal(itemURL)
+                    guard let raw = try? String(contentsOf: itemURL, encoding: .utf8),
+                          let doc = try? FrontmatterCodec.decode(raw) else { continue }
+                    if doc.item.type == .book {
+                        for chapter in doc.item.bookChapters {
+                            guard let chapterURL = BookFiles.chapterURL(chapter, itemURL: itemURL),
+                                  let folder = NarrationSession.folder(forBookChapter: chapter, itemFile: itemURL) else { continue }
+                            try? await ICloudPlaceholder.ensureLocal(chapterURL)
+                            guard let body = try? String(contentsOf: chapterURL, encoding: .utf8) else { continue }
+                            out.append(.chapter(
+                                itemID: "\(doc.item.id):\(chapterURL.lastPathComponent)",
+                                chapterTitle: "\(doc.item.title): \(chapter.title)",
+                                chapterBody: body,
+                                folder: folder,
+                                pronunciations: pronunciations
+                            ))
+                        }
+                    } else {
+                        out.append(.article(
+                            item: doc.item,
+                            body: doc.body,
+                            folder: NarrationSession.folder(forItemFile: itemURL),
+                            pronunciations: pronunciations
+                        ))
+                    }
+                }
+                return out
+            }.value
+            self?.localNarration.enqueue(requests)
+        }
+    }
+
+    /// Queues an already-loaded article or magazine article for local Fish Audio generation.
+    func enqueueLocalAudio(item: Item, body: String, itemURL: URL) {
+        guard let libraryFolder else { return }
+        let pronunciations = PronunciationStore(libraryFolder: libraryFolder).merged()
+        let request = LocalNarrationJobRequest.article(
+            item: item,
+            body: body,
+            folder: NarrationSession.folder(forItemFile: itemURL),
+            pronunciations: pronunciations
+        )
+        localNarration.enqueue([request])
+    }
+
+    /// Queues a single book chapter for local Fish Audio generation.
+    func enqueueLocalAudio(itemID: String, chapterTitle: String, chapterBody: String, folder: URL) {
+        guard let libraryFolder else { return }
+        let pronunciations = PronunciationStore(libraryFolder: libraryFolder).merged()
+        let request = LocalNarrationJobRequest.chapter(
+            itemID: itemID,
+            chapterTitle: chapterTitle,
+            chapterBody: chapterBody,
+            folder: folder,
+            pronunciations: pronunciations
+        )
+        localNarration.enqueue([request])
+    }
+
+    /// Removes narration folders (audio, manifest, and golden-set artefacts) for the given items.
+    func clearNarration(entries: [IndexedItem]) {
+        guard let libraryFolder else { return }
+        for entry in entries {
+            let itemURL = libraryFolder.appendingPathComponent(entry.relativePath)
+            if entry.item.type == .book {
+                if let raw = try? String(contentsOf: itemURL, encoding: .utf8),
+                   let doc = try? FrontmatterCodec.decode(raw) {
+                    for chapter in doc.item.bookChapters {
+                        if let folder = NarrationSession.folder(forBookChapter: chapter, itemFile: itemURL) {
+                            try? NarrationSession.clearNarration(in: folder)
+                        }
+                    }
+                }
+            } else {
+                try? NarrationSession.clearNarration(in: NarrationSession.folder(forItemFile: itemURL))
+            }
         }
     }
 

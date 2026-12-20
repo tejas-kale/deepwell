@@ -118,18 +118,23 @@ struct NarrationManifest: Codable, Equatable {
 @Observable
 @MainActor
 public final class NarrationSession {
-    public static let manifestName = "manifest.json"
+    public nonisolated static let manifestName = "manifest.json"
 
-    public let script: NarrationScript
+    public private(set) var script: NarrationScript
     public let folder: URL
     public let settings: NarrationSettings
     public private(set) var statuses: [ChunkStatus]
+    /// True when `open()` adopted a complete pre-generated local Fish Audio narration from `manifest.json`.
+    public private(set) var isUsingLocalNarration = false
+    /// The model ID currently active in the manifest (the local Fish model when adopted, else `settings.model`).
+    public var activeModel: String { manifest.model }
     /// Global word index of the saved listening position.
     public private(set) var position: Int = 0
     /// Bumped when a chunk's word times improve (alignment finished), so the highlight can refresh.
     public private(set) var timingRevision = 0
 
     private var manifest: NarrationManifest
+    private let preferLocalNarration: Bool
     private let client: SpeechClient
     private let transcriber: Transcriber?
     private let durationOf: (URL) -> TimeInterval?
@@ -148,35 +153,64 @@ public final class NarrationSession {
         BookFiles.chapterURL(chapter, itemURL: url).map { folder(forItemFile: $0) }
     }
 
+    /// Returns true if `folder` already holds a local Fish Audio manifest (or an iCloud placeholder for one)
+    /// with at least one audio file (or placeholder) present.
+    public nonisolated static func hasLocalNarration(in folder: URL, fileManager fm: FileManager = .default) -> Bool {
+        let manifestURL = folder.appendingPathComponent(manifestName)
+        if let data = try? Data(contentsOf: manifestURL),
+           let m = try? JSONDecoder.narration.decode(NarrationManifest.self, from: data),
+           LocalFishNarration.isLocalModel(m.model),
+           !m.chunks.isEmpty {
+            return m.chunks.values.allSatisfy { rec in
+                let fileURL = folder.appendingPathComponent(rec.file)
+                return fm.fileExists(atPath: fileURL.path)
+                    || fm.fileExists(atPath: ICloudPlaceholder.placeholderURL(forReal: fileURL).path)
+            }
+        }
+        return fm.fileExists(atPath: ICloudPlaceholder.placeholderURL(forReal: manifestURL).path)
+    }
+
+    /// Removes the entire narration folder (audio, manifest, and golden-set artefacts) cleanly.
+    public nonisolated static func clearNarration(in folder: URL, fileManager fm: FileManager = .default) throws {
+        guard fm.fileExists(atPath: folder.path) else { return }
+        try CoordinatedFile.delete(folder, fileManager: fm)
+    }
+
     public convenience init(item: Item, body: String, folder: URL, settings: NarrationSettings, pronunciations: [String: String],
                             keys: APIKeyStore, transport: HTTPTransport = URLSessionTransport(), transcriber: Transcriber?,
                             durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
-                            retryDelays: [TimeInterval] = [1, 2, 4]) {
+                            retryDelays: [TimeInterval] = [1, 2, 4],
+                            preferLocalNarration: Bool = true) {
         let script = NarrationScript.build(item: item, body: body, pronunciations: pronunciations,
                                            model: settings.model, voice: settings.voice)
         self.init(script: script, folder: folder, settings: settings, keys: keys, transport: transport,
-                  transcriber: transcriber, durationOf: durationOf, retryDelays: retryDelays)
+                  transcriber: transcriber, durationOf: durationOf, retryDelays: retryDelays,
+                  preferLocalNarration: preferLocalNarration)
     }
 
     public convenience init(chapterTitle: String, chapterBody: String, folder: URL, settings: NarrationSettings,
                             pronunciations: [String: String], keys: APIKeyStore,
                             transport: HTTPTransport = URLSessionTransport(), transcriber: Transcriber?,
                             durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
-                            retryDelays: [TimeInterval] = [1, 2, 4]) {
+                            retryDelays: [TimeInterval] = [1, 2, 4],
+                            preferLocalNarration: Bool = true) {
         let script = NarrationScript.buildChapter(title: chapterTitle, body: chapterBody, pronunciations: pronunciations,
                                                   model: settings.model, voice: settings.voice)
         self.init(script: script, folder: folder, settings: settings, keys: keys, transport: transport,
-                  transcriber: transcriber, durationOf: durationOf, retryDelays: retryDelays)
+                  transcriber: transcriber, durationOf: durationOf, retryDelays: retryDelays,
+                  preferLocalNarration: preferLocalNarration)
     }
 
     private init(script: NarrationScript, folder: URL, settings: NarrationSettings, keys: APIKeyStore,
                  transport: HTTPTransport, transcriber: Transcriber?,
-                 durationOf: @escaping (URL) -> TimeInterval?, retryDelays: [TimeInterval]) {
+                 durationOf: @escaping (URL) -> TimeInterval?, retryDelays: [TimeInterval],
+                 preferLocalNarration: Bool) {
         self.script = script
         self.folder = folder
         self.settings = settings
         self.statuses = Array(repeating: .missing, count: script.chunks.count)
         self.manifest = NarrationManifest(model: settings.model, voice: settings.voice)
+        self.preferLocalNarration = preferLocalNarration
         self.client = SpeechClient(keys: keys, transport: transport, retryDelays: retryDelays)
         self.transcriber = transcriber
         self.durationOf = durationOf
@@ -196,8 +230,27 @@ public final class NarrationSession {
         let url = manifestURL
         if let data = await Task.detached(operation: { try? CoordinatedFile.read(url) }).value {
             if let m = try? JSONDecoder.narration.decode(NarrationManifest.self, from: data) {
-                manifest = m
-                manifest.model = settings.model; manifest.voice = settings.voice
+                if preferLocalNarration, LocalFishNarration.isLocalModel(m.model) {
+                    let localScript = script.forLocalFish(model: m.model, voice: m.voice)
+                    let isComplete = !localScript.chunks.isEmpty && localScript.chunks.allSatisfy { c in
+                        guard let rec = m.chunks[c.key] else { return false }
+                        return rec.starts.count == c.words.count && exists(rec.file)
+                    }
+                    if isComplete {
+                        script = localScript
+                        statuses = Array(repeating: .ready, count: localScript.chunks.count)
+                        manifest = m
+                        isUsingLocalNarration = true
+                    } else {
+                        manifest = m
+                        manifest.model = settings.model; manifest.voice = settings.voice
+                        isUsingLocalNarration = false
+                    }
+                } else {
+                    manifest = m
+                    manifest.model = settings.model; manifest.voice = settings.voice
+                    isUsingLocalNarration = false
+                }
             } else { trusted = false }
         }
         for (i, c) in script.chunks.enumerated() {
@@ -213,7 +266,8 @@ public final class NarrationSession {
         if let names = try? fm.contentsOfDirectory(atPath: folder.path) {
             for name in names {
                 let real = ICloudPlaceholder.realURL(forPlaceholder: fileURL(name))?.lastPathComponent ?? name
-                guard (real.hasSuffix(".mp3") || real.hasSuffix(".wav")), !keep.contains(real) else { continue }
+                guard !LocalNarrationArtefacts.fileNames.contains(real) else { continue }
+                guard (real.hasSuffix(".mp3") || real.hasSuffix(".m4a") || real.hasSuffix(".wav")), !keep.contains(real) else { continue }
                 try? fm.removeItem(at: fileURL(name))
             }
         }

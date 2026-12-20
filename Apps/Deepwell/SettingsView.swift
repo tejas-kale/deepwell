@@ -12,6 +12,7 @@ private let settingsTabWidth: CGFloat = 500
 struct SettingsView: View {
     let tagging: TaggingController
     let kindle: KindleController
+    let localNarration: LocalNarrationQueue
     let preferences: Preferences
     /// Library root, for the pronunciation map (nil while the library is still opening).
     let libraryFolder: URL?
@@ -20,7 +21,7 @@ struct SettingsView: View {
         TabView {
             GeneralSettingsView(preferences: preferences).tabItem { Label("General", systemImage: "gearshape") }
             MenuSettingsView(preferences: preferences).tabItem { Label("Weekly Menu", systemImage: "square.stack") }
-            ListenSettingsView(preferences: preferences, libraryFolder: libraryFolder).tabItem { Label("Listen", systemImage: "headphones") }
+            ListenSettingsView(preferences: preferences, localNarration: localNarration, libraryFolder: libraryFolder).tabItem { Label("Listen", systemImage: "headphones") }
             KindleSettingsView(kindle: kindle).tabItem { Label("Kindle", systemImage: "book") }
             AccountsSettingsView(tagging: tagging, openRouter: OpenRouterAccount.shared, gemini: GeminiAccount.shared).tabItem { Label("Accounts", systemImage: "key") }
         }
@@ -520,11 +521,14 @@ private struct SecretRow: View {
     }
 }
 
-/// Listen: speech model and voice, and the pronunciation map.
+/// Listen: speech model and voice, local Fish Audio worker, and the pronunciation map.
 private struct ListenSettingsView: View {
     @Bindable var preferences: Preferences
+    let localNarration: LocalNarrationQueue
     let libraryFolder: URL?
     @State private var editingCustomVoice = false
+    @State private var checkingWorker = false
+    @State private var workerStatus: Result<LocalWorkerHealth, LocalWorkerError>?
 
     private var voices: [String] {
         NarrationSettings.voicesByModel.first { $0.model == preferences.narration.model }?.voices ?? []
@@ -568,6 +572,23 @@ private struct ListenSettingsView: View {
             }
 
             Section {
+                TextField("Worker URL", text: $preferences.localFishWorkerURL, prompt: Text(LocalFishNarration.defaultWorkerURL))
+                    .font(.body.monospaced())
+                LabeledContent("Status") {
+                    HStack(spacing: 8) {
+                        workerStatusLabel
+                        Button("Check") { checkWorker() }
+                            .disabled(checkingWorker)
+                    }
+                }
+            } header: {
+                Text("Local Fish Audio")
+            } footer: {
+                Text("Fish Audio and Gemini annotator settings stay in the local worker's config file.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
                 if let libraryFolder {
                     PronunciationEditor(store: PronunciationStore(libraryFolder: libraryFolder), settings: n)
                 } else {
@@ -581,7 +602,52 @@ private struct ListenSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: settingsTabWidth, height: 620)
+        .frame(width: settingsTabWidth, height: 700)
+        .task { checkWorker() }
+    }
+
+    @ViewBuilder
+    private var workerStatusLabel: some View {
+        if checkingWorker {
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.mini)
+                Text("Checking…").font(.caption).foregroundStyle(.secondary)
+            }
+        } else if let workerStatus {
+            switch workerStatus {
+            case .success(let health):
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(health.ready ? Color.green : Color.orange)
+                        .frame(width: 8, height: 8)
+                    Text(health.ready ? (health.modelID ?? "Connected") : "Not ready")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            case .failure(let error):
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(Ayu.red)
+                        .frame(width: 8, height: 8)
+                    Text(error.errorDescription ?? "Unreachable")
+                        .font(.caption)
+                        .foregroundStyle(Ayu.red)
+                        .lineLimit(2)
+                }
+            }
+        } else {
+            Text("Not checked").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func checkWorker() {
+        checkingWorker = true
+        Task {
+            workerStatus = await localNarration.checkHealth()
+            checkingWorker = false
+        }
     }
 }
 

@@ -14,7 +14,19 @@ struct RootView: View {
             VStack(spacing: 0) {
                 if let banner = model.banner { StorageBannerView(banner: banner, model: model) }
                 if let library = model.library {
-                    LibraryView(model: library, tagging: model.tagging, kindle: model.kindle, columns: $model.columnVisibility).id(location)
+                    LibraryView(
+                        model: library,
+                        tagging: model.tagging,
+                        kindle: model.kindle,
+                        localNarration: model.localNarration,
+                        onGenerateLocalAudio: { model.enqueueLocalAudio(entries: $0) },
+                        onGenerateLocalAudioForItem: { item, body, url in model.enqueueLocalAudio(item: item, body: body, itemURL: url) },
+                        onGenerateLocalAudioForChapter: { itemID, title, body, folder in
+                            model.enqueueLocalAudio(itemID: itemID, chapterTitle: title, chapterBody: body, folder: folder)
+                        },
+                        onClearNarration: { model.clearNarration(entries: $0) },
+                        columns: $model.columnVisibility
+                    ).id(location)
                 }
             }
             .dropDestination(for: URL.self) { urls, _ in

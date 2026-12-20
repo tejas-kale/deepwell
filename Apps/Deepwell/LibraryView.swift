@@ -4,6 +4,7 @@ import DeepwellModel
 import DeepwellIndex
 import DeepwellLibrary
 import DeepwellMenu
+import DeepwellNarration
 
 extension Notification.Name {
     /// Library > Weekly Menu: show the menu in the Current Focus column.
@@ -36,12 +37,32 @@ struct LibraryView: View {
 
     let tagging: TaggingController
     let kindle: KindleController
+    let localNarration: LocalNarrationQueue
+    let onGenerateLocalAudio: ([IndexedItem]) -> Void
+    let onGenerateLocalAudioForItem: (Item, String, URL) -> Void
+    let onGenerateLocalAudioForChapter: (String, String, String, URL) -> Void
+    let onClearNarration: ([IndexedItem]) -> Void
 
     /// The model is made by `AppModel`, never here: this `init` runs on every redraw of `RootView`.
-    init(model: LibraryModel, tagging: TaggingController, kindle: KindleController, columns: Binding<NavigationSplitViewVisibility>) {
+    init(
+        model: LibraryModel,
+        tagging: TaggingController,
+        kindle: KindleController,
+        localNarration: LocalNarrationQueue,
+        onGenerateLocalAudio: @escaping ([IndexedItem]) -> Void,
+        onGenerateLocalAudioForItem: @escaping (Item, String, URL) -> Void,
+        onGenerateLocalAudioForChapter: @escaping (String, String, String, URL) -> Void,
+        onClearNarration: @escaping ([IndexedItem]) -> Void,
+        columns: Binding<NavigationSplitViewVisibility>
+    ) {
         _model = State(initialValue: model)
         self.tagging = tagging
         self.kindle = kindle
+        self.localNarration = localNarration
+        self.onGenerateLocalAudio = onGenerateLocalAudio
+        self.onGenerateLocalAudioForItem = onGenerateLocalAudioForItem
+        self.onGenerateLocalAudioForChapter = onGenerateLocalAudioForChapter
+        self.onClearNarration = onClearNarration
         _columns = columns
     }
 
@@ -142,10 +163,11 @@ struct LibraryView: View {
                 } else if showsFocus, let menu {
                     CurrentFocusView(controller: menu, library: model, selection: $selection,
                                      browsingMenu: $focusFlow.browsingMenu, draft: $focusFlow.manualDraft,
-                                     reviewing: $reviewingFocus, pane: $pane)
+                                     reviewing: $reviewingFocus, onGenerateLocalAudio: onGenerateLocalAudio, pane: $pane)
                         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 } else {
-                    ItemList(model: model, selection: $selection, pane: $pane)
+                    ItemList(model: model, selection: $selection, onGenerateLocalAudio: onGenerateLocalAudio,
+                             onClearNarration: onClearNarration, pane: $pane)
                         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 }
             }
@@ -158,7 +180,13 @@ struct LibraryView: View {
                         libraryFolder: model.folder,
                         index: model.index,
                         initialAnnotationTarget: pendingAnnotationTarget,
-                        annotationsRevision: model.annotationsRevision
+                        annotationsRevision: model.annotationsRevision,
+                        onGenerateLocalAudio: { item, body, url in
+                            onGenerateLocalAudioForItem(item, body, url)
+                        },
+                        onGenerateLocalAudioForChapter: { title, body, folder in
+                            onGenerateLocalAudioForChapter("\(entry.item.id):\(folder.lastPathComponent)", title, body, folder)
+                        }
                     ) { model.scheduleSync() }
                         .id(entry.relativePath)
                 } else {
@@ -177,15 +205,27 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private var statusBar: some View {
-        if let msg = model.errorMessage { Text(msg).font(.caption).foregroundStyle(Ayu.red).padding(4) }
-        else if let s = kindle.status {
-            HStack(spacing: 6) {
-                if kindle.isSending { ProgressView().controlSize(.mini) }
-                Text(s).font(.caption).foregroundStyle(kindle.statusIsError ? AnyShapeStyle(Ayu.red) : AnyShapeStyle(.secondary))
+        let hasStandardStatus = model.errorMessage != nil || kindle.status != nil || tagging.lastStatus != nil
+        if hasStandardStatus || localNarration.hasVisibleActivity {
+            HStack(spacing: 12) {
+                if let msg = model.errorMessage {
+                    Text(msg).font(.caption).foregroundStyle(Ayu.red)
+                } else if let s = kindle.status {
+                    HStack(spacing: 6) {
+                        if kindle.isSending { ProgressView().controlSize(.mini) }
+                        Text(s).font(.caption).foregroundStyle(kindle.statusIsError ? AnyShapeStyle(Ayu.red) : AnyShapeStyle(.secondary))
+                    }
+                } else if let s = tagging.lastStatus {
+                    Text(s).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if localNarration.hasVisibleActivity {
+                    LocalNarrationStatusButton(queue: localNarration)
+                }
             }
-            .padding(4)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
         }
-        else if let s = tagging.lastStatus { Text(s).font(.caption).foregroundStyle(.secondary).padding(4) }
     }
 
     private func sendToKindle(force: Bool = false) {
@@ -357,21 +397,60 @@ extension ItemStatus {
 private struct ItemList: View {
     let model: LibraryModel
     @Binding var selection: String?
+    let onGenerateLocalAudio: ([IndexedItem]) -> Void
+    let onClearNarration: ([IndexedItem]) -> Void
     var pane: FocusState<Pane?>.Binding
 
+    @State private var selectedPaths: Set<String> = []
     /// The item a Delete was asked for (right click, or the Delete key on the selected row), until confirmed.
     @State private var deleting: IndexedItem?
 
     private var searching: Bool { !model.searchText.trimmingCharacters(in: .whitespaces).isEmpty }
 
+    private func narratableEntries(for paths: Set<String>) -> [IndexedItem] {
+        // Preserve list order so multi-select queues items in the order shown in the list.
+        model.items.filter { entry in
+            paths.contains(entry.relativePath) &&
+            (entry.item.type == .article || entry.item.type == .magazineArticle || entry.item.type == .book)
+        }
+    }
+
     var body: some View {
-        List(model.items, id: \.relativePath, selection: $selection) { entry in
+        List(model.items, id: \.relativePath, selection: $selectedPaths) { entry in
             let coverURL = entry.coverFileName.flatMap {
                 BookFiles.coverURL(forItemAt: model.fileURL(for: entry), coverName: $0)
             }
             ItemRow(entry: entry, typeSymbol: entry.item.type.symbol, coverURL: coverURL)
-                .contextMenu { Button("Delete…", role: .destructive) { deleting = entry } }
                 .tag(entry.relativePath)
+        }
+        .contextMenu(forSelectionType: String.self) { paths in
+            let narratable = narratableEntries(for: paths)
+            if !narratable.isEmpty {
+                Button(narratable.count > 1 ? "Generate Local Audio (\(narratable.count) items)" : "Generate Local Audio") {
+                    onGenerateLocalAudio(narratable)
+                }
+                Button(narratable.count > 1 ? "Clear Narration (\(narratable.count) items)" : "Clear Narration") {
+                    onClearNarration(narratable)
+                }
+                Divider()
+            }
+            if paths.count == 1, let only = paths.first, let entry = model.entry(path: only) {
+                Button("Delete…", role: .destructive) { deleting = entry }
+            }
+        }
+        .onChange(of: selectedPaths) { _, newValue in
+            if newValue.count == 1 {
+                selection = newValue.first
+            } else if newValue.isEmpty {
+                selection = nil
+            } else if let current = selection, !newValue.contains(current) {
+                selection = newValue.first
+            }
+        }
+        .onChange(of: selection, initial: true) { _, newValue in
+            guard selectedPaths.count <= 1 else { return }
+            let target: Set<String> = newValue.map { [$0] } ?? []
+            if selectedPaths != target { selectedPaths = target }
         }
         .onDeleteCommand { deleting = selection.flatMap { model.entry(path: $0) } }
         .confirmationDialog("Delete \"\(deleting?.item.title ?? "")\"?",
@@ -379,6 +458,7 @@ private struct ItemList: View {
                             presenting: deleting) { entry in
             Button("Delete", role: .destructive) {
                 if selection == entry.relativePath { selection = nil }
+                selectedPaths.remove(entry.relativePath)
                 model.delete(entry)
             }
             Button("Cancel", role: .cancel) {}
