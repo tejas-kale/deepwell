@@ -27,6 +27,20 @@ final class ItemDeletionTests: XCTestCase {
         XCTAssertThrowsError(try ItemDeletion.delete(relativePath: "nope.md", inLibrary: lib, disposal: .remove))
     }
 
+    func testDeletingAnItemRemovesItsNarrationFolder() throws {
+        let lib = try Fixtures.tempDir()
+        let gone = try ItemFileWriter.write(ItemDocument(item: Item(type: .article, title: "Narrated"), body: "b"), into: lib)
+        let narration = gone.deletingPathExtension().appendingPathExtension("narration")
+        try FileManager.default.createDirectory(at: narration, withIntermediateDirectories: true)
+        try Data("audio".utf8).write(to: narration.appendingPathComponent("clip.m4a"))
+        try Data("source".utf8).write(to: narration.appendingPathComponent("source.txt"))
+
+        _ = try ItemDeletion.delete(relativePath: gone.lastPathComponent, inLibrary: lib, disposal: .remove)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: narration.path), "narration sidecar folder must be removed with the item")
+    }
+
     func testLastArticleOfAnIssueTakesTheOriginalSoItIsNotSplitAgain() async throws {
         let lib = try Fixtures.tempDir(), src = try Fixtures.tempDir()
         let pdf = src.appendingPathComponent("Tech Quarterly.pdf")

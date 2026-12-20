@@ -20,6 +20,7 @@ final class Preferences {
     private static let foregroundKey = "capture.bringToFront"
     private static let menuKey = "menu.settings"
     private static let nudgeKey = "nudge.settings"
+    private static let localFishWorkerURLKey = "narration.localFishWorkerURL"
 
     private let synced: SyncedSettingsStore
     @ObservationIgnored private nonisolated(unsafe) var activeObserver: NSObjectProtocol?
@@ -47,12 +48,18 @@ final class Preferences {
         set { synced.narration = newValue }
     }
 
+    /// Loopback URL for the Mac-only local Fish Audio worker (not synced to iCloud).
+    var localFishWorkerURL: String {
+        didSet { UserDefaults.standard.set(localFishWorkerURL, forKey: Self.localFishWorkerURLKey) }
+    }
+
     private init() {
         let d = UserDefaults.standard
         synced = SyncedSettingsStore()
         bringToFrontOnSave = d.object(forKey: Self.foregroundKey) as? Bool ?? true   // the old behaviour
         menu = d.data(forKey: Self.menuKey).flatMap { try? JSONDecoder().decode(MenuSettings.self, from: $0) } ?? MenuSettings()
         nudge = d.data(forKey: Self.nudgeKey).flatMap { try? JSONDecoder().decode(NudgeSettings.self, from: $0) } ?? NudgeSettings()
+        localFishWorkerURL = d.string(forKey: Self.localFishWorkerURLKey) ?? LocalFishNarration.defaultWorkerURL
         mirrorFocusSizing()
         mirrorNudge()   // the Mac is the only writer of the nudge settings: its values win over the store's
         activeObserver = NotificationCenter.default.addObserver(

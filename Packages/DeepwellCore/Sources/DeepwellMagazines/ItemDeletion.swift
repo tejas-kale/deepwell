@@ -32,6 +32,8 @@ public enum ItemDeletion {
         if let itemID = decodedItem?.id {
             AnnotationStore(library: library).removeFile(itemID: itemID, fileManager: fm)
         }
+        let narration = url.deletingPathExtension().appendingPathExtension("narration")
+        if fm.fileExists(atPath: narration.path) { try dispose(narration, disposal, fm) }
         if BookFiles.isItemFile(url, in: library) {
             let assets = BookFiles.assets(forItemAt: url)
             if fm.fileExists(atPath: assets.path) { try dispose(assets, disposal, fm) }

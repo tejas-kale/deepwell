@@ -53,7 +53,7 @@ struct MobileReaderView: View {
                     annotationsModel: annotationsModel,
                     onEditAnnotation: { editingAnnotation = $0 },
                     onAnnotationsChanged: onChanged,
-                    makeNarrationSession: hasSpeechKey ? { chapterTitle, chapterBody, folder in
+                    makeNarrationSession: { chapterTitle, chapterBody, folder in
                         model.settings.reloadKeys()
                         let speechAccount = model.settings.speechAccount(for: model.settings.narration.provider)
                         return NarrationSession(
@@ -65,7 +65,8 @@ struct MobileReaderView: View {
                             keys: speechAccount.store,
                             transcriber: NarrationTranscribers.bestAvailable(locale: Locale(identifier: "en-US"))
                         )
-                    } : nil,
+                    },
+                    hasSpeechKey: hasSpeechKey,
                     onChanged: onChanged
                 )
             case .ready(let doc) where doc.item.type == .youtube:
@@ -88,7 +89,7 @@ struct MobileReaderView: View {
                     }
                 }
             }
-            if case .ready(let doc) = phase, canListen(doc), hasSpeechKey {
+            if case .ready(let doc) = phase, canListen(doc), hasSpeechKey || hasLocalNarration {
                 ToolbarItem(placement: .primaryAction) {
                     Button { listen() } label: {
                         Label(narration?.state == .playing ? "Pause" : "Listen",
@@ -172,6 +173,10 @@ struct MobileReaderView: View {
         case .openRouter: return availability.hasOpenRouter
         case .gemini: return availability.hasGemini
         }
+    }
+
+    private var hasLocalNarration: Bool {
+        NarrationSession.hasLocalNarration(in: NarrationSession.folder(forItemFile: url))
     }
 
     private func canListen(_ doc: ItemDocument) -> Bool {

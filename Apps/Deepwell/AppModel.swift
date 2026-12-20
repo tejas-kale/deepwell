@@ -8,6 +8,9 @@ import DeepwellCapture
 import DeepwellTagging
 import DeepwellPodcasts
 import DeepwellMagazines
+import DeepwellModel
+import DeepwellIndex
+import DeepwellNarration
 
 @Observable
 @MainActor
@@ -45,6 +48,7 @@ final class AppModel {
     let transcription: TranscriptionController
     let magazines: MagazineController
     let kindle = KindleController()
+    let localNarration = LocalNarrationQueue(workerURLString: { Preferences.shared.localFishWorkerURL })
 
     init() {
         MacKeys.migrate()   // ticket 16: before any controller reads a key
@@ -148,6 +152,49 @@ extension AppModel {
         withAnimation(LibrarySplitVisibility.transitionAnimation) {
             columnVisibility = layout.visibility
         }
+    }
+
+    /// Queues one or more library items (articles, magazine articles, or all chapters of selected books)
+    /// for sequential local Fish Audio generation, reserving FIFO slots synchronously.
+    func enqueueLocalAudio(entries: [IndexedItem]) {
+        guard let libraryFolder else { return }
+        localNarration.enqueueLibraryItems(entries, libraryFolder: libraryFolder)
+    }
+
+    /// Queues an already-loaded article or magazine article for local Fish Audio generation.
+    func enqueueLocalAudio(item: Item, body: String, itemURL: URL) {
+        guard let libraryFolder else { return }
+        let pronunciations = PronunciationStore(libraryFolder: libraryFolder).merged()
+        let request = LocalNarrationJobRequest.article(
+            item: item,
+            body: body,
+            folder: NarrationSession.folder(forItemFile: itemURL),
+            pronunciations: pronunciations
+        )
+        localNarration.enqueue([request])
+    }
+
+    /// Queues a single book chapter for local Fish Audio generation.
+    /// `chapterTitle` matches `BookChapter.title` used during playback; `displayTitle` is shown in the queue UI.
+    func enqueueLocalAudio(itemID: String, chapterTitle: String, displayTitle: String, chapterBody: String, folder: URL) {
+        guard let libraryFolder else { return }
+        let pronunciations = PronunciationStore(libraryFolder: libraryFolder).merged()
+        let request = LocalNarrationJobRequest.chapter(
+            itemID: itemID,
+            chapterTitle: chapterTitle,
+            displayTitle: displayTitle,
+            chapterBody: chapterBody,
+            folder: folder,
+            pronunciations: pronunciations
+        )
+        localNarration.enqueue([request])
+    }
+
+    /// Cancels pending/active jobs and removes narration folders (audio, manifest, and golden-set artefacts)
+    /// for the given items.
+    func clearNarration(entries: [IndexedItem]) {
+        guard let libraryFolder else { return }
+        localNarration.clearNarration(for: entries, libraryFolder: libraryFolder)
     }
 
     /// Entry point for PDF and EPUB files opened in the Mac app.

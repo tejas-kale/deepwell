@@ -65,9 +65,34 @@ public struct NarrationScript: Equatable, Sendable {
         return finish(builder: &b, model: model, voice: voice)
     }
 
+    /// Spoken text of the whole script with blank lines between blocks, matching Deepwell reading order.
+    public var plainText: String {
+        words.isEmpty ? "" : Chunker.text(words, 0..<words.count)
+    }
+
+    /// Non-empty paragraphs of `plainText` in reading order.
+    public var paragraphs: [String] {
+        plainText
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// Re-chunks this script as a single stitched chunk for a local Fish Audio narration manifest.
+    public func forLocalFish(model: String, voice: String) -> NarrationScript {
+        guard !words.isEmpty else { return NarrationScript(words: words, sentences: sentences, chunks: []) }
+        let range = 0..<words.count
+        let text = Chunker.text(words, range)
+        let key = Self.digest(model, voice, text)
+        return NarrationScript(words: words, sentences: sentences, chunks: [ScriptChunk(words: range, text: text, key: key)])
+    }
+
     private static func finish(builder b: inout Builder, model: String, voice: String) -> NarrationScript {
         b.endSentence()
         var script = NarrationScript(words: b.words, sentences: b.sentences, chunks: [])
+        if LocalFishNarration.isLocalModel(model) {
+            return script.forLocalFish(model: model, voice: voice)
+        }
         let style = SpeechClient.style(for: model)
         script.chunks = Chunker.chunks(script: script, blockStarts: b.blockStarts, limits: .forModel(model)).map { range in
             let text = Chunker.text(script.words, range)

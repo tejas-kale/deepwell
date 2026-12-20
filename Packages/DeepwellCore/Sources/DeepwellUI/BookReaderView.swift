@@ -53,7 +53,12 @@ public struct BookReaderView: View {
     let onEditAnnotation: ((Annotation) -> Void)?
     let onAnnotationsChanged: (() -> Void)?
     let makeNarrationSession: ((String, String, URL) -> NarrationSession)?
+    let hasSpeechKey: Bool
     let listenTrigger: Int
+#if os(macOS)
+    /// `(chapterTitle, displayTitle, chapterBody, folder)`
+    let onGenerateLocalAudio: ((String, String, String, URL) -> Void)?
+#endif
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var session: BookReadingSession
@@ -69,14 +74,20 @@ public struct BookReaderView: View {
                 onEditAnnotation: ((Annotation) -> Void)? = nil,
                 onAnnotationsChanged: (() -> Void)? = nil,
                 makeNarrationSession: ((String, String, URL) -> NarrationSession)? = nil,
+                hasSpeechKey: Bool = true,
                 listenTrigger: Int = 0,
+                onGenerateLocalAudio: ((String, String, String, URL) -> Void)? = nil,
                 onChanged: @escaping () -> Void) {
         self.url = url
         self.annotationsModel = annotationsModel
         self.onEditAnnotation = onEditAnnotation
         self.onAnnotationsChanged = onAnnotationsChanged
         self.makeNarrationSession = makeNarrationSession
+        self.hasSpeechKey = hasSpeechKey
         self.listenTrigger = listenTrigger
+#if os(macOS)
+        self.onGenerateLocalAudio = onGenerateLocalAudio
+#endif
         _session = State(initialValue: BookReadingSession(item: item, url: url, onChanged: onChanged))
         if let targetChapter = annotationsModel?.scrollTarget?.chapter,
            item.bookChapters.indices.contains(targetChapter) {
@@ -124,13 +135,19 @@ public struct BookReaderView: View {
             }
         }
         .toolbar {
-            if makeNarrationSession != nil, chapters.indices.contains(start.chapter) {
+            if makeNarrationSession != nil, chapters.indices.contains(start.chapter),
+               hasSpeechKey || currentChapterHasLocalNarration {
 #if os(iOS)
                 ToolbarItem(placement: .primaryAction) { listenButton }
 #else
                 ToolbarItem { listenButton }
 #endif
             }
+#if os(macOS)
+            if onGenerateLocalAudio != nil, chapters.indices.contains(start.chapter) {
+                ToolbarItem { generateLocalAudioButton }
+            }
+#endif
 #if os(iOS)
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -162,6 +179,15 @@ public struct BookReaderView: View {
 #endif
     }
 
+    private var currentChapterHasLocalNarration: Bool {
+        let chapters = session.item.bookChapters
+        guard chapters.indices.contains(start.chapter),
+              let folder = NarrationSession.folder(forBookChapter: chapters[start.chapter], itemFile: url) else {
+            return false
+        }
+        return NarrationSession.hasLocalNarration(in: folder)
+    }
+
     private var listenButton: some View {
         Button { listen() } label: {
             Label(narrationController.player?.state == .playing ? "Pause" : "Listen",
@@ -170,6 +196,25 @@ public struct BookReaderView: View {
         .disabled(loadedChapterIndex != start.chapter || loadedChapterBody == nil)
         .help("Listen to this chapter (⇧⌘L)")
     }
+
+#if os(macOS)
+    private var generateLocalAudioButton: some View {
+        Button {
+            let chapters = session.item.bookChapters
+            guard let onGenerateLocalAudio,
+                  chapters.indices.contains(start.chapter),
+                  loadedChapterIndex == start.chapter,
+                  let chapterBody = loadedChapterBody,
+                  let folder = NarrationSession.folder(forBookChapter: chapters[start.chapter], itemFile: url) else { return }
+            let chapter = chapters[start.chapter]
+            onGenerateLocalAudio(chapter.title, "\(session.item.title): \(chapter.title)", chapterBody, folder)
+        } label: {
+            Label("Generate Local Audio", systemImage: "waveform.badge.plus")
+        }
+        .disabled(loadedChapterIndex != start.chapter || loadedChapterBody == nil)
+        .help("Generate local Fish Audio narration for this chapter")
+    }
+#endif
 
     private var statusPicker: some View {
         Picker("Status", selection: Binding(get: { session.item.status }, set: markStatus)) {

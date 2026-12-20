@@ -56,7 +56,15 @@ struct DeepwellApp: App {
                     .keyboardShortcut("l", modifiers: [.command, .shift])
             }
         }
-        Settings { SettingsView(tagging: model.tagging, kindle: model.kindle, preferences: Preferences.shared, libraryFolder: model.libraryFolder) }
+        Settings {
+            SettingsView(
+                tagging: model.tagging,
+                kindle: model.kindle,
+                localNarration: model.localNarration,
+                preferences: Preferences.shared,
+                libraryFolder: model.libraryFolder
+            )
+        }
     }
 
     private func focus(_ p: Pane) { NotificationCenter.default.post(name: .deepwellFocusPane, object: p.rawValue) }

@@ -23,6 +23,8 @@ struct ReaderView: View {
     var index: LibraryIndex? = nil
     var initialAnnotationTarget: AnnotationScrollTarget? = nil
     var annotationsRevision: Int = 0
+    var onGenerateLocalAudio: ((Item, String, URL) -> Void)? = nil
+    var onGenerateLocalAudioForChapter: ((String, String, String, URL) -> Void)? = nil
     let onChanged: () -> Void
 
     enum Phase { case loading, ready(ItemDocument), failed(String) }
@@ -56,6 +58,9 @@ struct ReaderView: View {
         case .gemini: providerAvailability.hasGemini
         }
     }
+    private var hasLocalNarration: Bool {
+        NarrationSession.hasLocalNarration(in: NarrationSession.folder(forItemFile: url))
+    }
     private var speechKeys: APIKeyStore {
         switch speechProvider {
         case .openRouter: openRouter.keys
@@ -85,7 +90,7 @@ struct ReaderView: View {
                     annotationsModel: annotationsModel,
                     onEditAnnotation: { editingAnnotation = $0 },
                     onAnnotationsChanged: onChanged,
-                    makeNarrationSession: hasSpeechKey ? { chapterTitle, chapterBody, folder in
+                    makeNarrationSession: { chapterTitle, chapterBody, folder in
                         NarrationSession(
                             chapterTitle: chapterTitle,
                             chapterBody: chapterBody,
@@ -95,8 +100,10 @@ struct ReaderView: View {
                             keys: speechKeys,
                             transcriber: AppleSpeechTranscriber(locale: Locale(identifier: "en-US"))
                         )
-                    } : nil,
+                    },
+                    hasSpeechKey: hasSpeechKey,
                     listenTrigger: bookListenTrigger,
+                    onGenerateLocalAudio: onGenerateLocalAudioForChapter,
                     onChanged: onChanged
                 )
             case .ready(let doc) where doc.item.type == .youtube:
@@ -129,13 +136,21 @@ struct ReaderView: View {
                     .help("View highlights and notes for this article")
                 }
             }
-            if case .ready(let doc) = phase, canListen(doc), hasSpeechKey {
+            if case .ready(let doc) = phase, canListen(doc), hasSpeechKey || hasLocalNarration {
                 ToolbarItem {
                     Button { listen() } label: {
                         Label(narration?.state == .playing ? "Pause" : "Listen",
                               systemImage: narration?.state == .playing ? "pause.fill" : "headphones")
                     }
                     .help("Listen to this article (⇧⌘L)")
+                }
+            }
+            if case .ready(let doc) = phase, canListen(doc), let onGenerateLocalAudio {
+                ToolbarItem {
+                    Button { onGenerateLocalAudio(doc.item, doc.body, url) } label: {
+                        Label("Generate Local Audio", systemImage: "waveform.badge.plus")
+                    }
+                    .help("Generate local Fish Audio narration for this article")
                 }
             }
             if entry.item.type != .book {
@@ -187,10 +202,10 @@ struct ReaderView: View {
             .ayuTheme()
         }
         .onReceive(NotificationCenter.default.publisher(for: .deepwellListen)) { _ in
-            if case .ready(let doc) = phase, hasSpeechKey {
+            if case .ready(let doc) = phase {
                 if doc.item.type == .book {
                     bookListenTrigger += 1
-                } else if canListen(doc) {
+                } else if canListen(doc), hasSpeechKey || hasLocalNarration {
                     listen()
                 }
             }
