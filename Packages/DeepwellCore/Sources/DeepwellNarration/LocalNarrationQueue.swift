@@ -110,6 +110,23 @@ public enum LocalNarrationJobState: Equatable, Sendable {
         }
     }
 
+    /// Shared visual status indicator used by both the reader toolbar button and queue popover rows.
+    public enum StatusIndicator: Equatable, Sendable {
+        case queued
+        case active
+        case done
+        case failed
+    }
+
+    public var statusIndicator: StatusIndicator {
+        switch self {
+        case .queued: .queued
+        case .annotating, .rendering, .encoding: .active
+        case .done: .done
+        case .failed: .failed
+        }
+    }
+
     /// Short stage text suitable for compact toolbar controls.
     public var compactStatusText: String {
         switch self {
@@ -140,51 +157,51 @@ public struct LocalNarrationToolbarPresentation: Equatable, Sendable {
     }
 
     public var label: String
-    public var systemImage: String?
-    public var showsProgress: Bool
-    public var isError: Bool
-    public var isDone: Bool
+    public var indicator: LocalNarrationJobState.StatusIndicator?
     public var helpText: String
     public var action: Action
+
+    public var showsProgress: Bool {
+        indicator == .queued || indicator == .active
+    }
+
+    public var isError: Bool {
+        indicator == .failed
+    }
+
+    public var isDone: Bool {
+        indicator == .done
+    }
+
+    public var systemImage: String? {
+        switch indicator {
+        case nil: "waveform.badge.plus"
+        case .queued, .active: nil
+        case .done: "checkmark.circle.fill"
+        case .failed: "exclamationmark.triangle.fill"
+        }
+    }
 
     public init(item: LocalNarrationQueueItem?, subject: String = "article") {
         guard let item else {
             self.label = "Generate Local Audio"
-            self.systemImage = "waveform.badge.plus"
-            self.showsProgress = false
-            self.isError = false
-            self.isDone = false
+            self.indicator = nil
             self.helpText = "Generate local Fish Audio narration for this \(subject)"
             self.action = .generate
             return
         }
 
         self.label = item.state.compactStatusText
+        self.indicator = item.state.statusIndicator
         self.action = .openPopover
         switch item.state {
         case .queued:
-            self.systemImage = nil
-            self.showsProgress = true
-            self.isError = false
-            self.isDone = false
             self.helpText = "Queued for local audio generation. Click to view progress."
         case .annotating, .rendering, .encoding:
-            self.systemImage = nil
-            self.showsProgress = true
-            self.isError = false
-            self.isDone = false
             self.helpText = "\(item.state.statusText). Click to view local audio queue."
         case .done:
-            self.systemImage = "checkmark.circle.fill"
-            self.showsProgress = false
-            self.isError = false
-            self.isDone = true
             self.helpText = "Local audio is ready. Click to view queue details."
         case .failed(let message):
-            self.systemImage = "exclamationmark.triangle.fill"
-            self.showsProgress = false
-            self.isError = true
-            self.isDone = false
             self.helpText = "Local audio failed: \(message). Click to view details."
         }
     }
@@ -756,7 +773,7 @@ public final class LocalNarrationQueue {
             )
             try Task.checkCancellation()
 
-            let annotation = LocalWorkerAnnotationPayload(
+            let annotation = LocalNarrationAnnotationBundle(
                 sourceText: request.script.plainText,
                 annotatedText: annotationResult.annotatedText,
                 annotatorModel: annotationResult.annotatorModel,

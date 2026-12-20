@@ -93,7 +93,7 @@ public enum JSONValue: Codable, Equatable, Sendable {
 }
 
 /// Annotation bundle captured by Deepwell and persisted alongside worker audio and Fish settings.
-public struct LocalWorkerAnnotationPayload: Codable, Equatable, Sendable {
+public struct LocalNarrationAnnotationBundle: Codable, Equatable, Sendable {
     public var sourceText: String
     public var annotatedText: String
     public var annotatorModel: String
@@ -223,7 +223,7 @@ public enum LocalNarrationStore {
         estimatedDuration: Bool,
         model: String = LocalFishNarration.defaultModel,
         voice: String = LocalFishNarration.defaultVoice,
-        annotation: LocalWorkerAnnotationPayload,
+        annotation: LocalNarrationAnnotationBundle,
         to folder: URL,
         createdAt: Date = Date(),
         fileManager fm: FileManager = .default

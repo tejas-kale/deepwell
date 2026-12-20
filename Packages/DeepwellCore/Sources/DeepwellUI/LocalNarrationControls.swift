@@ -12,48 +12,59 @@ public struct LocalNarrationToolbarButton: View {
     public let disabled: Bool
     public let onGenerate: () -> Void
 
-    @State private var showPopover = false
+    @State private var internalShowPopover = false
+    private let externalShowPopover: Binding<Bool>?
 
     public init(
         queue: LocalNarrationQueue,
         folder: URL?,
         subject: String = "article",
         disabled: Bool = false,
+        popoverPresented: Binding<Bool>? = nil,
         onGenerate: @escaping () -> Void
     ) {
         self.queue = queue
         self.folder = folder
         self.subject = subject
         self.disabled = disabled
+        self.externalShowPopover = popoverPresented
         self.onGenerate = onGenerate
     }
 
-    private var queueItem: LocalNarrationQueueItem? {
+    private var showPopoverBinding: Binding<Bool> {
+        externalShowPopover ?? $internalShowPopover
+    }
+
+    var queueItem: LocalNarrationQueueItem? {
         guard let folder else { return nil }
         return queue.item(forFolder: folder)
     }
 
-    private var presentation: LocalNarrationToolbarPresentation {
+    var presentation: LocalNarrationToolbarPresentation {
         LocalNarrationToolbarPresentation(item: queueItem, subject: subject)
+    }
+
+    func triggerTap() {
+        let state = presentation
+        switch state.action {
+        case .generate:
+            guard !disabled else { return }
+            onGenerate()
+        case .openPopover:
+            showPopoverBinding.wrappedValue.toggle()
+        }
     }
 
     public var body: some View {
         let state = presentation
         Button {
-            switch state.action {
-            case .generate:
-                onGenerate()
-            case .openPopover:
-                showPopover.toggle()
-            }
+            triggerTap()
         } label: {
             HStack(spacing: 6) {
-                if state.showsProgress {
-                    ProgressView()
-                        .controlSize(.mini)
+                if let indicator = state.indicator {
+                    LocalNarrationStatusIcon(indicator: indicator, useSpinnerForQueued: true)
                 } else if let symbol = state.systemImage {
                     Image(systemName: symbol)
-                        .foregroundStyle(iconColor(for: state))
                 }
                 Text(state.label)
                     .foregroundStyle(state.isError ? AnyShapeStyle(Ayu.red) : AnyShapeStyle(.primary))
@@ -62,16 +73,36 @@ public struct LocalNarrationToolbarButton: View {
         }
         .disabled(state.action == .generate && disabled)
         .help(state.helpText)
-        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+        .popover(isPresented: showPopoverBinding, arrowEdge: .bottom) {
             LocalNarrationQueuePopover(queue: queue)
                 .ayuTheme()
         }
     }
+}
 
-    private func iconColor(for state: LocalNarrationToolbarPresentation) -> AnyShapeStyle {
-        if state.isError { return AnyShapeStyle(Ayu.red) }
-        if state.isDone { return AnyShapeStyle(Color.green) }
-        return AnyShapeStyle(.primary)
+/// Shared status icon rendered by both the reader toolbar button and rows in `LocalNarrationQueuePopover`.
+struct LocalNarrationStatusIcon: View {
+    let indicator: LocalNarrationJobState.StatusIndicator
+    var useSpinnerForQueued: Bool = false
+
+    var body: some View {
+        switch indicator {
+        case .queued:
+            if useSpinnerForQueued {
+                ProgressView().controlSize(.mini)
+            } else {
+                Image(systemName: "clock")
+                    .foregroundStyle(.secondary)
+            }
+        case .active:
+            ProgressView().controlSize(.mini)
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Ayu.red)
+        }
     }
 }
 
@@ -148,7 +179,7 @@ private struct LocalNarrationQueueRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            statusIcon
+            LocalNarrationStatusIcon(indicator: item.state.statusIndicator)
                 .frame(width: 16, height: 16)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
@@ -173,25 +204,7 @@ private struct LocalNarrationQueueRow: View {
     }
 
     private var isFailed: Bool {
-        if case .failed = item.state { return true }
-        return false
-    }
-
-    @ViewBuilder
-    private var statusIcon: some View {
-        switch item.state {
-        case .queued:
-            Image(systemName: "clock")
-                .foregroundStyle(.secondary)
-        case .annotating, .rendering, .encoding:
-            ProgressView().controlSize(.mini)
-        case .done:
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-        case .failed:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Ayu.red)
-        }
+        item.state.statusIndicator == .failed
     }
 }
 #endif
