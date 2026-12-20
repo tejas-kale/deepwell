@@ -20,6 +20,8 @@ public enum NarrationError: Error, Equatable, LocalizedError {
     case api(SpeechProvider, Int, String)
     case badResponse(String)
     case network(String)
+    /// Local Fish Audio narration is in the manifest but its audio file has not finished syncing from iCloud yet.
+    case localAudioUnavailable(String)
 
     public var errorDescription: String? {
         switch self {
@@ -28,13 +30,14 @@ public enum NarrationError: Error, Equatable, LocalizedError {
         case .api(let p, let s, let m): "\(p.displayName) error \(s)\(m.isEmpty ? "" : ": \(m)")"
         case .badResponse(let m): "Unexpected speech reply: \(m)"
         case .network(let m): "Network error: \(m)"
+        case .localAudioUnavailable(let m): "Local audio is still downloading from iCloud: \(m)"
         }
     }
 
     var isRetryable: Bool {
         switch self {
         case .api(_, let s, _): s == 429 || s >= 500
-        case .network: true
+        case .network, .localAudioUnavailable: true
         default: false
         }
     }

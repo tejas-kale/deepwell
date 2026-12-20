@@ -21,8 +21,14 @@ struct RootView: View {
                         localNarration: model.localNarration,
                         onGenerateLocalAudio: { model.enqueueLocalAudio(entries: $0) },
                         onGenerateLocalAudioForItem: { item, body, url in model.enqueueLocalAudio(item: item, body: body, itemURL: url) },
-                        onGenerateLocalAudioForChapter: { itemID, title, body, folder in
-                            model.enqueueLocalAudio(itemID: itemID, chapterTitle: title, chapterBody: body, folder: folder)
+                        onGenerateLocalAudioForChapter: { itemID, chapterTitle, displayTitle, body, folder in
+                            model.enqueueLocalAudio(
+                                itemID: itemID,
+                                chapterTitle: chapterTitle,
+                                displayTitle: displayTitle,
+                                chapterBody: body,
+                                folder: folder
+                            )
                         },
                         onClearNarration: { model.clearNarration(entries: $0) },
                         columns: $model.columnVisibility

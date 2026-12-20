@@ -24,7 +24,7 @@ struct ReaderView: View {
     var initialAnnotationTarget: AnnotationScrollTarget? = nil
     var annotationsRevision: Int = 0
     var onGenerateLocalAudio: ((Item, String, URL) -> Void)? = nil
-    var onGenerateLocalAudioForChapter: ((String, String, URL) -> Void)? = nil
+    var onGenerateLocalAudioForChapter: ((String, String, String, URL) -> Void)? = nil
     let onChanged: () -> Void
 
     enum Phase { case loading, ready(ItemDocument), failed(String) }

@@ -40,7 +40,7 @@ struct LibraryView: View {
     let localNarration: LocalNarrationQueue
     let onGenerateLocalAudio: ([IndexedItem]) -> Void
     let onGenerateLocalAudioForItem: (Item, String, URL) -> Void
-    let onGenerateLocalAudioForChapter: (String, String, String, URL) -> Void
+    let onGenerateLocalAudioForChapter: (String, String, String, String, URL) -> Void
     let onClearNarration: ([IndexedItem]) -> Void
 
     /// The model is made by `AppModel`, never here: this `init` runs on every redraw of `RootView`.
@@ -51,7 +51,7 @@ struct LibraryView: View {
         localNarration: LocalNarrationQueue,
         onGenerateLocalAudio: @escaping ([IndexedItem]) -> Void,
         onGenerateLocalAudioForItem: @escaping (Item, String, URL) -> Void,
-        onGenerateLocalAudioForChapter: @escaping (String, String, String, URL) -> Void,
+        onGenerateLocalAudioForChapter: @escaping (String, String, String, String, URL) -> Void,
         onClearNarration: @escaping ([IndexedItem]) -> Void,
         columns: Binding<NavigationSplitViewVisibility>
     ) {
@@ -166,7 +166,8 @@ struct LibraryView: View {
                                      reviewing: $reviewingFocus, onGenerateLocalAudio: onGenerateLocalAudio, pane: $pane)
                         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 } else {
-                    ItemList(model: model, selection: $selection, onGenerateLocalAudio: onGenerateLocalAudio,
+                    ItemList(model: model, selection: $selection, localNarration: localNarration,
+                             onGenerateLocalAudio: onGenerateLocalAudio,
                              onClearNarration: onClearNarration, pane: $pane)
                         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all captures")
                 }
@@ -184,8 +185,8 @@ struct LibraryView: View {
                         onGenerateLocalAudio: { item, body, url in
                             onGenerateLocalAudioForItem(item, body, url)
                         },
-                        onGenerateLocalAudioForChapter: { title, body, folder in
-                            onGenerateLocalAudioForChapter("\(entry.item.id):\(folder.lastPathComponent)", title, body, folder)
+                        onGenerateLocalAudioForChapter: { chapterTitle, displayTitle, body, folder in
+                            onGenerateLocalAudioForChapter("\(entry.item.id):\(folder.lastPathComponent)", chapterTitle, displayTitle, body, folder)
                         }
                     ) { model.scheduleSync() }
                         .id(entry.relativePath)
@@ -397,6 +398,7 @@ extension ItemStatus {
 private struct ItemList: View {
     let model: LibraryModel
     @Binding var selection: String?
+    let localNarration: LocalNarrationQueue
     let onGenerateLocalAudio: ([IndexedItem]) -> Void
     let onClearNarration: ([IndexedItem]) -> Void
     var pane: FocusState<Pane?>.Binding
@@ -410,8 +412,7 @@ private struct ItemList: View {
     private func narratableEntries(for paths: Set<String>) -> [IndexedItem] {
         // Preserve list order so multi-select queues items in the order shown in the list.
         model.items.filter { entry in
-            paths.contains(entry.relativePath) &&
-            (entry.item.type == .article || entry.item.type == .magazineArticle || entry.item.type == .book)
+            paths.contains(entry.relativePath) && LocalFishNarration.isNarratable(entry.item.type)
         }
     }
 
@@ -457,6 +458,8 @@ private struct ItemList: View {
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             presenting: deleting) { entry in
             Button("Delete", role: .destructive) {
+                let folders = LocalNarrationQueue.narrationFolders(for: [entry], libraryFolder: model.folder)
+                localNarration.cancel(folders: folders)
                 if selection == entry.relativePath { selection = nil }
                 selectedPaths.remove(entry.relativePath)
                 model.delete(entry)

@@ -123,8 +123,13 @@ enum WordAligner {
     }
 
     /// Longest common subsequence under `similar`: index pairs (script unit, heard word), in order.
+    /// Uses exact LCS for short chunks and a banded diagonal window for long recordings so memory and time stay O(N).
     private static func lcsAlign(_ a: [String], _ b: [String]) -> [(Int, Int)] {
         let n = a.count, m = b.count
+        guard n > 0, m > 0 else { return [] }
+        if n * m > 250_000 {
+            return bandedLCSAlign(a, b, halfWidth: 64)
+        }
         var dp = [[Int32]](repeating: [Int32](repeating: 0, count: m + 1), count: n + 1)
         for i in stride(from: n - 1, through: 0, by: -1) {
             for j in stride(from: m - 1, through: 0, by: -1) {
@@ -136,6 +141,54 @@ enum WordAligner {
         while i < n && j < m {
             if similar(a[i], b[j]) && dp[i][j] == dp[i + 1][j + 1] + 1 { out.append((i, j)); i += 1; j += 1 }
             else if dp[i + 1][j] >= dp[i][j + 1] { i += 1 } else { j += 1 }
+        }
+        return out
+    }
+
+    /// Banded LCS around the proportional diagonal: O(n * halfWidth) time and memory for long single-file narrations.
+    private static func bandedLCSAlign(_ a: [String], _ b: [String], halfWidth: Int) -> [(Int, Int)] {
+        let n = a.count, m = b.count
+        let band = 2 * halfWidth + 1
+        var dp = [Int32](repeating: 0, count: (n + 1) * band)
+
+        @inline(__always)
+        func center(_ i: Int) -> Int { (i * m) / max(1, n) }
+
+        @inline(__always)
+        func value(_ i: Int, _ j: Int) -> Int32 {
+            guard i < n, j < m else { return 0 }
+            let offset = j - center(i) + halfWidth
+            guard offset >= 0 && offset < band else { return 0 }
+            return dp[i * band + offset]
+        }
+
+        for i in stride(from: n - 1, through: 0, by: -1) {
+            let c = center(i)
+            let jLo = max(0, c - halfWidth)
+            let jHi = min(m - 1, c + halfWidth)
+            guard jLo <= jHi else { continue }
+            for j in stride(from: jHi, through: jLo, by: -1) {
+                let offset = j - c + halfWidth
+                dp[i * band + offset] = similar(a[i], b[j])
+                    ? value(i + 1, j + 1) + 1
+                    : max(value(i + 1, j), value(i, j + 1))
+            }
+        }
+
+        var out: [(Int, Int)] = []
+        var i = 0, j = 0
+        while i < n && j < m {
+            let c = center(i)
+            if j < c - halfWidth { j = c - halfWidth; continue }
+            if j > c + halfWidth { i += 1; continue }
+            if similar(a[i], b[j]) && value(i, j) == value(i + 1, j + 1) + 1 {
+                out.append((i, j))
+                i += 1; j += 1
+            } else if value(i + 1, j) >= value(i, j + 1) {
+                i += 1
+            } else {
+                j += 1
+            }
         }
         return out
     }

@@ -1,5 +1,7 @@
 import Foundation
+import DeepwellModel
 import DeepwellLibrary
+import DeepwellIndex
 
 /// Identifiers and defaults for Mac-generated local Fish Audio narrations.
 public enum LocalFishNarration {
@@ -11,6 +13,11 @@ public enum LocalFishNarration {
     /// True when `model` identifies a pre-generated local Fish Audio narration in a manifest.
     public static func isLocalModel(_ model: String) -> Bool {
         model.lowercased().hasPrefix(modelPrefix)
+    }
+
+    /// True when an item type supports local Fish Audio generation (articles, magazine articles, and books).
+    public static func isNarratable(_ type: ItemType) -> Bool {
+        type == .article || type == .magazineArticle || type == .book
     }
 
     /// Normalises a worker-reported model identifier into a `local/fish-audio...` manifest tag.
@@ -120,11 +127,24 @@ public struct LocalWorkerAnnotationPayload: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sourceText = try c.decodeIfPresent(String.self, forKey: .sourceText) ?? ""
-        annotatedText = try c.decodeIfPresent(String.self, forKey: .annotatedText) ?? ""
-        annotatorModel = try c.decodeIfPresent(String.self, forKey: .annotatorModel) ?? ""
-        promptVersion = try c.decodeIfPresent(String.self, forKey: .promptVersion) ?? ""
+        annotatedText = try c.decode(String.self, forKey: .annotatedText)
+        annotatorModel = try c.decode(String.self, forKey: .annotatorModel)
+        promptVersion = try c.decode(String.self, forKey: .promptVersion)
         fishSettings = try c.decodeIfPresent([String: JSONValue].self, forKey: .fishSettings) ?? [:]
         fallbackParagraphs = try c.decodeIfPresent([Int].self, forKey: .fallbackParagraphs) ?? []
+    }
+
+    /// Validates that required golden-set fields are non-empty.
+    public func validate() throws {
+        if annotatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw LocalWorkerError.badResponse("missing annotated_text in worker response")
+        }
+        if annotatorModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw LocalWorkerError.badResponse("missing annotator_model in worker response")
+        }
+        if promptVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw LocalWorkerError.badResponse("missing prompt_version in worker response")
+        }
     }
 }
 
@@ -169,9 +189,9 @@ public struct LocalNarrationMetadata: Codable, Equatable, Sendable {
 
 /// Persists completed local Fish Audio outputs and golden-set artefacts atomically into `<item>.narration/`.
 public enum LocalNarrationStore {
-    /// Writes compressed audio, `manifest.json`, and all four golden-set files into `folder`.
-    /// If `annotated.editable.txt` already contains human edits (differs from the previous `annotated.gemini.txt`),
-    /// those edits are preserved untouched while `annotated.gemini.txt` is updated with the fresh Gemini output.
+    /// Validates and stages all outputs before committing them into `folder`.
+    /// If `annotated.editable.txt` (or its iCloud placeholder) already exists and cannot be verified to equal the
+    /// previous `annotated.gemini.txt`, it is preserved untouched while `annotated.gemini.txt` is updated.
     public static func writeCompleted(
         script: NarrationScript,
         audioData: Data,
@@ -185,33 +205,41 @@ public enum LocalNarrationStore {
         createdAt: Date = Date(),
         fileManager fm: FileManager = .default
     ) throws {
-        guard let chunk = script.chunks.first else { return }
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard let chunk = script.chunks.first else {
+            throw LocalWorkerError.badResponse("empty narration script")
+        }
+        guard !audioData.isEmpty, duration > 0 else {
+            throw LocalWorkerError.badResponse("audio is empty or has invalid duration")
+        }
+        try annotation.validate()
 
         let cleanExt = fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-        let ext = cleanExt.isEmpty ? "m4a" : cleanExt
+        let ext = (cleanExt == "mp3" || cleanExt == "m4a") ? cleanExt : "m4a"
         let audioFileName = "\(chunk.key.prefix(20)).\(ext)"
-        let audioURL = folder.appendingPathComponent(audioFileName)
-        try audioData.write(to: audioURL, options: .atomic)
 
-        // Preserve manually edited annotations if the user already modified annotated.editable.txt.
+        // Inspect existing editable file before mutating anything in `folder`.
         let geminiURL = folder.appendingPathComponent(LocalNarrationArtefacts.geminiAnnotatedText)
         let editableURL = folder.appendingPathComponent(LocalNarrationArtefacts.editableAnnotatedText)
-        let previousGemini = try? String(contentsOf: geminiURL, encoding: .utf8)
-        let existingEditable = try? String(contentsOf: editableURL, encoding: .utf8)
-        let hasHumanEdits: Bool = {
-            guard let existingEditable else { return false }
-            guard let previousGemini else { return !existingEditable.isEmpty }
-            return existingEditable != previousGemini
-        }()
+        let editablePlaceholderURL = ICloudPlaceholder.placeholderURL(forReal: editableURL)
+        let editableExistsOnDisk = fm.fileExists(atPath: editableURL.path) || fm.fileExists(atPath: editablePlaceholderURL.path)
 
-        let sourceText = annotation.sourceText.isEmpty ? script.plainText : annotation.sourceText
-        try Data(sourceText.utf8).write(to: folder.appendingPathComponent(LocalNarrationArtefacts.sourceText), options: .atomic)
-        try Data(annotation.annotatedText.utf8).write(to: geminiURL, options: .atomic)
-        if !hasHumanEdits {
-            try Data(annotation.annotatedText.utf8).write(to: editableURL, options: .atomic)
+        let hasHumanEdits: Bool
+        if editableExistsOnDisk {
+            // Preserve the editable file whenever its contents cannot be verified identical to previous Gemini output.
+            if let existingEditable = try? String(contentsOf: editableURL, encoding: .utf8),
+               let previousGemini = try? String(contentsOf: geminiURL, encoding: .utf8),
+               existingEditable == previousGemini {
+                hasHumanEdits = false
+            } else {
+                hasHumanEdits = true
+            }
+        } else {
+            hasHumanEdits = false
         }
 
+        let sourceText = annotation.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? script.plainText
+            : annotation.sourceText
         let metadata = LocalNarrationMetadata(
             annotatorModel: annotation.annotatorModel,
             promptVersion: annotation.promptVersion,
@@ -222,9 +250,7 @@ public enum LocalNarrationStore {
             preservedEditedAnnotations: hasHumanEdits
         )
         let metaData = try JSONEncoder.narration.encode(metadata)
-        try metaData.write(to: folder.appendingPathComponent(LocalNarrationArtefacts.metadataJSON), options: .atomic)
 
-        // Write manifest via CoordinatedFile so iCloud sync stays consistent with other devices.
         let words = Array(script.words[chunk.words])
         let starts = WordAligner.proportional(words, duration: duration)
         let chunkRec = NarrationManifest.Chunk(
@@ -234,7 +260,6 @@ public enum LocalNarrationStore {
             aligned: false,
             estimated: estimatedDuration ? true : nil
         )
-        let manifestURL = folder.appendingPathComponent(NarrationSession.manifestName)
         let newManifest = NarrationManifest(
             model: model,
             voice: voice,
@@ -242,6 +267,32 @@ public enum LocalNarrationStore {
             position: nil,
             updatedAt: createdAt
         )
+        // Validate manifest encoding before mutating the folder.
+        _ = try JSONEncoder.narration.encode(newManifest)
+
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        // Stage the new audio file first so a write failure never leaves new audio paired with old metadata/manifest.
+        let stagingAudioURL = folder.appendingPathComponent(".staging-\(UUID().uuidString).\(ext)")
+        defer { try? fm.removeItem(at: stagingAudioURL) }
+        try audioData.write(to: stagingAudioURL, options: .atomic)
+
+        try Data(sourceText.utf8).write(to: folder.appendingPathComponent(LocalNarrationArtefacts.sourceText), options: .atomic)
+        try Data(annotation.annotatedText.utf8).write(to: geminiURL, options: .atomic)
+        if !hasHumanEdits {
+            try Data(annotation.annotatedText.utf8).write(to: editableURL, options: .atomic)
+        }
+        try metaData.write(to: folder.appendingPathComponent(LocalNarrationArtefacts.metadataJSON), options: .atomic)
+
+        // Atomically replace the final audio file and commit manifest.json last.
+        let audioURL = folder.appendingPathComponent(audioFileName)
+        if fm.fileExists(atPath: audioURL.path) {
+            _ = try fm.replaceItemAt(audioURL, withItemAt: stagingAudioURL)
+        } else {
+            try fm.moveItem(at: stagingAudioURL, to: audioURL)
+        }
+
+        let manifestURL = folder.appendingPathComponent(NarrationSession.manifestName)
         try CoordinatedFile.updateData(manifestURL) { data in
             var merged = newManifest
             if let data,

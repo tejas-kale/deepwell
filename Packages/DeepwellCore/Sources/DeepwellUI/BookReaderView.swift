@@ -56,7 +56,8 @@ public struct BookReaderView: View {
     let hasSpeechKey: Bool
     let listenTrigger: Int
 #if os(macOS)
-    let onGenerateLocalAudio: ((String, String, URL) -> Void)?
+    /// `(chapterTitle, displayTitle, chapterBody, folder)`
+    let onGenerateLocalAudio: ((String, String, String, URL) -> Void)?
 #endif
 
     @Environment(\.scenePhase) private var scenePhase
@@ -75,7 +76,7 @@ public struct BookReaderView: View {
                 makeNarrationSession: ((String, String, URL) -> NarrationSession)? = nil,
                 hasSpeechKey: Bool = true,
                 listenTrigger: Int = 0,
-                onGenerateLocalAudio: ((String, String, URL) -> Void)? = nil,
+                onGenerateLocalAudio: ((String, String, String, URL) -> Void)? = nil,
                 onChanged: @escaping () -> Void) {
         self.url = url
         self.annotationsModel = annotationsModel
@@ -205,7 +206,8 @@ public struct BookReaderView: View {
                   loadedChapterIndex == start.chapter,
                   let chapterBody = loadedChapterBody,
                   let folder = NarrationSession.folder(forBookChapter: chapters[start.chapter], itemFile: url) else { return }
-            onGenerateLocalAudio("\(session.item.title): \(chapters[start.chapter].title)", chapterBody, folder)
+            let chapter = chapters[start.chapter]
+            onGenerateLocalAudio(chapter.title, "\(session.item.title): \(chapter.title)", chapterBody, folder)
         } label: {
             Label("Generate Local Audio", systemImage: "waveform.badge.plus")
         }

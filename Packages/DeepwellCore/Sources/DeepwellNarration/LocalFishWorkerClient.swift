@@ -88,7 +88,7 @@ public struct LocalWorkerJobStatus: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         jobID = try c.decodeIfPresent(String.self, forKey: .jobID) ?? ""
-        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "queued"
+        status = try c.decode(String.self, forKey: .status)
         completedParagraphs = try c.decodeIfPresent(Int.self, forKey: .completedParagraphs) ?? 0
         totalParagraphs = try c.decodeIfPresent(Int.self, forKey: .totalParagraphs) ?? 0
         error = try c.decodeIfPresent(String.self, forKey: .error)
@@ -102,6 +102,7 @@ public struct LocalWorkerJobStatus: Codable, Equatable, Sendable {
 /// Errors returned when talking to the local Fish Audio HTTP worker.
 public enum LocalWorkerError: Error, Equatable, LocalizedError {
     case invalidURL(String)
+    case nonLoopbackURL(String)
     case unreachable(URL)
     case http(Int, String)
     case jobFailed(String)
@@ -111,6 +112,8 @@ public enum LocalWorkerError: Error, Equatable, LocalizedError {
         switch self {
         case .invalidURL(let raw):
             return "Invalid local worker URL: \(raw). Check Settings → Listen."
+        case .nonLoopbackURL(let raw):
+            return "Local worker URL must use localhost or 127.0.0.1 (got \(raw)). Check Settings → Listen."
         case .unreachable(let url):
             return "Cannot reach the local Fish Audio worker at \(url.absoluteString). Check that the LaunchAgent is running and the URL in Settings is right."
         case .http(let status, let detail):
@@ -123,14 +126,59 @@ public enum LocalWorkerError: Error, Equatable, LocalizedError {
     }
 }
 
+/// HTTPTransport that refuses HTTP redirects to non-loopback hosts, keeping article text and downloads strictly local.
+public final class LoopbackURLSessionTransport: NSObject, HTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
+    private lazy var session: URLSession = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+
+    public override init() { super.init() }
+
+    public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        guard let url = request.url, LocalFishWorkerClient.isLoopbackURL(url) else {
+            throw LocalWorkerError.nonLoopbackURL(request.url?.absoluteString ?? "")
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw LocalWorkerError.badResponse("non-HTTP response")
+        }
+        return (data, http)
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let url = request.url, LocalFishWorkerClient.isLoopbackURL(url) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
+    }
+}
+
 /// HTTP client for the isolated Fish Audio Drama 3 localhost worker (`tts-playground`).
 public struct LocalFishWorkerClient: Sendable {
     public let baseURL: URL
     public let transport: HTTPTransport
 
-    public init(baseURL: URL, transport: HTTPTransport = URLSessionTransport()) {
+    public init(baseURL: URL, transport: HTTPTransport = LoopbackURLSessionTransport()) {
         self.baseURL = baseURL
         self.transport = transport
+    }
+
+    /// True only for loopback hosts (`localhost`, `127.0.0.1`, `::1`).
+    public static func isLoopbackHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        return lower == "localhost" || lower == "127.0.0.1" || lower == "::1" || lower == "[::1]"
+    }
+
+    public static func isLoopbackURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host else { return false }
+        return isLoopbackHost(host)
     }
 
     public static func parseBaseURL(_ raw: String) throws -> URL {
@@ -141,6 +189,9 @@ public struct LocalFishWorkerClient: Sendable {
               (scheme == "http" || scheme == "https"),
               let host = url.host, !host.isEmpty else {
             throw LocalWorkerError.invalidURL(raw)
+        }
+        guard isLoopbackHost(host) else {
+            throw LocalWorkerError.nonLoopbackURL(raw)
         }
         return url
     }
@@ -195,19 +246,23 @@ public struct LocalFishWorkerClient: Sendable {
 
     public func downloadAudio(jobID: String, audioURL: String?, fallbackFormat: String?) async throws -> (data: Data, fileExtension: String) {
         let encoded = jobID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? jobID
-        let url = resolve(pathOrURL: audioURL) ?? endpoint("jobs/\(encoded)/audio")
+        let url = try resolve(pathOrURL: audioURL) ?? endpoint("jobs/\(encoded)/audio")
         var req = URLRequest(url: url, timeoutInterval: 120)
         req.httpMethod = "GET"
         let (data, resp) = try await send(req)
         try ensureOK(resp, data: data)
         guard !data.isEmpty else { throw LocalWorkerError.badResponse("empty audio file") }
-        let ext = Self.fileExtension(contentType: resp.value(forHTTPHeaderField: "Content-Type"), fallbackFormat: fallbackFormat)
+        let ext = try Self.validatedAudioExtension(
+            data: data,
+            contentType: resp.value(forHTTPHeaderField: "Content-Type"),
+            fallbackFormat: fallbackFormat
+        )
         return (data, ext)
     }
 
     public func downloadAnnotation(jobID: String, annotationURL: String?) async throws -> LocalWorkerAnnotationPayload {
         let encoded = jobID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? jobID
-        let url = resolve(pathOrURL: annotationURL) ?? endpoint("jobs/\(encoded)/annotation")
+        let url = try resolve(pathOrURL: annotationURL) ?? endpoint("jobs/\(encoded)/annotation")
         var req = URLRequest(url: url, timeoutInterval: 30)
         req.httpMethod = "GET"
         let (data, resp) = try await send(req)
@@ -235,19 +290,27 @@ public struct LocalFishWorkerClient: Sendable {
         return comps.url ?? baseURL.appendingPathComponent(path)
     }
 
-    private func resolve(pathOrURL: String?) -> URL? {
+    private func resolve(pathOrURL: String?) throws -> URL? {
         guard let raw = pathOrURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        if raw.hasPrefix("http://") || raw.hasPrefix("https://") {
-            return URL(string: raw)
+        if raw.contains("://") {
+            guard let url = URL(string: raw), Self.isLoopbackURL(url) else {
+                throw LocalWorkerError.nonLoopbackURL(raw)
+            }
+            return url
         }
         return endpoint(raw)
     }
 
     private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        if let url = request.url, !Self.isLoopbackURL(url) {
+            throw LocalWorkerError.nonLoopbackURL(url.absoluteString)
+        }
         do {
             return try await transport.send(request)
         } catch is CancellationError {
             throw CancellationError()
+        } catch let e as LocalWorkerError {
+            throw e
         } catch {
             throw LocalWorkerError.unreachable(baseURL)
         }
@@ -267,16 +330,24 @@ public struct LocalFishWorkerClient: Sendable {
         return ""
     }
 
-    private static func fileExtension(contentType: String?, fallbackFormat: String?) -> String {
+    /// Validates that the downloaded payload is a compressed MP3 or M4A audio file (by container header / MIME type).
+    static func validatedAudioExtension(data: Data, contentType: String?, fallbackFormat: String?) throws -> String {
+        let isMP4Box = data.count >= 8 && data[4..<8] == Data("ftyp".utf8)
+        let isID3 = data.count >= 3 && data[0..<3] == Data("ID3".utf8)
+        let isMP3Sync = data.count >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0
+
+        if isMP4Box { return "m4a" }
+        if isID3 || isMP3Sync { return "mp3" }
+
         let mime = (contentType ?? "").lowercased()
-        if mime.hasPrefix("audio/mpeg") || mime.hasPrefix("audio/mp3") { return "mp3" }
-        if mime.hasPrefix("audio/mp4") || mime.hasPrefix("audio/m4a") || mime.hasPrefix("audio/aac") || mime.hasPrefix("audio/x-m4a") {
-            return "m4a"
+        let fmt = fallbackFormat?.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        if (mime.hasPrefix("audio/mpeg") || mime.hasPrefix("audio/mp3")) && (fmt == nil || fmt == "mp3") {
+            throw LocalWorkerError.badResponse("audio payload is not valid MP3 data")
         }
-        if let fmt = fallbackFormat?.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(),
-           fmt == "mp3" || fmt == "m4a" {
-            return fmt
+        if (mime.hasPrefix("audio/mp4") || mime.hasPrefix("audio/m4a") || mime.hasPrefix("audio/aac") || mime.hasPrefix("audio/x-m4a"))
+            && (fmt == nil || fmt == "m4a") {
+            throw LocalWorkerError.badResponse("audio payload is not valid M4A data")
         }
-        return "m4a"
+        throw LocalWorkerError.badResponse("unsupported or invalid audio format (\(mime.isEmpty ? "unknown" : mime))")
     }
 }

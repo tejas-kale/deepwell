@@ -92,9 +92,20 @@ struct NarrationManifest: Codable, Equatable {
 
     /// What to write when `disk` is what another device (or an earlier session) left in the file: with the same model
     /// and voice, chunks the other side made for this script are kept (a word-aligned copy beats an estimate), and the
-    /// newer position wins. With a different model or voice, `local` replaces it, as before ticket 17.
+    /// newer position wins. If `disk` holds a pre-generated local Fish Audio narration and `local` is a cloud session,
+    /// `disk` is preserved (adopting a newer position if any) so automatic cloud saves never overwrite local Fish audio.
+    /// Otherwise with a different model or voice, `local` replaces it, as before ticket 17.
     static func merged(local: NarrationManifest, disk: NarrationManifest?, keys: Set<String>) -> NarrationManifest {
-        guard let disk, disk.model == local.model, disk.voice == local.voice else { return local }
+        guard let disk else { return local }
+        if LocalFishNarration.isLocalModel(disk.model) && !LocalFishNarration.isLocalModel(local.model) {
+            var preserved = disk
+            if local.position != nil, disk.position == nil || local.positionTime > disk.positionTime {
+                preserved.position = local.position
+                if preserved.position?.at == nil { preserved.position?.at = local.updatedAt.timeIntervalSince1970 }
+            }
+            return preserved
+        }
+        guard disk.model == local.model, disk.voice == local.voice else { return local }
         var out = local
         for (key, d) in disk.chunks where keys.contains(key) {
             if let l = out.chunks[key] {
@@ -232,13 +243,14 @@ public final class NarrationSession {
             if let m = try? JSONDecoder.narration.decode(NarrationManifest.self, from: data) {
                 if preferLocalNarration, LocalFishNarration.isLocalModel(m.model) {
                     let localScript = script.forLocalFish(model: m.model, voice: m.voice)
-                    let isComplete = !localScript.chunks.isEmpty && localScript.chunks.allSatisfy { c in
+                    let matchesScript = !localScript.chunks.isEmpty && localScript.chunks.allSatisfy { c in
                         guard let rec = m.chunks[c.key] else { return false }
-                        return rec.starts.count == c.words.count && exists(rec.file)
+                        return rec.starts.count == c.words.count
                     }
-                    if isComplete {
+                    if matchesScript {
+                        // Preserve the local Fish manifest even if its audio file or placeholder is still syncing via iCloud.
                         script = localScript
-                        statuses = Array(repeating: .ready, count: localScript.chunks.count)
+                        statuses = Array(repeating: .missing, count: localScript.chunks.count)
                         manifest = m
                         isUsingLocalNarration = true
                     } else {
@@ -314,8 +326,19 @@ public final class NarrationSession {
                 alignIfNeeded(index)
                 return PreparedChunk(index: index, file: url, duration: rec.duration, starts: rec.starts)
             } catch {
+                if isUsingLocalNarration {
+                    // Never fall through to cloud TTS or erase the Fish manifest record when iCloud download fails.
+                    let localError = NarrationError.localAudioUnavailable(error.localizedDescription)
+                    statuses[index] = .failed(localError.errorDescription ?? localError.localizedDescription)
+                    throw localError
+                }
                 manifest.chunks[chunk.key] = nil   // could not download: generate again
             }
+        }
+        if isUsingLocalNarration {
+            let localError = NarrationError.localAudioUnavailable("audio file has not synced to this device yet")
+            statuses[index] = .failed(localError.errorDescription ?? localError.localizedDescription)
+            throw localError
         }
         statuses[index] = .generating
         do {
@@ -411,13 +434,16 @@ public final class NarrationSession {
         alignTried.insert(chunk.key)
         let url = fileURL(rec.file)
         let words = Array(script.words[chunk.words])
+        let duration = rec.duration
         let previous = lastAlignment   // one recognition at a time, in the order chunks were prepared
         let task = Task {
             await previous?.value
             defer { aligning[index] = nil }
-            guard let heard = try? await transcriber.transcribe(audioFile: url, progress: { _ in }),
-                  let starts = WordAligner.align(words, recognised: heard, duration: rec.duration),
-                  var current = manifest.chunks[chunk.key] else { return }
+            guard let heard = try? await transcriber.transcribe(audioFile: url, progress: { _ in }) else { return }
+            let starts = await Task.detached(priority: .utility) {
+                WordAligner.align(words, recognised: heard, duration: duration)
+            }.value
+            guard let starts, var current = manifest.chunks[chunk.key] else { return }
             current.starts = starts
             current.aligned = true
             current.alignVersion = WordAligner.version

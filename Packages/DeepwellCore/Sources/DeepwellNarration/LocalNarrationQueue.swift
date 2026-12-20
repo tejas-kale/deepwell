@@ -1,12 +1,15 @@
 import Foundation
 import Observation
 import DeepwellModel
+import DeepwellLibrary
+import DeepwellIndex
 import DeepwellTagging
 
 /// A request to generate local Fish Audio narration for one article, magazine article, or book chapter.
 public struct LocalNarrationJobRequest: Identifiable, Equatable, Sendable {
     public var id: UUID
     public var itemID: String
+    /// Display title shown in the queue UI and sent as metadata to the worker.
     public var title: String
     public var folder: URL
     public var script: NarrationScript
@@ -36,10 +39,13 @@ public struct LocalNarrationJobRequest: Identifiable, Equatable, Sendable {
         return LocalNarrationJobRequest(id: id, itemID: item.id, title: item.title, folder: folder, script: script)
     }
 
+    /// Builds a book chapter request. `chapterTitle` must match `chapter.title` used during playback so the
+    /// manifest chunk key matches; `displayTitle` (optional) is shown in the queue UI.
     public static func chapter(
         id: UUID = UUID(),
         itemID: String,
         chapterTitle: String,
+        displayTitle: String? = nil,
         chapterBody: String,
         folder: URL,
         pronunciations: [String: String]
@@ -51,7 +57,13 @@ public struct LocalNarrationJobRequest: Identifiable, Equatable, Sendable {
             model: LocalFishNarration.defaultModel,
             voice: LocalFishNarration.defaultVoice
         )
-        return LocalNarrationJobRequest(id: id, itemID: itemID, title: chapterTitle, folder: folder, script: script)
+        return LocalNarrationJobRequest(
+            id: id,
+            itemID: itemID,
+            title: displayTitle ?? chapterTitle,
+            folder: folder,
+            script: script
+        )
     }
 }
 
@@ -117,7 +129,15 @@ public struct LocalNarrationQueueItem: Identifiable, Equatable, Sendable {
 public final class LocalNarrationQueue {
     public private(set) var items: [LocalNarrationQueueItem] = []
 
-    @ObservationIgnored private var pendingRequests: [UUID: LocalNarrationJobRequest] = [:]
+    private enum PendingSource {
+        case ready(LocalNarrationJobRequest)
+        case articleFile(itemID: String, title: String, itemURL: URL, folder: URL, pronunciations: [String: String])
+        case bookChapterFile(itemID: String, chapterTitle: String, displayTitle: String, chapterURL: URL, folder: URL, pronunciations: [String: String])
+        case bookFile(itemID: String, title: String, itemURL: URL, pronunciations: [String: String])
+    }
+
+    @ObservationIgnored private var pendingSources: [UUID: PendingSource] = [:]
+    @ObservationIgnored private var cancelledIDs: Set<UUID> = []
     @ObservationIgnored private var workerTask: Task<Void, Never>?
     @ObservationIgnored private var activeJobTask: Task<Void, Never>?
     @ObservationIgnored private var activeItemID: UUID?
@@ -133,7 +153,7 @@ public final class LocalNarrationQueue {
 
     public init(
         baseURLProvider: @escaping () -> URL,
-        transport: HTTPTransport = URLSessionTransport(),
+        transport: HTTPTransport = LoopbackURLSessionTransport(),
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -150,7 +170,7 @@ public final class LocalNarrationQueue {
 
     public init(
         workerURLString: @escaping () -> String,
-        transport: HTTPTransport = URLSessionTransport(),
+        transport: HTTPTransport = LoopbackURLSessionTransport(),
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -189,16 +209,13 @@ public final class LocalNarrationQueue {
         !items.isEmpty
     }
 
-    /// Appends requests in FIFO order, skipping folders already queued or actively generating,
+    /// Appends pre-built requests in FIFO order, skipping folders already queued or actively generating,
     /// and starts the single sequential background runner.
     public func enqueue(_ requests: [LocalNarrationJobRequest]) {
         for req in requests {
             let folderKey = req.folder.standardizedFileURL
-            let alreadyPendingOrActive = items.contains {
-                $0.folder.standardizedFileURL == folderKey && !$0.state.isTerminal
-            }
-            if alreadyPendingOrActive { continue }
-            pendingRequests[req.id] = req
+            if isAlreadyQueuedOrActive(folderKey) { continue }
+            pendingSources[req.id] = .ready(req)
             let entry = LocalNarrationQueueItem(
                 id: req.id,
                 itemID: req.itemID,
@@ -214,12 +231,146 @@ public final class LocalNarrationQueue {
         startIfNeeded()
     }
 
+    /// Reserves FIFO queue positions synchronously at selection time for library entries (articles, magazine articles,
+    /// and books), reading files sequentially inside the queue runner so later selections can never jump ahead and
+    /// read errors are recorded on the affected item.
+    public func enqueueLibraryItems(_ entries: [IndexedItem], libraryFolder: URL) {
+        let narratable = entries.filter { LocalFishNarration.isNarratable($0.item.type) }
+        guard !narratable.isEmpty else { return }
+        let pronunciations = PronunciationStore(libraryFolder: libraryFolder).merged()
+
+        for entry in narratable {
+            let itemURL = libraryFolder.appendingPathComponent(entry.relativePath)
+            if entry.item.type == .book {
+                if !entry.item.bookChapters.isEmpty {
+                    for chapter in entry.item.bookChapters {
+                        guard let chapterURL = BookFiles.chapterURL(chapter, itemURL: itemURL),
+                              let folder = NarrationSession.folder(forBookChapter: chapter, itemFile: itemURL) else { continue }
+                        let folderKey = folder.standardizedFileURL
+                        if isAlreadyQueuedOrActive(folderKey) { continue }
+                        let id = UUID()
+                        let displayTitle = "\(entry.item.title): \(chapter.title)"
+                        pendingSources[id] = .bookChapterFile(
+                            itemID: "\(entry.item.id):\(chapterURL.lastPathComponent)",
+                            chapterTitle: chapter.title,
+                            displayTitle: displayTitle,
+                            chapterURL: chapterURL,
+                            folder: folder,
+                            pronunciations: pronunciations
+                        )
+                        let queueItem = LocalNarrationQueueItem(
+                            id: id,
+                            itemID: "\(entry.item.id):\(chapterURL.lastPathComponent)",
+                            title: displayTitle,
+                            folder: folder,
+                            state: .queued,
+                            workerJobID: nil,
+                            enqueuedAt: now()
+                        )
+                        items.append(queueItem)
+                        onStateChange?(queueItem)
+                    }
+                } else {
+                    let bookFolder = BookFiles.assets(forItemAt: itemURL)
+                    let id = UUID()
+                    pendingSources[id] = .bookFile(
+                        itemID: entry.item.id,
+                        title: entry.item.title,
+                        itemURL: itemURL,
+                        pronunciations: pronunciations
+                    )
+                    let queueItem = LocalNarrationQueueItem(
+                        id: id,
+                        itemID: entry.item.id,
+                        title: entry.item.title,
+                        folder: bookFolder,
+                        state: .queued,
+                        workerJobID: nil,
+                        enqueuedAt: now()
+                    )
+                    items.append(queueItem)
+                    onStateChange?(queueItem)
+                }
+            } else {
+                let folder = NarrationSession.folder(forItemFile: itemURL)
+                let folderKey = folder.standardizedFileURL
+                if isAlreadyQueuedOrActive(folderKey) { continue }
+                let id = UUID()
+                pendingSources[id] = .articleFile(
+                    itemID: entry.item.id,
+                    title: entry.item.title,
+                    itemURL: itemURL,
+                    folder: folder,
+                    pronunciations: pronunciations
+                )
+                let queueItem = LocalNarrationQueueItem(
+                    id: id,
+                    itemID: entry.item.id,
+                    title: entry.item.title,
+                    folder: folder,
+                    state: .queued,
+                    workerJobID: nil,
+                    enqueuedAt: now()
+                )
+                items.append(queueItem)
+                onStateChange?(queueItem)
+            }
+        }
+        startIfNeeded()
+    }
+
+    /// Returns all narration folders affected by the given library entries (for cancellation and clearing).
+    public static func narrationFolders(for entries: [IndexedItem], libraryFolder: URL) -> Set<URL> {
+        var folders: Set<URL> = []
+        for entry in entries {
+            let itemURL = libraryFolder.appendingPathComponent(entry.relativePath)
+            if entry.item.type == .book {
+                let assets = BookFiles.assets(forItemAt: itemURL)
+                folders.insert(assets.standardizedFileURL)
+                for chapter in entry.item.bookChapters {
+                    if let folder = NarrationSession.folder(forBookChapter: chapter, itemFile: itemURL) {
+                        folders.insert(folder.standardizedFileURL)
+                    }
+                }
+                if let names = try? FileManager.default.contentsOfDirectory(atPath: assets.path) {
+                    for name in names where name.hasSuffix(".narration") {
+                        folders.insert(assets.appendingPathComponent(name).standardizedFileURL)
+                    }
+                }
+            } else {
+                folders.insert(NarrationSession.folder(forItemFile: itemURL).standardizedFileURL)
+            }
+        }
+        return folders
+    }
+
+    /// Cancels all queued or active jobs targeting any of `folders` (or subfolders inside a book's `.assets` directory)
+    /// and deletes those narration folders cleanly.
+    public func clearNarration(for entries: [IndexedItem], libraryFolder: URL) {
+        let folders = Self.narrationFolders(for: entries, libraryFolder: libraryFolder)
+        cancel(folders: folders)
+        for entry in entries {
+            let itemURL = libraryFolder.appendingPathComponent(entry.relativePath)
+            if entry.item.type == .book {
+                let assets = BookFiles.assets(forItemAt: itemURL)
+                if let names = try? FileManager.default.contentsOfDirectory(atPath: assets.path) {
+                    for name in names where name.hasSuffix(".narration") {
+                        try? NarrationSession.clearNarration(in: assets.appendingPathComponent(name))
+                    }
+                }
+            } else {
+                try? NarrationSession.clearNarration(in: NarrationSession.folder(forItemFile: itemURL))
+            }
+        }
+    }
+
     /// Cancels a pending queued item (removing it so it never starts) or cancels the currently active item.
     public func cancel(id: UUID) {
+        cancelledIDs.insert(id)
         if activeItemID == id {
             let workerJobID = items.first { $0.id == id }?.workerJobID
             activeJobTask?.cancel()
-            pendingRequests.removeValue(forKey: id)
+            pendingSources.removeValue(forKey: id)
             items.removeAll { $0.id == id }
             if let workerJobID, let url = baseURLProvider() {
                 let client = LocalFishWorkerClient(baseURL: url, transport: transport)
@@ -228,8 +379,25 @@ public final class LocalNarrationQueue {
             return
         }
         guard let idx = items.firstIndex(where: { $0.id == id && $0.state == .queued }) else { return }
-        pendingRequests.removeValue(forKey: id)
+        pendingSources.removeValue(forKey: id)
         items.remove(at: idx)
+    }
+
+    /// Cancels every pending or active job targeting any folder in `folders` (or inside a directory in `folders`).
+    public func cancel(folders: Set<URL>) {
+        guard !folders.isEmpty else { return }
+        let normalised = folders.map { $0.standardizedFileURL.path }
+        let matchingIDs = items.compactMap { item -> UUID? in
+            guard !item.state.isTerminal else { return nil }
+            let path = item.folder.standardizedFileURL.path
+            let matches = normalised.contains { target in
+                path == target || path.hasPrefix(target + "/")
+            }
+            return matches ? item.id : nil
+        }
+        for id in matchingIDs {
+            cancel(id: id)
+        }
     }
 
     /// Removes all failed items from the queue list.
@@ -274,6 +442,10 @@ public final class LocalNarrationQueue {
 
     // MARK: Sequential runner
 
+    private func isAlreadyQueuedOrActive(_ folderKey: URL) -> Bool {
+        items.contains { $0.folder.standardizedFileURL == folderKey && !$0.state.isTerminal }
+    }
+
     private func startIfNeeded() {
         guard workerTask == nil else { return }
         guard items.contains(where: { $0.state == .queued }) else { return }
@@ -292,13 +464,13 @@ public final class LocalNarrationQueue {
         }
 
         while let next = items.first(where: { $0.state == .queued }) {
-            guard let request = pendingRequests.removeValue(forKey: next.id) else {
+            guard let source = pendingSources.removeValue(forKey: next.id) else {
                 items.removeAll { $0.id == next.id }
                 continue
             }
             activeItemID = next.id
             let jobTask = Task<Void, Never> { @MainActor [weak self] in
-                await self?.process(request)
+                await self?.runSource(id: next.id, source: source)
             }
             activeJobTask = jobTask
             await jobTask.value
@@ -307,7 +479,98 @@ public final class LocalNarrationQueue {
         }
     }
 
+    private func runSource(id: UUID, source: PendingSource) async {
+        do {
+            let request: LocalNarrationJobRequest
+            switch source {
+            case .ready(let req):
+                request = req
+            case .articleFile(_, _, let itemURL, let folder, let pronunciations):
+                let doc = try await Task.detached { () throws -> ItemDocument in
+                    try await ICloudPlaceholder.ensureLocal(itemURL)
+                    let raw = try String(contentsOf: itemURL, encoding: .utf8)
+                    return try FrontmatterCodec.decode(raw)
+                }.value
+                try Task.checkCancellation()
+                guard !cancelledIDs.contains(id) else { return }
+                request = .article(id: id, item: doc.item, body: doc.body, folder: folder, pronunciations: pronunciations)
+            case .bookChapterFile(let itemID, let chapterTitle, let displayTitle, let chapterURL, let folder, let pronunciations):
+                let body = try await Task.detached { () throws -> String in
+                    try await ICloudPlaceholder.ensureLocal(chapterURL)
+                    return try String(contentsOf: chapterURL, encoding: .utf8)
+                }.value
+                try Task.checkCancellation()
+                guard !cancelledIDs.contains(id) else { return }
+                request = .chapter(
+                    id: id,
+                    itemID: itemID,
+                    chapterTitle: chapterTitle,
+                    displayTitle: displayTitle,
+                    chapterBody: body,
+                    folder: folder,
+                    pronunciations: pronunciations
+                )
+            case .bookFile(_, let title, let itemURL, let pronunciations):
+                let doc = try await Task.detached { () throws -> ItemDocument in
+                    try await ICloudPlaceholder.ensureLocal(itemURL)
+                    let raw = try String(contentsOf: itemURL, encoding: .utf8)
+                    return try FrontmatterCodec.decode(raw)
+                }.value
+                try Task.checkCancellation()
+                guard !cancelledIDs.contains(id) else { return }
+                guard !doc.item.bookChapters.isEmpty else {
+                    updateState(id: id, state: .failed("No chapters found in \(title)."))
+                    return
+                }
+                // Expand the book into ordered chapter jobs at its reserved position.
+                var chapterEntries: [(LocalNarrationQueueItem, PendingSource)] = []
+                for chapter in doc.item.bookChapters {
+                    guard let chapterURL = BookFiles.chapterURL(chapter, itemURL: itemURL),
+                          let folder = NarrationSession.folder(forBookChapter: chapter, itemFile: itemURL) else { continue }
+                    if isAlreadyQueuedOrActive(folder.standardizedFileURL) { continue }
+                    let cid = UUID()
+                    let displayTitle = "\(doc.item.title): \(chapter.title)"
+                    let src = PendingSource.bookChapterFile(
+                        itemID: "\(doc.item.id):\(chapterURL.lastPathComponent)",
+                        chapterTitle: chapter.title,
+                        displayTitle: displayTitle,
+                        chapterURL: chapterURL,
+                        folder: folder,
+                        pronunciations: pronunciations
+                    )
+                    let qi = LocalNarrationQueueItem(
+                        id: cid,
+                        itemID: "\(doc.item.id):\(chapterURL.lastPathComponent)",
+                        title: displayTitle,
+                        folder: folder,
+                        state: .queued,
+                        workerJobID: nil,
+                        enqueuedAt: now()
+                    )
+                    chapterEntries.append((qi, src))
+                }
+                if let idx = items.firstIndex(where: { $0.id == id }) {
+                    items.remove(at: idx)
+                    for (offset, (qi, src)) in chapterEntries.enumerated() {
+                        pendingSources[qi.id] = src
+                        items.insert(qi, at: idx + offset)
+                        onStateChange?(qi)
+                    }
+                }
+                return
+            }
+            await process(request)
+        } catch is CancellationError {
+            // Cancelled by user.
+        } catch {
+            if !cancelledIDs.contains(id) {
+                updateState(id: id, state: .failed("Could not read item: \(error.localizedDescription)"))
+            }
+        }
+    }
+
     private func process(_ request: LocalNarrationJobRequest) async {
+        guard !cancelledIDs.contains(request.id) else { return }
         guard !request.script.words.isEmpty, !request.script.plainText.isEmpty else {
             updateState(id: request.id, state: .failed("No spoken text found in this item."))
             return
@@ -331,11 +594,19 @@ public final class LocalNarrationQueue {
                 paragraphs: request.script.paragraphs
             )
             try Task.checkCancellation()
+            guard !cancelledIDs.contains(request.id) else {
+                await client.cancelJob(jobID: jobID)
+                return
+            }
             setWorkerJobID(id: request.id, workerJobID: jobID)
 
             var finalStatus: LocalWorkerJobStatus?
             while true {
                 try Task.checkCancellation()
+                guard !cancelledIDs.contains(request.id) else {
+                    await client.cancelJob(jobID: jobID)
+                    return
+                }
                 let status = try await client.jobStatus(jobID: jobID)
                 try Task.checkCancellation()
 
@@ -351,7 +622,7 @@ public final class LocalNarrationQueue {
                 case "failed", "error":
                     throw LocalWorkerError.jobFailed(status.error ?? "Local worker failed.")
                 default:
-                    updateState(id: request.id, state: .annotating)
+                    throw LocalWorkerError.badResponse("unknown job status: \(status.status)")
                 }
 
                 if finalStatus != nil { break }
@@ -374,15 +645,21 @@ public final class LocalNarrationQueue {
             } else {
                 annotation = try await client.downloadAnnotation(jobID: jobID, annotationURL: completed.annotationURL)
             }
+            try annotation.validate()
             try Task.checkCancellation()
 
-            let (duration, estimated) = measureDuration(audioData: audio.data, fileExtension: audio.fileExtension, words: request.script.words)
+            let duration = try measureVerifiedDuration(audioData: audio.data, fileExtension: audio.fileExtension)
+
+            // Final cancellation check right before touching the narration folder on disk.
+            try Task.checkCancellation()
+            guard !cancelledIDs.contains(request.id) else { return }
+
             try LocalNarrationStore.writeCompleted(
                 script: request.script,
                 audioData: audio.data,
                 fileExtension: audio.fileExtension,
                 duration: duration,
-                estimatedDuration: estimated,
+                estimatedDuration: false,
                 model: LocalFishNarration.defaultModel,
                 voice: LocalFishNarration.defaultVoice,
                 annotation: annotation,
@@ -393,18 +670,21 @@ public final class LocalNarrationQueue {
         } catch is CancellationError {
             // Cancelled by user; item was already removed in cancel(id:).
         } catch {
-            updateState(id: request.id, state: .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
+            if !cancelledIDs.contains(request.id) {
+                updateState(id: request.id, state: .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
+            }
         }
     }
 
-    private func measureDuration(audioData: Data, fileExtension: String, words: [ScriptWord]) -> (TimeInterval, Bool) {
+    private func measureVerifiedDuration(audioData: Data, fileExtension: String) throws -> TimeInterval {
         let fm = FileManager.default
         let tempURL = fm.temporaryDirectory.appendingPathComponent("deepwell-local-\(UUID().uuidString).\(fileExtension)")
         defer { try? fm.removeItem(at: tempURL) }
-        if (try? audioData.write(to: tempURL)) != nil, let measured = durationOf(tempURL), measured > 0 {
-            return (measured, false)
+        try audioData.write(to: tempURL)
+        guard let measured = durationOf(tempURL), measured > 0 else {
+            throw LocalWorkerError.badResponse("downloaded audio could not be played or measured")
         }
-        return (NarrationSession.estimatedDuration(words), true)
+        return measured
     }
 
     private func updateState(id: UUID, state: LocalNarrationJobState) {

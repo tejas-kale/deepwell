@@ -163,13 +163,13 @@ final class FocusLibrary {
         onFocusLoaded()
     }
 
-    /// Offline pinning (ticket 17): when the queue or the items' paths change, asks iCloud to download each
-    /// queue item's `.md` and `.narration/` folder, then checks back (3 s, backing off to a minute) until all are local,
-    /// asking again for anything still not downloading. iOS has no API to stop it evicting them later; each change,
-    /// foreground and pull to refresh asks again.
-    private func pinFocus() {
+    /// Offline pinning (ticket 17): when the queue or the items' paths change (or when new narration files arrive
+    /// from iCloud), asks iCloud to download each queue item's `.md` and `.narration/` folders (including book chapter
+    /// sidecars), then checks back (3 s, backing off to a minute) until all are local, asking again for anything still
+    /// not downloading.
+    private func pinFocus(force: Bool = false) {
         let pins = OfflinePins.pins(queue: focus?.queue, relativePaths: byID.mapValues(\.relativePath), library: folder)
-        guard pins != pinned else { return }
+        guard force || pins != pinned else { return }
         pinned = pins
         pinTask?.cancel()
         guard !pins.isEmpty else { pinStates = [:]; return }
@@ -199,7 +199,7 @@ final class FocusLibrary {
             allItems = list.map(\.item)
             byID = Dictionary(list.map { ($0.item.id, $0) }, uniquingKeysWith: { a, _ in a })
             focus = focus?.updating(items: allItems)
-            pinFocus()
+            pinFocus(force: true)
         } catch {
             errorMessage = "Query failed: \(error.localizedDescription)"
         }

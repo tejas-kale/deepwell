@@ -3,6 +3,7 @@ import DeepwellUI
 import DeepwellMenu
 import DeepwellModel
 import DeepwellIndex
+import DeepwellNarration
 
 func formatMinutes(_ m: Int) -> String { m >= 60 ? "\(m / 60) h \(m % 60) min" : "\(m) min" }
 
@@ -72,7 +73,7 @@ private struct QueueView: View {
                         QueueRow(number: i + 1, row: row, type: entry?.item.type)
                             .contextMenu {
                                 if let entry,
-                                   entry.item.type == .article || entry.item.type == .magazineArticle || entry.item.type == .book,
+                                   LocalFishNarration.isNarratable(entry.item.type),
                                    let onGenerateLocalAudio {
                                     Button("Generate Local Audio") { onGenerateLocalAudio([entry]) }
                                 }

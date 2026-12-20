@@ -1,6 +1,7 @@
 import Foundation
 import DeepwellMenu
 import DeepwellIndex
+import DeepwellLibrary
 
 /// Offline pinning (ticket 17): the phone keeps the Current Focus queue downloaded, each item's `.md` and its
 /// `.narration/` folder, so it can be read and listened to in airplane mode. `pins` is pure (tested); the rest asks
@@ -40,11 +41,14 @@ public enum OfflinePins {
 
     // MARK: iCloud
 
-    /// Asks iCloud to download the item and its narration folder (each file in it, placeholders included).
+    /// Asks iCloud to download the item and its narration folder(s) (each file in them, placeholders included).
+    /// For books, also includes chapter `.narration/` folders inside the book's `.assets` directory.
     /// Harmless for files already local or outside iCloud.
     public static func request(_ pin: Pin, fileManager fm: FileManager = .default) {
         try? fm.startDownloadingUbiquitousItem(at: pin.item)
-        try? fm.startDownloadingUbiquitousItem(at: pin.narration)
+        for folder in narrationFolders(pin, fileManager: fm) {
+            try? fm.startDownloadingUbiquitousItem(at: folder)
+        }
         for url in narrationFiles(pin, fileManager: fm) { try? fm.startDownloadingUbiquitousItem(at: url) }
     }
 
@@ -52,13 +56,29 @@ public enum OfflinePins {
         state(item: fileState(pin.item, fileManager: fm), narration: narrationFiles(pin, fileManager: fm).map { fileState($0, fileManager: fm) })
     }
 
-    /// The real URLs of the files in the narration folder (an evicted `.x.mp3.icloud` placeholder maps to `x.mp3`).
-    static func narrationFiles(_ pin: Pin, fileManager fm: FileManager) -> [URL] {
-        guard let names = try? fm.contentsOfDirectory(atPath: pin.narration.path) else { return [] }
-        return names.map { name in
-            let url = pin.narration.appendingPathComponent(name)
-            return ICloudPlaceholder.realURL(forPlaceholder: url) ?? url
+    /// All narration folders for `pin`: the item's own `.narration/` plus any chapter `.narration/` folders inside a book's `.assets` folder.
+    static func narrationFolders(_ pin: Pin, fileManager fm: FileManager) -> [URL] {
+        var folders = [pin.narration]
+        let assets = BookFiles.assets(forItemAt: pin.item)
+        if let names = try? fm.contentsOfDirectory(atPath: assets.path) {
+            for name in names.sorted() where name.hasSuffix(".narration") {
+                folders.append(assets.appendingPathComponent(name))
+            }
         }
+        return folders
+    }
+
+    /// The real URLs of the files in all narration folders (an evicted `.x.mp3.icloud` placeholder maps to `x.mp3`).
+    static func narrationFiles(_ pin: Pin, fileManager fm: FileManager) -> [URL] {
+        var out: [URL] = []
+        for folder in narrationFolders(pin, fileManager: fm) {
+            guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { continue }
+            for name in names {
+                let url = folder.appendingPathComponent(name)
+                out.append(ICloudPlaceholder.realURL(forPlaceholder: url) ?? url)
+            }
+        }
+        return out
     }
 
     static func fileState(_ url: URL, fileManager fm: FileManager) -> FileState {
