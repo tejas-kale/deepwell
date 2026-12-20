@@ -70,7 +70,16 @@ final class LocalFishNarrationTests: XCTestCase {
             model: LocalFishNarration.defaultModel,
             voice: LocalFishNarration.defaultVoice
         )
-        XCTAssertEqual(script.chunks.count, 1, "local Fish narration should produce a single stitched chunk")
+        let openRouterScript = NarrationScript.build(
+            item: item,
+            body: body,
+            pronunciations: [:],
+            model: NarrationSettings.defaultModel,
+            voice: "en-US-Harper:MAI-Voice-2"
+        )
+        XCTAssertEqual(script.chunks.map(\.words), openRouterScript.chunks.map(\.words),
+                       "local Fish narration must reuse OpenRouter chunk boundaries")
+        XCTAssertGreaterThanOrEqual(script.chunks.count, 2)
 
         let sourceText = script.plainText
         let annotatedText = "[calm] " + sourceText
@@ -106,8 +115,11 @@ final class LocalFishNarrationTests: XCTestCase {
         XCTAssertTrue(files.contains(LocalNarrationArtefacts.editableAnnotatedText))
         XCTAssertTrue(files.contains(LocalNarrationArtefacts.metadataJSON))
 
-        let audioFile = try XCTUnwrap(files.first { $0.hasSuffix(".m4a") })
-        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(audioFile)), audioBytes)
+        let audioFiles = files.filter { $0.hasSuffix(".m4a") }
+        XCTAssertEqual(audioFiles.count, script.chunks.count)
+        for audioFile in audioFiles {
+            XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(audioFile)), audioBytes)
+        }
 
         XCTAssertEqual(
             try String(contentsOf: folder.appendingPathComponent(LocalNarrationArtefacts.sourceText), encoding: .utf8),
@@ -135,10 +147,13 @@ final class LocalFishNarrationTests: XCTestCase {
         let manifest = try JSONDecoder.narration.decode(NarrationManifest.self, from: manifestData)
         XCTAssertEqual(manifest.model, LocalFishNarration.defaultModel)
         XCTAssertEqual(manifest.voice, LocalFishNarration.defaultVoice)
-        let chunkRec = try XCTUnwrap(manifest.chunks[script.chunks[0].key])
-        XCTAssertEqual(chunkRec.file, audioFile)
-        XCTAssertEqual(chunkRec.duration, 42.5, accuracy: 0.001)
-        XCTAssertEqual(chunkRec.starts.count, script.words.count)
+        XCTAssertEqual(manifest.complete, true)
+        for chunk in script.chunks {
+            let chunkRec = try XCTUnwrap(manifest.chunks[chunk.key])
+            XCTAssertTrue(audioFiles.contains(chunkRec.file))
+            XCTAssertEqual(chunkRec.duration, 42.5, accuracy: 0.001)
+            XCTAssertEqual(chunkRec.starts.count, chunk.words.count)
+        }
     }
 
     func testRerunPreservesHumanEditsAndEvictedEditablePlaceholder() throws {
@@ -267,7 +282,7 @@ final class LocalFishNarrationTests: XCTestCase {
 
         XCTAssertTrue(session.isUsingLocalNarration)
         XCTAssertEqual(session.activeModel, LocalFishNarration.defaultModel)
-        XCTAssertEqual(session.statuses, [.ready])
+        XCTAssertEqual(session.statuses, Array(repeating: .ready, count: localScript.chunks.count))
 
         let prepared = try await session.prepare(chunk: 0)
         XCTAssertEqual(prepared.file.pathExtension, "m4a")
@@ -324,7 +339,7 @@ final class LocalFishNarrationTests: XCTestCase {
         await session.open()
 
         XCTAssertTrue(session.isUsingLocalNarration)
-        XCTAssertEqual(session.statuses, [.ready])
+        XCTAssertEqual(session.statuses, Array(repeating: .ready, count: session.script.chunks.count))
         let prepared = try await session.prepare(chunk: 0)
         XCTAssertEqual(cloudStub.requests.count, 0, "book chapter playback must not fall back to cloud TTS")
         let player = try AVAudioPlayer(contentsOf: prepared.file)
@@ -355,10 +370,16 @@ final class LocalFishNarrationTests: XCTestCase {
             to: folder
         )
 
-        // Remove the audio file to simulate manifest.json arriving before the audio file syncs from iCloud.
+        // Replace the audio files with iCloud placeholders to simulate manifest.json arriving before audio finishes syncing.
         let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        let audioName = try XCTUnwrap(files.first { $0.hasSuffix(".m4a") })
-        try FileManager.default.removeItem(at: folder.appendingPathComponent(audioName))
+        let audioNames = files.filter { $0.hasSuffix(".m4a") }
+        XCTAssertFalse(audioNames.isEmpty)
+        for audioName in audioNames {
+            let realURL = folder.appendingPathComponent(audioName)
+            try FileManager.default.removeItem(at: realURL)
+            let placeholder = ICloudPlaceholder.placeholderURL(forReal: realURL)
+            try Data("placeholder".utf8).write(to: placeholder)
+        }
 
         let cloudStub = SpeechStub()
         let session = NarrationSession(
@@ -374,9 +395,9 @@ final class LocalFishNarrationTests: XCTestCase {
         )
         await session.open()
 
-        XCTAssertTrue(session.isUsingLocalNarration, "must preserve Fish narration while audio is still syncing")
+        XCTAssertTrue(session.isUsingLocalNarration, "must preserve Fish narration while audio placeholders are syncing")
         XCTAssertEqual(session.activeModel, LocalFishNarration.defaultModel)
-        XCTAssertEqual(session.statuses, [.missing])
+        XCTAssertEqual(session.statuses, Array(repeating: .ready, count: localScript.chunks.count))
 
         do {
             _ = try await session.prepare(chunk: 0)
@@ -520,11 +541,15 @@ final class LocalFishNarrationTests: XCTestCase {
         queue.enqueue([req1, req2])
         await queue.waitUntilIdle()
 
-        XCTAssertEqual(stub.submittedItemIDs, ["item-1", "item-2"], "must execute in FIFO order")
+        let firstSubmitted = stub.submittedItemIDs.firstIndex(of: "item-1")
+        let lastFirst = stub.submittedItemIDs.lastIndex(of: "item-1")
+        let firstSecond = stub.submittedItemIDs.firstIndex(of: "item-2")
+        XCTAssertNotNil(firstSubmitted)
+        XCTAssertNotNil(firstSecond)
+        XCTAssertLessThan(lastFirst!, firstSecond!, "must execute all chunks of item-1 before item-2 in FIFO order")
         XCTAssertEqual(stub.maxConcurrentJobs, 1, "must never run two worker jobs concurrently")
-        XCTAssertTrue(observedStates.contains(.annotating))
-        XCTAssertTrue(observedStates.contains(.rendering(completed: 1, total: 2)))
-        XCTAssertTrue(observedStates.contains(.encoding))
+        XCTAssertTrue(observedStates.contains { if case .annotating = $0 { return true }; return false })
+        XCTAssertTrue(observedStates.contains { if case .synthesising = $0 { return true }; return false })
         XCTAssertEqual(observedStates.last, .done)
 
         for f in [folder1, folder2] {
@@ -877,9 +902,15 @@ final class LocalFishNarrationTests: XCTestCase {
         }
 
         let targetFolder = library.appendingPathComponent("unicode-fallback.narration")
+        // Give the intro a second sentence so chunk 0 ends before p1, then separate 130-word paragraphs
+        // so OpenRouter chunking places each paragraph in its own chunk.
+        let filler = Array(repeating: "word", count: 125).joined(separator: " ")
+        let p1 = "Café über alles. \(filler)."
+        let p2 = "कि किताब। \(filler)."
+        let p3 = "Retryable sentence. \(filler)."
         let req = LocalNarrationJobRequest.article(
-            item: Item(id: "item-unicode", type: .article, title: "Unicode"),
-            body: "Café über alles.\n\nकि किताब।\n\nRetryable sentence.",
+            item: Item(id: "item-unicode", type: .article, title: "Unicode", author: "Ada"),
+            body: "\(p1)\n\n\(p2)\n\n\(p3)",
             folder: targetFolder,
             pronunciations: [:]
         )
@@ -897,18 +928,24 @@ final class LocalFishNarrationTests: XCTestCase {
         await queue.waitUntilIdle()
 
         XCTAssertEqual(queue.items.first?.state, .done)
-        XCTAssertEqual(geminiStub.strictRetryFlags.filter { $0 }.count, 3, "all three mismatched paragraphs must trigger one strict retry")
+        XCTAssertEqual(geminiStub.strictRetryFlags.filter { $0 }.count, 3, "all three mismatched chunks must trigger one strict retry")
 
         let submitted = try XCTUnwrap(workerStub.submittedParagraphs["item-unicode"])
-        XCTAssertTrue(submitted.contains("Café über alles."), "double mismatch must fall back cleanly to clean source text")
-        XCTAssertTrue(submitted.contains("कि किताब।"), "combining vowel mark mutation must trigger fallback to clean source text")
-        XCTAssertTrue(submitted.contains("[dryly, quoting] Retryable sentence."), "strict retry success must be kept")
+        XCTAssertTrue(submitted.contains(p1), "double mismatch must fall back cleanly to clean source text")
+        XCTAssertTrue(submitted.contains(p2), "combining vowel mark mutation must trigger fallback to clean source text")
+        XCTAssertTrue(submitted.contains("[dryly, quoting] \(p3)"), "strict retry success must be kept")
 
         let metaData = try Data(contentsOf: targetFolder.appendingPathComponent(LocalNarrationArtefacts.metadataJSON))
         let meta = try JSONDecoder.narration.decode(LocalNarrationMetadata.self, from: metaData)
         XCTAssertEqual(meta.fallbackParagraphs, [1, 2])
         XCTAssertEqual(meta.paragraphFallbacks.count, 2)
         XCTAssertTrue(meta.paragraphFallbacks.allSatisfy { $0.reason == "verbatim_mismatch" && $0.attempts == 2 })
+
+        // Verify verbatim-mismatch fallbacks were cached so a subsequent Audio-Only regen makes zero Gemini calls.
+        let callsBeforeRegen = geminiStub.callCount
+        queue.regenerate(req, clearAnnotations: false)
+        await queue.waitUntilIdle()
+        XCTAssertEqual(geminiStub.callCount, callsBeforeRegen, "verbatim-mismatch fallbacks must be cached and reused")
     }
 
     func testUnsupportedMarkupAndUnpairedEmphasisAreRejectedAndGoldenSetMatchesSynthesis() async throws {
@@ -926,15 +963,19 @@ final class LocalFishNarrationTests: XCTestCase {
                 return "<emphasis>Unpaired paragraph."
             }
             if paragraph.contains("Starred") {
-                return "[warm] *Starred* paragraph."
+                return "[warm] *Starred* \(paragraph.replacingOccurrences(of: "Starred ", with: ""))"
             }
             return "[calm] \(paragraph)"
         }
 
         let targetFolder = library.appendingPathComponent("markup-validation.narration")
+        let filler = Array(repeating: "token", count: 125).joined(separator: " ")
+        let pUnsafe = "Unsafe paragraph. \(filler)."
+        let pUnpaired = "Unpaired paragraph. \(filler)."
+        let pStarred = "Starred paragraph. \(filler)."
         let req = LocalNarrationJobRequest.article(
-            item: Item(id: "item-markup", type: .article, title: "Markup"),
-            body: "Unsafe paragraph.\n\nUnpaired paragraph.\n\nStarred paragraph.",
+            item: Item(id: "item-markup", type: .article, title: "Markup", author: "Ada"),
+            body: "\(pUnsafe)\n\n\(pUnpaired)\n\n\(pStarred)",
             folder: targetFolder,
             pronunciations: [:]
         )
@@ -954,7 +995,7 @@ final class LocalFishNarrationTests: XCTestCase {
         let submitted = try XCTUnwrap(workerStub.submittedParagraphs["item-markup"])
         XCTAssertFalse(submitted.joined(separator: "\n").contains("<break"))
         XCTAssertFalse(submitted.joined(separator: "\n").contains("<emphasis>Unpaired"))
-        XCTAssertTrue(submitted.contains("[warm] Starred paragraph."))
+        XCTAssertTrue(submitted.contains("[warm] \(pStarred)"))
 
         let savedAnnotated = try String(
             contentsOf: targetFolder.appendingPathComponent(LocalNarrationArtefacts.geminiAnnotatedText),
@@ -968,28 +1009,25 @@ final class LocalFishNarrationTests: XCTestCase {
         XCTAssertTrue(meta.paragraphFallbacks.allSatisfy { $0.reason == "invalid_markup" && $0.attempts == 2 })
     }
 
-    func testTransientGeminiErrorsTriggerOneStrictRetryAndFallBackCleanlyOnSecondFailure() async throws {
+    func testGeminiAPIErrorFailsWithoutCachingFallbackAndRetryResumesCleanly() async throws {
         let workerStub = LocalWorkerStub(audioData: Self.playableM4A)
-        let geminiStub = GeminiAnnotatorStub { paragraph, strictRetry in
-            if paragraph.contains("Flaky") {
-                if !strictRetry {
-                    throw LocalWorkerError.http(503, "Service temporarily unavailable")
-                }
-                return "[warm] \(paragraph)"
+        let failFlag = LockedFlag(true)
+        let geminiStub = GeminiAnnotatorStub { chunkText, _ in
+            if chunkText.contains("Flaky"), failFlag.get() {
+                throw LocalWorkerError.http(503, "Service temporarily unavailable")
             }
-            if paragraph.contains("Down") {
-                throw LocalWorkerError.http(503, "Still unavailable")
-            }
-            return "[calm] \(paragraph)"
+            return "[calm] \(chunkText)"
         }
 
-        let targetFolder = library.appendingPathComponent("transient-error.narration")
+        let targetFolder = library.appendingPathComponent("gemini-api-error.narration")
+        let filler = Array(repeating: "alpha", count: 125).joined(separator: " ")
         let req = LocalNarrationJobRequest.article(
-            item: Item(id: "item-transient", type: .article, title: "Transient"),
-            body: "Flaky paragraph.\n\nDown paragraph.",
+            item: Item(id: "item-api-err", type: .article, title: "API Error"),
+            body: "First chunk. \(filler).\n\nFlaky chunk. \(filler).",
             folder: targetFolder,
             pronunciations: [:]
         )
+        XCTAssertGreaterThanOrEqual(req.script.chunks.count, 3)
 
         let queue = LocalNarrationQueue(
             baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
@@ -1002,20 +1040,44 @@ final class LocalFishNarrationTests: XCTestCase {
         queue.enqueue([req])
         await queue.waitUntilIdle()
 
+        guard case .failed(let message) = queue.items.first?.state else {
+            return XCTFail("expected job failure on Gemini 503, got \(String(describing: queue.items.first?.state))")
+        }
+        XCTAssertTrue(message.contains("503"))
+        XCTAssertFalse(NarrationSession.hasLocalNarration(in: targetFolder), "partial folder must not report finished local audio")
+
+        // Chunk 0 and Chunk 1 completed audio & cached annotations; Flaky chunk must NOT have a cached fallback.
+        let flakyChunk = try XCTUnwrap(req.script.chunks.first { $0.text.contains("Flaky") })
+        XCTAssertNil(
+            LocalNarrationStore.loadCachedAnnotation(
+                sourceText: flakyChunk.text,
+                annotatorModel: LocalFishNarration.defaultAnnotatorModel,
+                promptVersion: LocalFishNarration.annotatorPromptVersion,
+                in: targetFolder
+            ),
+            "Gemini API error must not cache a fallback"
+        )
+        let completedBeforeRetry = LocalNarrationStore.completedChunkIndices(for: req.script, in: targetFolder)
+        XCTAssertFalse(completedBeforeRetry.isEmpty, "earlier completed audio chunks must be preserved on disk")
+
+        // Recover Gemini and retry directly in place.
+        failFlag.set(false)
+        let geminiCallsBeforeRetry = geminiStub.callCount
+        let workerCallsBeforeRetry = workerStub.submittedItemIDs.count
+        let failedID = try XCTUnwrap(queue.items.first?.id)
+        XCTAssertTrue(queue.canRetry(id: failedID))
+
+        queue.retry(id: failedID)
+        await queue.waitUntilIdle()
+
         XCTAssertEqual(queue.items.first?.state, .done)
-        XCTAssertEqual(geminiStub.strictRetryFlags.filter { $0 }.count, 2, "both transient errors must trigger one strict retry")
-
-        let submitted = try XCTUnwrap(workerStub.submittedParagraphs["item-transient"])
-        XCTAssertTrue(submitted.contains("[warm] Flaky paragraph."), "retry after transient 503 should succeed")
-        XCTAssertTrue(submitted.contains("Down paragraph."), "second transient error should fall back cleanly")
-
-        let metaData = try Data(contentsOf: targetFolder.appendingPathComponent(LocalNarrationArtefacts.metadataJSON))
-        let meta = try JSONDecoder.narration.decode(LocalNarrationMetadata.self, from: metaData)
-        XCTAssertEqual(meta.fallbackParagraphs, [2])
-        XCTAssertEqual(meta.paragraphFallbacks.count, 1)
-        XCTAssertEqual(meta.paragraphFallbacks.first?.index, 2)
-        XCTAssertEqual(meta.paragraphFallbacks.first?.attempts, 2)
-        XCTAssertTrue(meta.paragraphFallbacks.first?.reason.hasPrefix("annotator_error:") == true)
+        XCTAssertTrue(NarrationSession.hasLocalNarration(in: targetFolder))
+        XCTAssertEqual(geminiStub.callCount - geminiCallsBeforeRetry, 1, "retry must only call Gemini for the uncached failed chunk")
+        XCTAssertEqual(
+            workerStub.submittedItemIDs.count - workerCallsBeforeRetry,
+            req.script.chunks.count - completedBeforeRetry.count,
+            "retry must resume from first missing audio chunk without re-synthesising completed chunks"
+        )
     }
 
     func testGeminiRequestQuotesUntrustedParagraphAsJSONData() async throws {
@@ -1027,7 +1089,7 @@ final class LocalFishNarrationTests: XCTestCase {
 
         let targetFolder = library.appendingPathComponent("quoted-json.narration")
         let req = LocalNarrationJobRequest.article(
-            item: Item(id: "item-quoted", type: .article, title: "Quoted"),
+            item: Item(id: "item-quoted", type: .article, title: "Quoted", author: "Ada"),
             body: tricky,
             folder: targetFolder,
             pronunciations: [:]
@@ -1047,10 +1109,11 @@ final class LocalFishNarrationTests: XCTestCase {
         XCTAssertEqual(queue.items.first?.state, .done)
         XCTAssertTrue(geminiStub.receivedUserPayloads.contains { raw in
             guard let data = raw.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+                  let value = obj["paragraph"] else {
                 return false
             }
-            return obj["paragraph"] == tricky
+            return value.contains(tricky)
         }, "untrusted paragraph must be sent as a JSON-quoted data field")
     }
 
@@ -1087,58 +1150,250 @@ final class LocalFishNarrationTests: XCTestCase {
 
         let metaData = try Data(contentsOf: targetFolder.appendingPathComponent(LocalNarrationArtefacts.metadataJSON))
         let meta = try JSONDecoder.narration.decode(LocalNarrationMetadata.self, from: metaData)
-        XCTAssertEqual(meta.fallbackParagraphs.count, req.script.paragraphs.count)
+        XCTAssertEqual(meta.fallbackParagraphs.count, req.script.chunks.count)
         XCTAssertTrue(meta.paragraphFallbacks.allSatisfy { $0.reason == "missing_api_key" && $0.attempts == 0 })
     }
 
-    func testQueueStateTransitionsDriveReaderToolbarPresentationAndPopoverAction() async throws {
-        let workerStub = LocalWorkerStub(audioData: Self.playableM4A)
-        let targetFolder = library.appendingPathComponent("toolbar.narration")
+    func testOneChunkLookaheadOverlapsGeminiAnnotationWithFishSynthesis() async throws {
+        let fishChunk0Gate = AsyncGate()
+        let geminiChunk1Started = AsyncGate()
 
-        var presentations: [LocalNarrationToolbarPresentation] = []
+        let workerStub = LocalWorkerStub(audioData: Self.playableM4A)
+        let chunkSubmissions = LockedCounter()
+        workerStub.beforeSubmit = { _ in
+            let n = chunkSubmissions.increment()
+            if n == 1 {
+                // Hold Fish synthesis of chunk 0 until Gemini has started annotating chunk 1 in parallel!
+                await geminiChunk1Started.wait()
+                await fishChunk0Gate.wait()
+            }
+        }
+
+        let geminiCalls = LockedCounter()
+        let geminiStub = GeminiAnnotatorStub { chunkText, _ in
+            let n = geminiCalls.increment()
+            if n == 2 {
+                // Signal that lookahead Gemini call for chunk 1 started while Fish chunk 0 is still running.
+                Task {
+                    await geminiChunk1Started.open()
+                    await fishChunk0Gate.open()
+                }
+            }
+            return "[calm] \(chunkText)"
+        }
+
+        let targetFolder = library.appendingPathComponent("lookahead.narration")
+        let filler = Array(repeating: "beta", count: 125).joined(separator: " ")
+        let req = LocalNarrationJobRequest.article(
+            item: Item(id: "item-lookahead", type: .article, title: "Lookahead"),
+            body: "First block. \(filler).\n\nSecond block. \(filler).",
+            folder: targetFolder,
+            pronunciations: [:]
+        )
+        XCTAssertGreaterThanOrEqual(req.script.chunks.count, 3)
+
+        let queue = LocalNarrationQueue(
+            baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
+            transport: workerStub,
+            geminiKeys: InMemoryAPIKeyStore(key: "gm-test-key"),
+            geminiTransport: geminiStub,
+            pollInterval: 0.005
+        )
+
+        queue.enqueue([req])
+        await queue.waitUntilIdle()
+
+        XCTAssertEqual(queue.items.first?.state, .done)
+        XCTAssertEqual(geminiStub.callCount, req.script.chunks.count)
+        XCTAssertEqual(workerStub.submittedItemIDs.count, req.script.chunks.count)
+    }
+
+    func testPartialLocalFolderFallsBackToCloudWithoutDeletingPartialAudioOrAnnotationCache() async throws {
+        let filler = Array(repeating: "gamma", count: 125).joined(separator: " ")
+        let multiChunkBody = "First block. \(filler).\n\nSecond block. \(filler)."
+        let localScript = NarrationScript.build(
+            item: item,
+            body: multiChunkBody,
+            pronunciations: [:],
+            model: LocalFishNarration.defaultModel,
+            voice: LocalFishNarration.defaultVoice
+        )
+        XCTAssertGreaterThanOrEqual(localScript.chunks.count, 3)
+
+        // Write only chunk 0 audio + 2 cached annotations (simulating a mid-job failure).
+        try LocalNarrationStore.writeChunk(
+            script: localScript,
+            chunkIndex: 0,
+            audioData: Self.playableM4A,
+            fileExtension: "m4a",
+            duration: 0.25,
+            estimatedDuration: false,
+            to: folder
+        )
+        let cached0 = CachedChunkAnnotation(
+            sourceTextHash: LocalNarrationStore.sourceTextHash(localScript.chunks[0].text),
+            annotatorModel: LocalFishNarration.defaultAnnotatorModel,
+            promptVersion: LocalFishNarration.annotatorPromptVersion,
+            sourceText: localScript.chunks[0].text,
+            cleanText: localScript.chunks[0].text,
+            annotatedText: "[calm] \(localScript.chunks[0].text)",
+            synthesisText: "[calm] \(localScript.chunks[0].text)",
+            usedFallback: false,
+            fallbackReason: nil,
+            attempts: 1
+        )
+        try LocalNarrationStore.saveCachedAnnotation(cached0, in: folder)
+
+        XCTAssertFalse(NarrationSession.hasLocalNarration(in: folder), "partial folder must not report finished local audio")
+
+        let cloudStub = SpeechStub()
+        let session = NarrationSession(
+            item: item,
+            body: multiChunkBody,
+            folder: folder,
+            settings: NarrationSettings(model: "microsoft/mai-voice-2-flash", voice: "en-US-Harper:MAI-Voice-2"),
+            pronunciations: [:],
+            keys: InMemoryAPIKeyStore(key: "sk-or-test"),
+            transport: cloudStub,
+            transcriber: nil,
+            durationOf: { _ in 3.0 },
+            retryDelays: [0]
+        )
+        await session.open()
+
+        XCTAssertFalse(session.isUsingLocalNarration, "partial local Fish narration must fall back to cloud")
+        XCTAssertEqual(session.activeModel, "microsoft/mai-voice-2-flash")
+
+        // Pressing Listen uses cloud API without deleting partial local Fish audio or annotation cache.
+        _ = try await session.prepare(chunk: 0)
+        XCTAssertEqual(cloudStub.requests.count, 1)
+
+        // Partial local Fish audio file, manifest, and annotation cache must all remain intact.
+        let partialAudioFile = "\(localScript.chunks[0].key.prefix(20)).m4a"
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent(partialAudioFile).path))
+        XCTAssertNotNil(
+            LocalNarrationStore.loadCachedAnnotation(
+                sourceText: localScript.chunks[0].text,
+                annotatorModel: LocalFishNarration.defaultAnnotatorModel,
+                promptVersion: LocalFishNarration.annotatorPromptVersion,
+                in: folder
+            )
+        )
+        let manifestData = try Data(contentsOf: folder.appendingPathComponent("manifest.json"))
+        let manifest = try JSONDecoder.narration.decode(NarrationManifest.self, from: manifestData)
+        XCTAssertEqual(manifest.model, LocalFishNarration.defaultModel)
+        XCTAssertEqual(manifest.complete, false)
+        XCTAssertNotNil(manifest.chunks[localScript.chunks[0].key])
+    }
+
+    func testRegenerateAudioOnlyVsReannotateAndRegenerate() async throws {
+        let workerStub = LocalWorkerStub(audioData: Self.playableM4A)
+        let geminiStub = GeminiAnnotatorStub { chunkText, _ in
+            "[calm] \(chunkText)"
+        }
+        let targetFolder = library.appendingPathComponent("regen.narration")
+        let req = LocalNarrationJobRequest.article(
+            item: Item(id: "item-regen", type: .article, title: "Regen"),
+            body: "First sentence.\n\nSecond sentence.",
+            folder: targetFolder,
+            pronunciations: [:]
+        )
+
+        let queue = LocalNarrationQueue(
+            baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
+            transport: workerStub,
+            geminiKeys: InMemoryAPIKeyStore(key: "gm-test-key"),
+            geminiTransport: geminiStub,
+            pollInterval: 0.005
+        )
+
+        queue.enqueue([req])
+        await queue.waitUntilIdle()
+        XCTAssertEqual(queue.items.first?.state, .done)
+        let initialGeminiCalls = geminiStub.callCount
+        let initialWorkerCalls = workerStub.submittedItemIDs.count
+
+        // Manual edit in annotated.editable.txt must survive Regenerate Audio Only.
+        let editableURL = targetFolder.appendingPathComponent(LocalNarrationArtefacts.editableAnnotatedText)
+        let manualEdit = "[warm] Manually curated narration."
+        try Data(manualEdit.utf8).write(to: editableURL, options: .atomic)
+
+        // 1. Regenerate Audio Only: 0 new Gemini calls, re-synthesises all chunks, preserves manual edits.
+        queue.regenerate(req, clearAnnotations: false)
+        await queue.waitUntilIdle()
+        XCTAssertEqual(geminiStub.callCount, initialGeminiCalls, "Regenerate Audio Only must reuse cached annotations")
+        XCTAssertEqual(workerStub.submittedItemIDs.count, initialWorkerCalls + req.script.chunks.count)
+        XCTAssertEqual(try String(contentsOf: editableURL, encoding: .utf8), manualEdit)
+
+        // 2. Re-annotate and Regenerate: clears annotation cache and calls Gemini fresh for all chunks.
+        queue.regenerate(req, clearAnnotations: true)
+        await queue.waitUntilIdle()
+        XCTAssertEqual(geminiStub.callCount, initialGeminiCalls + req.script.chunks.count,
+                       "Re-annotate and Regenerate must call Gemini fresh for every chunk")
+        XCTAssertEqual(workerStub.submittedItemIDs.count, initialWorkerCalls + 2 * req.script.chunks.count)
+    }
+
+    func testQueueStateTransitionsDriveActivityPresentationAndQueueAudioAction() async throws {
+        let workerStub = LocalWorkerStub(audioData: Self.playableM4A)
+        let targetFolder = library.appendingPathComponent("activity.narration")
+
+        var presentations: [LocalNarrationActivityPresentation] = []
+        var queueRef: LocalNarrationQueue?
         let queue = LocalNarrationQueue(
             baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
             transport: workerStub,
             pollInterval: 0.005,
-            onStateChange: { item in
-                presentations.append(LocalNarrationToolbarPresentation(item: item, subject: "article"))
+            onStateChange: { _ in
+                if let q = queueRef {
+                    presentations.append(q.activityPresentation)
+                }
             }
         )
+        queueRef = queue
 
-        // Before enqueue: clicking generates local audio.
-        let idle = LocalNarrationToolbarPresentation(item: queue.item(forFolder: targetFolder), subject: "article")
-        XCTAssertEqual(idle.label, "Generate Local Audio")
-        XCTAssertEqual(idle.action, .generate)
-        XCTAssertFalse(idle.showsProgress)
+        // Idle: activity card hidden; Queue Audio button enqueues.
+        XCTAssertFalse(queue.activityPresentation.isVisible)
+        XCTAssertEqual(
+            LocalNarrationQueue.queueAudioAction(forItem: queue.item(forFolder: targetFolder), hasFinishedLocalAudio: false),
+            .enqueue
+        )
 
         let req = LocalNarrationJobRequest.article(
-            item: Item(id: "item-toolbar", type: .article, title: "Toolbar Test"),
+            item: Item(id: "item-activity", type: .article, title: "Activity Test"),
             body: "First.\n\nSecond.",
             folder: targetFolder,
             pronunciations: [:]
         )
         queue.enqueue([req])
 
-        // Immediately after enqueue, toolbar switches to live progress and opens popover on click.
-        let immediate = LocalNarrationToolbarPresentation(item: queue.item(forFolder: targetFolder), subject: "article")
-        XCTAssertEqual(immediate.action, .openPopover)
-        XCTAssertTrue(immediate.showsProgress)
+        // While queued/active: Queue Audio button ignores duplicate clicks.
+        XCTAssertEqual(
+            LocalNarrationQueue.queueAudioAction(forItem: queue.item(forFolder: targetFolder), hasFinishedLocalAudio: false),
+            .ignoreAlreadyActive
+        )
 
         await queue.waitUntilIdle()
 
-        XCTAssertTrue(presentations.contains { $0.label == "Annotating…" && $0.showsProgress && $0.action == .openPopover })
-        XCTAssertTrue(presentations.contains { $0.label == "Rendering 1/2" && $0.showsProgress && $0.action == .openPopover })
-        XCTAssertTrue(presentations.contains { $0.label == "Encoding…" && $0.showsProgress && $0.action == .openPopover })
-        XCTAssertEqual(presentations.last?.label, "Audio Ready")
-        XCTAssertEqual(presentations.last?.action, .openPopover)
-        XCTAssertEqual(presentations.last?.isDone, true)
+        XCTAssertTrue(presentations.contains { $0.stageText.hasPrefix("Synthesising chunk ") && $0.progress != nil })
+        XCTAssertEqual(queue.activityPresentation.title, "Activity Test")
+        XCTAssertEqual(queue.activityPresentation.stageText, "Audio ready")
+        XCTAssertEqual(queue.activityPresentation.compactSummary, "Local Audio: 1 ready")
 
-        // Failed state drives error presentation and still opens popover on demand.
-        workerStub.failItemIDs["item-toolbar-fail"] = "Worker crashed"
-        let failFolder = library.appendingPathComponent("toolbar-fail.narration")
+        // Finished local audio: Queue Audio button asks to confirm regenerate.
+        XCTAssertEqual(
+            LocalNarrationQueue.queueAudioAction(
+                forItem: queue.item(forFolder: targetFolder),
+                hasFinishedLocalAudio: NarrationSession.hasLocalNarration(in: targetFolder)
+            ),
+            .confirmRegenerate
+        )
+
+        // Failed state: activity card shows error and Queue Audio button retries directly.
+        workerStub.failItemIDs["item-activity-fail"] = "Worker crashed"
+        let failFolder = library.appendingPathComponent("activity-fail.narration")
         queue.enqueue([
             .article(
-                item: Item(id: "item-toolbar-fail", type: .article, title: "Fail"),
+                item: Item(id: "item-activity-fail", type: .article, title: "Fail"),
                 body: "Body.",
                 folder: failFolder,
                 pronunciations: [:]
@@ -1146,12 +1401,28 @@ final class LocalFishNarrationTests: XCTestCase {
         ])
         await queue.waitUntilIdle()
 
-        let failedPres = LocalNarrationToolbarPresentation(item: queue.item(forFolder: failFolder), subject: "article")
-        XCTAssertEqual(failedPres.label, "Audio Failed")
-        XCTAssertTrue(failedPres.isError)
-        XCTAssertEqual(failedPres.action, .openPopover)
-        XCTAssertTrue(failedPres.helpText.contains("Worker crashed"))
+        let failedItem = try XCTUnwrap(queue.item(forFolder: failFolder))
+        XCTAssertEqual(
+            LocalNarrationQueue.queueAudioAction(forItem: failedItem, hasFinishedLocalAudio: false),
+            .retryFailed(failedItem.id)
+        )
+        XCTAssertTrue(queue.activityPresentation.isError)
+        XCTAssertTrue(queue.activityPresentation.stageText.contains("Worker crashed"))
     }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool
+    init(_ value: Bool) { self.value = value }
+    func get() -> Bool { lock.withLock { value } }
+    func set(_ newValue: Bool) { lock.withLock { value = newValue } }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    @discardableResult func increment() -> Int { lock.withLock { value += 1; return value } }
 }
 
 // MARK: - Test doubles for Local Fish worker
@@ -1311,7 +1582,7 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
                 nextJobNumber += 1
                 let id = "job-\(nextJobNumber)"
                 _submittedItemIDs.append(itemID)
-                _submittedParagraphs[itemID] = paragraphs
+                _submittedParagraphs[itemID, default: []].append(contentsOf: paragraphs)
                 activeJobs += 1
                 _maxConcurrentJobs = max(_maxConcurrentJobs, activeJobs)
                 jobs[id] = JobRecord(

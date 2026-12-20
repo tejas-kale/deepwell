@@ -70,15 +70,14 @@ public struct LocalNarrationJobRequest: Identifiable, Equatable, Sendable {
 /// Observable lifecycle state of one queued local narration job.
 public enum LocalNarrationJobState: Equatable, Sendable {
     case queued
-    case annotating
-    case rendering(completed: Int, total: Int)
-    case encoding
+    case annotating(chunk: Int, total: Int)
+    case synthesising(completed: Int, total: Int)
     case done
     case failed(String)
 
     public var isActive: Bool {
         switch self {
-        case .annotating, .rendering, .encoding: true
+        case .annotating, .synthesising: true
         default: false
         }
     }
@@ -94,15 +93,16 @@ public enum LocalNarrationJobState: Equatable, Sendable {
         switch self {
         case .queued:
             return "Queued"
-        case .annotating:
-            return "Annotating…"
-        case .rendering(let completed, let total):
+        case .annotating(let chunk, let total):
             if total > 0 {
-                return "Rendering paragraph \(min(completed + 1, total)) of \(total)"
+                return "Annotating chunk \(min(max(chunk, 1), total)) of \(total)"
             }
-            return "Rendering…"
-        case .encoding:
-            return "Encoding…"
+            return "Annotating…"
+        case .synthesising(let completed, let total):
+            if total > 0 {
+                return "Synthesising chunk \(min(completed + 1, total)) of \(total)"
+            }
+            return "Synthesising…"
         case .done:
             return "Done"
         case .failed(let message):
@@ -110,7 +110,25 @@ public enum LocalNarrationJobState: Equatable, Sendable {
         }
     }
 
-    /// Shared visual status indicator used by both the reader toolbar button and queue popover rows.
+    /// Determinate progress fraction in `0...1` when chunk counts are known.
+    public var progress: Double? {
+        switch self {
+        case .queued:
+            return 0
+        case .annotating(let chunk, let total):
+            guard total > 0 else { return nil }
+            return Double(max(0, min(chunk - 1, total))) / Double(total)
+        case .synthesising(let completed, let total):
+            guard total > 0 else { return nil }
+            return Double(max(0, min(completed, total))) / Double(total)
+        case .done:
+            return 1
+        case .failed:
+            return nil
+        }
+    }
+
+    /// Shared visual status indicator used by the sidebar activity card, status bar, and queue popover rows.
     public enum StatusIndicator: Equatable, Sendable {
         case queued
         case active
@@ -121,89 +139,100 @@ public enum LocalNarrationJobState: Equatable, Sendable {
     public var statusIndicator: StatusIndicator {
         switch self {
         case .queued: .queued
-        case .annotating, .rendering, .encoding: .active
+        case .annotating, .synthesising: .active
         case .done: .done
         case .failed: .failed
         }
     }
-
-    /// Short stage text suitable for compact toolbar controls.
-    public var compactStatusText: String {
-        switch self {
-        case .queued:
-            return "Queued"
-        case .annotating:
-            return "Annotating…"
-        case .rendering(let completed, let total):
-            if total > 0 {
-                return "Rendering \(min(completed, total))/\(total)"
-            }
-            return "Rendering…"
-        case .encoding:
-            return "Encoding…"
-        case .done:
-            return "Audio Ready"
-        case .failed:
-            return "Audio Failed"
-        }
-    }
 }
 
-/// Pure toolbar presentation derived from the queue state of a reader item's narration folder.
-public struct LocalNarrationToolbarPresentation: Equatable, Sendable {
-    public enum Action: Equatable, Sendable {
-        case generate
-        case openPopover
-    }
+/// Decision for a click on the always-active `Queue Audio` toolbar button.
+public enum QueueAudioTapAction: Equatable, Sendable {
+    case enqueue
+    case ignoreAlreadyActive
+    case retryFailed(UUID)
+    case confirmRegenerate
+}
 
-    public var label: String
-    public var indicator: LocalNarrationJobState.StatusIndicator?
-    public var helpText: String
-    public var action: Action
+/// Pure presentation model for the Mail-style sidebar activity card and collapsed-sidebar status bar fallback.
+public struct LocalNarrationActivityPresentation: Equatable, Sendable {
+    public var isVisible: Bool
+    public var title: String
+    public var stageText: String
+    public var progress: Double?
+    public var footerText: String?
+    public var indicator: LocalNarrationJobState.StatusIndicator
+    public var compactSummary: String
 
-    public var showsProgress: Bool {
-        indicator == .queued || indicator == .active
-    }
+    public var isError: Bool { indicator == .failed }
+    public var isActive: Bool { indicator == .active }
 
-    public var isError: Bool {
-        indicator == .failed
-    }
-
-    public var isDone: Bool {
-        indicator == .done
-    }
-
-    public var systemImage: String? {
-        switch indicator {
-        case nil: "waveform.badge.plus"
-        case .queued, .active: nil
-        case .done: "checkmark.circle.fill"
-        case .failed: "exclamationmark.triangle.fill"
-        }
-    }
-
-    public init(item: LocalNarrationQueueItem?, subject: String = "article") {
-        guard let item else {
-            self.label = "Generate Local Audio"
-            self.indicator = nil
-            self.helpText = "Generate local Fish Audio narration for this \(subject)"
-            self.action = .generate
+    public init(items: [LocalNarrationQueueItem]) {
+        guard !items.isEmpty else {
+            self.isVisible = false
+            self.title = ""
+            self.stageText = ""
+            self.progress = nil
+            self.footerText = nil
+            self.indicator = .done
+            self.compactSummary = ""
             return
         }
 
-        self.label = item.state.compactStatusText
-        self.indicator = item.state.statusIndicator
-        self.action = .openPopover
-        switch item.state {
-        case .queued:
-            self.helpText = "Queued for local audio generation. Click to view progress."
-        case .annotating, .rendering, .encoding:
-            self.helpText = "\(item.state.statusText). Click to view local audio queue."
-        case .done:
-            self.helpText = "Local audio is ready. Click to view queue details."
-        case .failed(let message):
-            self.helpText = "Local audio failed: \(message). Click to view details."
+        let active = items.first { $0.state.isActive }
+        let queued = items.filter { $0.state == .queued }
+        let failed = items.filter {
+            if case .failed = $0.state { return true }
+            return false
         }
+        let done = items.filter { $0.state == .done }
+
+        self.isVisible = true
+
+        if let active {
+            self.title = active.title
+            self.stageText = active.state.statusText
+            self.progress = active.state.progress
+            self.indicator = .active
+            var footerParts: [String] = []
+            if !queued.isEmpty { footerParts.append("\(queued.count) queued") }
+            if !failed.isEmpty { footerParts.append("\(failed.count) failed") }
+            self.footerText = footerParts.isEmpty ? nil : footerParts.joined(separator: ", ")
+            let suffix = footerParts.isEmpty ? "" : " (\(footerParts.joined(separator: ", ")))"
+            self.compactSummary = "Local Audio: \(active.state.statusText)\(suffix)"
+            return
+        }
+
+        if let firstQueued = queued.first {
+            self.title = firstQueued.title
+            self.stageText = queued.count == 1 ? "Queued" : "\(queued.count) queued"
+            self.progress = 0
+            self.indicator = .queued
+            var footerParts: [String] = []
+            if queued.count > 1 { footerParts.append("\(queued.count - 1) more queued") }
+            if !failed.isEmpty { footerParts.append("\(failed.count) failed") }
+            self.footerText = footerParts.isEmpty ? nil : footerParts.joined(separator: ", ")
+            self.compactSummary = "Local Audio: \(queued.count) queued"
+            return
+        }
+
+        if let firstFailed = failed.first {
+            self.title = failed.count == 1 ? firstFailed.title : "Local Audio Failed"
+            self.stageText = failed.count == 1 ? firstFailed.state.statusText : "\(failed.count) failed"
+            self.progress = nil
+            self.indicator = .failed
+            self.footerText = failed.count > 1 ? "\(failed.count) items failed" : nil
+            self.compactSummary = "Local Audio: \(failed.count) failed"
+            return
+        }
+
+        let lastDone = done.last
+        self.title = done.count == 1 ? (lastDone?.title ?? "Local Audio Ready") : "Local Audio Ready"
+        self.stageText = done.count == 1 ? "Audio ready" : "\(done.count) items ready"
+        self.progress = nil
+        self.indicator = .done
+        self.footerText = nil
+        self.compactSummary = "Local Audio: \(done.count) ready"
     }
 }
 
@@ -233,6 +262,7 @@ public final class LocalNarrationQueue {
     }
 
     @ObservationIgnored private var pendingSources: [UUID: PendingSource] = [:]
+    @ObservationIgnored private var retainedSources: [UUID: PendingSource] = [:]
     @ObservationIgnored private var cancelledIDs: Set<UUID> = []
     @ObservationIgnored private var workerTask: Task<Void, Never>?
     @ObservationIgnored private var activeJobTask: Task<Void, Never>?
@@ -485,6 +515,71 @@ public final class LocalNarrationQueue {
         }
     }
 
+    /// Pure decision for what clicking the always-active `Queue Audio` button should do for a folder.
+    public nonisolated static func queueAudioAction(
+        forItem item: LocalNarrationQueueItem?,
+        hasFinishedLocalAudio: Bool
+    ) -> QueueAudioTapAction {
+        if let item {
+            if !item.state.isTerminal {
+                return .ignoreAlreadyActive
+            }
+            if case .failed = item.state {
+                return .retryFailed(item.id)
+            }
+        }
+        return hasFinishedLocalAudio ? .confirmRegenerate : .enqueue
+    }
+
+    /// Presentation snapshot for the sidebar activity card and collapsed-sidebar status bar.
+    public var activityPresentation: LocalNarrationActivityPresentation {
+        LocalNarrationActivityPresentation(items: items)
+    }
+
+    /// True if `id` is a failed job that can be retried directly in place.
+    public func canRetry(id: UUID) -> Bool {
+        guard let item = items.first(where: { $0.id == id }),
+              case .failed = item.state else { return false }
+        return retainedSources[id] != nil
+    }
+
+    /// Re-queues a failed job in place, reusing any cached annotations and completed audio chunks on disk.
+    public func retry(id: UUID) {
+        guard let idx = items.firstIndex(where: { $0.id == id }),
+              case .failed = items[idx].state,
+              let source = retainedSources[id] else { return }
+        let folderKey = items[idx].folder.standardizedFileURL
+        guard !isAlreadyQueuedOrActive(folderKey) else { return }
+        cancelledIDs.remove(id)
+        pendingSources[id] = source
+        items[idx].state = .queued
+        items[idx].workerJobID = nil
+        onStateChange?(items[idx])
+        startIfNeeded()
+    }
+
+    /// Removes terminal (`.done` or `.failed`) entries for `folder` before re-enqueuing a fresh regeneration.
+    public func clearTerminal(forFolder folder: URL) {
+        let folderKey = folder.standardizedFileURL
+        let removedIDs = items.filter { $0.folder.standardizedFileURL == folderKey && $0.state.isTerminal }.map(\.id)
+        for id in removedIDs { retainedSources.removeValue(forKey: id) }
+        items.removeAll { $0.folder.standardizedFileURL == folderKey && $0.state.isTerminal }
+    }
+
+    /// Clears local audio (and optionally cached annotations) for `request.folder` and enqueues `request` fresh.
+    public func regenerate(_ request: LocalNarrationJobRequest, clearAnnotations: Bool) {
+        let folderKey = request.folder.standardizedFileURL
+        guard !isAlreadyQueuedOrActive(folderKey) else { return }
+        clearTerminal(forFolder: request.folder)
+
+        if clearAnnotations {
+            try? LocalNarrationStore.clearLocalAudioAndAnnotations(in: request.folder)
+        } else {
+            try? LocalNarrationStore.clearLocalAudio(in: request.folder)
+        }
+        enqueue([request])
+    }
+
     /// Cancels a pending queued item (removing it so it never starts) or cancels the currently active item.
     public func cancel(id: UUID) {
         cancelledIDs.insert(id)
@@ -492,6 +587,7 @@ public final class LocalNarrationQueue {
             let workerJobID = items.first { $0.id == id }?.workerJobID
             activeJobTask?.cancel()
             pendingSources.removeValue(forKey: id)
+            retainedSources.removeValue(forKey: id)
             items.removeAll { $0.id == id }
             if let workerJobID, let url = baseURLProvider() {
                 let client = LocalFishWorkerClient(baseURL: url, transport: transport)
@@ -501,6 +597,7 @@ public final class LocalNarrationQueue {
         }
         guard let idx = items.firstIndex(where: { $0.id == id && $0.state == .queued }) else { return }
         pendingSources.removeValue(forKey: id)
+        retainedSources.removeValue(forKey: id)
         items.remove(at: idx)
     }
 
@@ -523,6 +620,13 @@ public final class LocalNarrationQueue {
 
     /// Removes all failed items from the queue list.
     public func clearFailed() {
+        let failedIDs = items.compactMap { item -> UUID? in
+            if case .failed = item.state { return item.id }
+            return nil
+        }
+        for id in failedIDs {
+            retainedSources.removeValue(forKey: id)
+        }
         items.removeAll {
             if case .failed = $0.state { return true }
             return false
@@ -589,6 +693,7 @@ public final class LocalNarrationQueue {
                 items.removeAll { $0.id == next.id }
                 continue
             }
+            retainedSources[next.id] = source
             activeItemID = next.id
             let jobTask = Task<Void, Never> { @MainActor [weak self] in
                 await self?.runSource(id: next.id, source: source)
@@ -597,6 +702,9 @@ public final class LocalNarrationQueue {
             await jobTask.value
             activeJobTask = nil
             activeItemID = nil
+            if let current = items.first(where: { $0.id == next.id }), current.state == .done {
+                retainedSources.removeValue(forKey: next.id)
+            }
         }
     }
 
@@ -692,7 +800,7 @@ public final class LocalNarrationQueue {
 
     private func process(_ request: LocalNarrationJobRequest) async {
         guard !cancelledIDs.contains(request.id) else { return }
-        guard !request.script.words.isEmpty, !request.script.plainText.isEmpty else {
+        guard !request.script.words.isEmpty, !request.script.chunks.isEmpty, !request.script.plainText.isEmpty else {
             updateState(id: request.id, state: .failed("No spoken text found in this item."))
             return
         }
@@ -706,103 +814,251 @@ public final class LocalNarrationQueue {
             return
         }
 
+        let rawModel = annotatorModelProvider().trimmingCharacters(in: .whitespacesAndNewlines)
+        let annotatorModel = rawModel.isEmpty ? LocalFishNarration.defaultAnnotatorModel : rawModel
+        let promptVersion = LocalFishNarration.annotatorPromptVersion
+        let annotator = FishDrama3Annotator(keys: geminiKeys, transport: geminiTransport)
+        let totalChunks = request.script.chunks.count
+
+        let completedIndices = LocalNarrationStore.completedChunkIndices(
+            for: request.script,
+            model: LocalFishNarration.defaultModel,
+            voice: LocalFishNarration.defaultVoice,
+            in: request.folder
+        )
+        let missingIndices = request.script.chunks.indices.filter { !completedIndices.contains($0) }
+
+        var chunkAnnotations: [Int: FishDrama3ParagraphResult] = [:]
+        for (i, chunk) in request.script.chunks.enumerated() {
+            if let cached = LocalNarrationStore.loadCachedAnnotation(
+                sourceText: chunk.text,
+                annotatorModel: annotatorModel,
+                promptVersion: promptVersion,
+                in: request.folder
+            ) {
+                chunkAnnotations[i] = cached.asParagraphResult(index: i)
+            }
+        }
+
+        func persistGoldenSet(fishSettings: [String: JSONValue]) throws {
+            let ordered: [FishDrama3ParagraphResult] = request.script.chunks.enumerated().map { i, chunk in
+                if let existing = chunkAnnotations[i] { return existing }
+                if let cached = LocalNarrationStore.loadCachedAnnotation(
+                    sourceText: chunk.text,
+                    annotatorModel: annotatorModel,
+                    promptVersion: promptVersion,
+                    in: request.folder
+                ) {
+                    return cached.asParagraphResult(index: i)
+                }
+                let clean = FishDrama3Annotator.stripMarkdownEmphasis(chunk.text)
+                return FishDrama3ParagraphResult(
+                    index: i,
+                    sourceText: chunk.text,
+                    cleanText: clean,
+                    annotatedText: clean,
+                    synthesisText: clean,
+                    usedFallback: false,
+                    fallbackReason: nil,
+                    attempts: 0
+                )
+            }
+            let result = FishDrama3AnnotationResult(
+                paragraphs: ordered,
+                annotatorModel: annotatorModel,
+                promptVersion: promptVersion
+            )
+            let bundle = LocalNarrationAnnotationBundle(
+                sourceText: request.script.plainText,
+                annotatedText: result.annotatedText,
+                annotatorModel: annotatorModel,
+                promptVersion: promptVersion,
+                fishSettings: fishSettings,
+                fallbackParagraphs: result.fallbackParagraphs,
+                paragraphFallbacks: result.paragraphFallbacks
+            )
+            try bundle.validate()
+            try LocalNarrationStore.writeGoldenSet(
+                script: request.script,
+                annotation: bundle,
+                fishModel: LocalFishNarration.defaultModel,
+                to: request.folder,
+                createdAt: now()
+            )
+        }
+
         do {
-            updateState(id: request.id, state: .annotating)
-            let annotator = FishDrama3Annotator(keys: geminiKeys, transport: geminiTransport)
-            let annotationResult = try await annotator.annotate(
-                paragraphs: request.script.paragraphs,
-                modelID: annotatorModelProvider()
-            )
-            try Task.checkCancellation()
-            guard !cancelledIDs.contains(request.id) else { return }
-
-            let synthesisParagraphs = annotationResult.synthesisParagraphs
-            let synthesisText = synthesisParagraphs.joined(separator: "\n\n")
-
-            let jobID = try await client.submitJob(
-                itemID: request.itemID,
-                title: request.title,
-                text: synthesisText,
-                paragraphs: synthesisParagraphs
-            )
-            try Task.checkCancellation()
-            guard !cancelledIDs.contains(request.id) else {
-                await client.cancelJob(jobID: jobID)
+            if missingIndices.isEmpty {
+                try Task.checkCancellation()
+                guard !cancelledIDs.contains(request.id) else { return }
+                if !chunkAnnotations.isEmpty {
+                    try persistGoldenSet(fishSettings: [:])
+                }
+                updateState(id: request.id, state: .done)
                 return
             }
-            setWorkerJobID(id: request.id, workerJobID: jobID)
 
-            var finalStatus: LocalWorkerJobStatus?
-            while true {
+            var completedCount = completedIndices.count
+            var lastFishSettings: [String: JSONValue] = [:]
+
+            let firstIndex = missingIndices[0]
+            if chunkAnnotations[firstIndex] == nil {
+                updateState(id: request.id, state: .annotating(chunk: firstIndex + 1, total: totalChunks))
+                let ann = try await Self.obtainAndCacheAnnotation(
+                    chunkIndex: firstIndex,
+                    sourceText: request.script.chunks[firstIndex].text,
+                    annotator: annotator,
+                    modelID: annotatorModel,
+                    promptVersion: promptVersion,
+                    folder: request.folder,
+                    createdAt: now()
+                )
+                try Task.checkCancellation()
+                guard !cancelledIDs.contains(request.id) else { return }
+                chunkAnnotations[firstIndex] = ann
+            }
+
+            for k in 0..<missingIndices.count {
+                try Task.checkCancellation()
+                guard !cancelledIDs.contains(request.id) else { return }
+
+                let chunkIndex = missingIndices[k]
+                let currentAnnotation: FishDrama3ParagraphResult
+                if let existing = chunkAnnotations[chunkIndex] {
+                    currentAnnotation = existing
+                } else {
+                    updateState(id: request.id, state: .annotating(chunk: chunkIndex + 1, total: totalChunks))
+                    let ann = try await Self.obtainAndCacheAnnotation(
+                        chunkIndex: chunkIndex,
+                        sourceText: request.script.chunks[chunkIndex].text,
+                        annotator: annotator,
+                        modelID: annotatorModel,
+                        promptVersion: promptVersion,
+                        folder: request.folder,
+                        createdAt: now()
+                    )
+                    try Task.checkCancellation()
+                    guard !cancelledIDs.contains(request.id) else { return }
+                    chunkAnnotations[chunkIndex] = ann
+                    currentAnnotation = ann
+                }
+
+                // 1-chunk lookahead: annotate chunk k+1 in parallel while Fish synthesises chunk k.
+                var lookaheadTask: Task<FishDrama3ParagraphResult, Error>?
+                if k + 1 < missingIndices.count {
+                    let nextIndex = missingIndices[k + 1]
+                    if chunkAnnotations[nextIndex] == nil {
+                        let nextText = request.script.chunks[nextIndex].text
+                        let folder = request.folder
+                        let timestamp = now()
+                        lookaheadTask = Task {
+                            try await Self.obtainAndCacheAnnotation(
+                                chunkIndex: nextIndex,
+                                sourceText: nextText,
+                                annotator: annotator,
+                                modelID: annotatorModel,
+                                promptVersion: promptVersion,
+                                folder: folder,
+                                createdAt: timestamp
+                            )
+                        }
+                    }
+                }
+                defer { lookaheadTask?.cancel() }
+
+                updateState(id: request.id, state: .synthesising(completed: completedCount, total: totalChunks))
+
+                let synthesisText = currentAnnotation.synthesisText
+                let synthesisParagraphs = synthesisText
+                    .components(separatedBy: "\n\n")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+
+                let jobID = try await client.submitJob(
+                    itemID: request.itemID,
+                    title: request.title,
+                    text: synthesisText,
+                    paragraphs: synthesisParagraphs.isEmpty ? [synthesisText] : synthesisParagraphs
+                )
                 try Task.checkCancellation()
                 guard !cancelledIDs.contains(request.id) else {
                     await client.cancelJob(jobID: jobID)
                     return
                 }
-                let status = try await client.jobStatus(jobID: jobID)
-                try Task.checkCancellation()
+                setWorkerJobID(id: request.id, workerJobID: jobID)
 
-                switch status.status.lowercased() {
-                case "queued":
-                    break
-                case "annotating":
-                    updateState(id: request.id, state: .annotating)
-                case "rendering", "synthesizing", "synthesising":
-                    updateState(id: request.id, state: .rendering(completed: status.completedParagraphs, total: status.totalParagraphs))
-                case "encoding", "postprocessing":
-                    updateState(id: request.id, state: .encoding)
-                case "completed", "done":
-                    finalStatus = status
-                case "failed", "error":
-                    throw LocalWorkerError.jobFailed(status.error ?? "Local worker failed.")
-                default:
-                    throw LocalWorkerError.badResponse("unknown job status: \(status.status)")
+                var finalStatus: LocalWorkerJobStatus?
+                while true {
+                    try Task.checkCancellation()
+                    guard !cancelledIDs.contains(request.id) else {
+                        await client.cancelJob(jobID: jobID)
+                        return
+                    }
+                    let status = try await client.jobStatus(jobID: jobID)
+                    try Task.checkCancellation()
+
+                    switch status.status.lowercased() {
+                    case "queued", "annotating", "rendering", "synthesizing", "synthesising", "encoding", "postprocessing":
+                        break
+                    case "completed", "done":
+                        finalStatus = status
+                    case "failed", "error":
+                        throw LocalWorkerError.jobFailed(status.error ?? "Local worker failed.")
+                    default:
+                        throw LocalWorkerError.badResponse("unknown job status: \(status.status)")
+                    }
+
+                    if finalStatus != nil { break }
+                    if pollInterval > 0 {
+                        try await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+                    }
                 }
 
-                if finalStatus != nil { break }
-                if pollInterval > 0 {
-                    try await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+                guard let completed = finalStatus else { return }
+                let audio = try await client.downloadAudio(
+                    jobID: jobID,
+                    audioURL: completed.audioURL,
+                    fallbackFormat: completed.audioFormat
+                )
+                try Task.checkCancellation()
+
+                let duration = try measureVerifiedDuration(audioData: audio.data, fileExtension: audio.fileExtension)
+
+                // Final cancellation check right before touching the narration folder on disk.
+                try Task.checkCancellation()
+                guard !cancelledIDs.contains(request.id) else { return }
+
+                try LocalNarrationStore.writeChunk(
+                    script: request.script,
+                    chunkIndex: chunkIndex,
+                    audioData: audio.data,
+                    fileExtension: audio.fileExtension,
+                    duration: duration,
+                    estimatedDuration: false,
+                    model: LocalFishNarration.defaultModel,
+                    voice: LocalFishNarration.defaultVoice,
+                    to: request.folder,
+                    createdAt: now()
+                )
+                if !completed.fishSettings.isEmpty {
+                    lastFishSettings = completed.fishSettings
+                }
+                completedCount += 1
+                setWorkerJobID(id: request.id, workerJobID: nil)
+                try persistGoldenSet(fishSettings: lastFishSettings)
+
+                if let lookahead = lookaheadTask, k + 1 < missingIndices.count {
+                    let nextIndex = missingIndices[k + 1]
+                    let nextAnnotation = try await lookahead.value
+                    try Task.checkCancellation()
+                    guard !cancelledIDs.contains(request.id) else { return }
+                    chunkAnnotations[nextIndex] = nextAnnotation
                 }
             }
 
-            guard let completed = finalStatus else { return }
-            let audio = try await client.downloadAudio(
-                jobID: jobID,
-                audioURL: completed.audioURL,
-                fallbackFormat: completed.audioFormat
-            )
-            try Task.checkCancellation()
-
-            let annotation = LocalNarrationAnnotationBundle(
-                sourceText: request.script.plainText,
-                annotatedText: annotationResult.annotatedText,
-                annotatorModel: annotationResult.annotatorModel,
-                promptVersion: annotationResult.promptVersion,
-                fishSettings: completed.fishSettings,
-                fallbackParagraphs: annotationResult.fallbackParagraphs,
-                paragraphFallbacks: annotationResult.paragraphFallbacks
-            )
-            try annotation.validate()
-            try Task.checkCancellation()
-
-            let duration = try measureVerifiedDuration(audioData: audio.data, fileExtension: audio.fileExtension)
-
-            // Final cancellation check right before touching the narration folder on disk.
             try Task.checkCancellation()
             guard !cancelledIDs.contains(request.id) else { return }
-
-            try LocalNarrationStore.writeCompleted(
-                script: request.script,
-                audioData: audio.data,
-                fileExtension: audio.fileExtension,
-                duration: duration,
-                estimatedDuration: false,
-                model: LocalFishNarration.defaultModel,
-                voice: LocalFishNarration.defaultVoice,
-                annotation: annotation,
-                to: request.folder,
-                createdAt: now()
-            )
+            try persistGoldenSet(fishSettings: lastFishSettings)
             updateState(id: request.id, state: .done)
         } catch is CancellationError {
             // Cancelled by user; item was already removed in cancel(id:).
@@ -811,6 +1067,53 @@ public final class LocalNarrationQueue {
                 updateState(id: request.id, state: .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
             }
         }
+    }
+
+    private nonisolated static func obtainAndCacheAnnotation(
+        chunkIndex: Int,
+        sourceText: String,
+        annotator: FishDrama3Annotator,
+        modelID: String,
+        promptVersion: String,
+        folder: URL,
+        createdAt: Date
+    ) async throws -> FishDrama3ParagraphResult {
+        if let cached = LocalNarrationStore.loadCachedAnnotation(
+            sourceText: sourceText,
+            annotatorModel: modelID,
+            promptVersion: promptVersion,
+            in: folder
+        ) {
+            return cached.asParagraphResult(index: chunkIndex)
+        }
+
+        let result = try await annotator.annotateChunk(
+            index: chunkIndex,
+            text: sourceText,
+            modelID: modelID,
+            promptVersion: promptVersion
+        )
+        try Task.checkCancellation()
+
+        // Persist immediately on return for both successful annotations and verbatim/markup fallbacks,
+        // but do not cache `missing_api_key` skips so adding a Gemini key later annotates cleanly.
+        if result.fallbackReason != "missing_api_key" {
+            let entry = CachedChunkAnnotation(
+                sourceTextHash: LocalNarrationStore.sourceTextHash(sourceText),
+                annotatorModel: modelID,
+                promptVersion: promptVersion,
+                sourceText: result.sourceText,
+                cleanText: result.cleanText,
+                annotatedText: result.annotatedText,
+                synthesisText: result.synthesisText,
+                usedFallback: result.usedFallback,
+                fallbackReason: result.fallbackReason,
+                attempts: result.attempts,
+                createdAt: createdAt
+            )
+            try LocalNarrationStore.saveCachedAnnotation(entry, in: folder)
+        }
+        return result
     }
 
     private func measureVerifiedDuration(audioData: Data, fileExtension: String) throws -> TimeInterval {
@@ -831,7 +1134,7 @@ public final class LocalNarrationQueue {
         onStateChange?(items[idx])
     }
 
-    private func setWorkerJobID(id: UUID, workerJobID: String) {
+    private func setWorkerJobID(id: UUID, workerJobID: String?) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         items[idx].workerJobID = workerJobID
     }

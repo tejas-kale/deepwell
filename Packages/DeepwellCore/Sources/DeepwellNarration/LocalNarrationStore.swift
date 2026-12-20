@@ -32,7 +32,7 @@ public enum LocalFishNarration {
     }
 }
 
-/// Filenames of the four golden-set artefacts stored inside `<item>.narration/`.
+/// Filenames of the golden-set artefacts and per-chunk annotation cache stored inside `<item>.narration/`.
 public enum LocalNarrationArtefacts {
     /// Exact plain source text annotated by Deepwell and sent to the local worker.
     public static let sourceText = "source.txt"
@@ -42,6 +42,8 @@ public enum LocalNarrationArtefacts {
     public static let editableAnnotatedText = "annotated.editable.txt"
     /// JSON metadata capturing annotator model, prompt version, Fish settings snapshot and timestamp.
     public static let metadataJSON = "annotation.metadata.json"
+    /// Subdirectory storing per-chunk Gemini annotation cache JSON files.
+    public static let annotationCacheDirectory = "annotation-cache"
 
     public static let fileNames: Set<String> = [
         sourceText,
@@ -49,6 +51,76 @@ public enum LocalNarrationArtefacts {
         editableAnnotatedText,
         metadataJSON,
     ]
+
+    public static let protectedNames: Set<String> = fileNames.union([annotationCacheDirectory])
+}
+
+/// Persisted per-chunk Gemini annotation cache entry, keyed by source text hash, annotator model, and prompt version.
+public struct CachedChunkAnnotation: Codable, Equatable, Sendable {
+    public var sourceTextHash: String
+    public var annotatorModel: String
+    public var promptVersion: String
+    public var sourceText: String
+    public var cleanText: String
+    public var annotatedText: String
+    public var synthesisText: String
+    public var usedFallback: Bool
+    public var fallbackReason: String?
+    public var attempts: Int
+    public var createdAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case sourceTextHash = "source_text_hash"
+        case annotatorModel = "annotator_model"
+        case promptVersion = "prompt_version"
+        case sourceText = "source_text"
+        case cleanText = "clean_text"
+        case annotatedText = "annotated_text"
+        case synthesisText = "synthesis_text"
+        case usedFallback = "used_fallback"
+        case fallbackReason = "fallback_reason"
+        case attempts
+        case createdAt = "created_at"
+    }
+
+    public init(
+        sourceTextHash: String,
+        annotatorModel: String,
+        promptVersion: String,
+        sourceText: String,
+        cleanText: String,
+        annotatedText: String,
+        synthesisText: String,
+        usedFallback: Bool,
+        fallbackReason: String?,
+        attempts: Int,
+        createdAt: Date = Date()
+    ) {
+        self.sourceTextHash = sourceTextHash
+        self.annotatorModel = annotatorModel
+        self.promptVersion = promptVersion
+        self.sourceText = sourceText
+        self.cleanText = cleanText
+        self.annotatedText = annotatedText
+        self.synthesisText = synthesisText
+        self.usedFallback = usedFallback
+        self.fallbackReason = fallbackReason
+        self.attempts = attempts
+        self.createdAt = createdAt
+    }
+
+    public func asParagraphResult(index: Int) -> FishDrama3ParagraphResult {
+        FishDrama3ParagraphResult(
+            index: index,
+            sourceText: sourceText,
+            cleanText: cleanText,
+            annotatedText: annotatedText,
+            synthesisText: synthesisText,
+            usedFallback: usedFallback,
+            fallbackReason: fallbackReason,
+            attempts: attempts
+        )
+    }
 }
 
 /// A lossless, Sendable JSON value used to persist arbitrary Fish worker settings snapshots.
@@ -210,37 +282,204 @@ public struct LocalNarrationMetadata: Codable, Equatable, Sendable {
     }
 }
 
-/// Persists completed local Fish Audio outputs and golden-set artefacts atomically into `<item>.narration/`.
+/// Persists local Fish Audio outputs, per-chunk annotation cache, and golden-set artefacts into `<item>.narration/`.
 public enum LocalNarrationStore {
-    /// Validates and stages all outputs before committing them into `folder`.
-    /// If `annotated.editable.txt` (or its iCloud placeholder) already exists and cannot be verified to equal the
-    /// previous `annotated.gemini.txt`, it is preserved untouched while `annotated.gemini.txt` is updated.
-    public static func writeCompleted(
+    // MARK: - Per-chunk annotation cache
+
+    public static func sourceTextHash(_ sourceText: String) -> String {
+        NarrationScript.digest(sourceText)
+    }
+
+    public static func annotationCacheKey(
+        sourceText: String,
+        annotatorModel: String,
+        promptVersion: String
+    ) -> String {
+        NarrationScript.digest(sourceTextHash(sourceText), annotatorModel, promptVersion)
+    }
+
+    public static func annotationCacheFileURL(
+        sourceText: String,
+        annotatorModel: String,
+        promptVersion: String,
+        in folder: URL
+    ) -> URL {
+        let key = annotationCacheKey(
+            sourceText: sourceText,
+            annotatorModel: annotatorModel,
+            promptVersion: promptVersion
+        )
+        return folder
+            .appendingPathComponent(LocalNarrationArtefacts.annotationCacheDirectory)
+            .appendingPathComponent("\(key.prefix(32)).json")
+    }
+
+    /// Loads a cached per-chunk annotation matching `(sourceText, annotatorModel, promptVersion)` if present and valid.
+    public static func loadCachedAnnotation(
+        sourceText: String,
+        annotatorModel: String,
+        promptVersion: String,
+        in folder: URL
+    ) -> CachedChunkAnnotation? {
+        let url = annotationCacheFileURL(
+            sourceText: sourceText,
+            annotatorModel: annotatorModel,
+            promptVersion: promptVersion,
+            in: folder
+        )
+        guard let data = try? Data(contentsOf: url),
+              let entry = try? JSONDecoder.narration.decode(CachedChunkAnnotation.self, from: data) else {
+            return nil
+        }
+        guard entry.sourceTextHash == sourceTextHash(sourceText),
+              entry.annotatorModel == annotatorModel,
+              entry.promptVersion == promptVersion else {
+            return nil
+        }
+        return entry
+    }
+
+    /// Persists one chunk's Gemini annotation (or verbatim-mismatch fallback) atomically to disk.
+    public static func saveCachedAnnotation(
+        _ entry: CachedChunkAnnotation,
+        in folder: URL,
+        fileManager fm: FileManager = .default
+    ) throws {
+        let cacheDir = folder.appendingPathComponent(LocalNarrationArtefacts.annotationCacheDirectory)
+        try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let url = annotationCacheFileURL(
+            sourceText: entry.sourceText,
+            annotatorModel: entry.annotatorModel,
+            promptVersion: entry.promptVersion,
+            in: folder
+        )
+        let data = try JSONEncoder.narration.encode(entry)
+        try data.write(to: url, options: .atomic)
+    }
+
+    // MARK: - Per-chunk audio & manifest persistence
+
+    /// Returns the set of chunk indices in `script` that already have valid audio files (or iCloud placeholders)
+    /// recorded in `manifest.json` for `model` and `voice`.
+    public static func completedChunkIndices(
+        for script: NarrationScript,
+        model: String = LocalFishNarration.defaultModel,
+        voice: String = LocalFishNarration.defaultVoice,
+        in folder: URL,
+        fileManager fm: FileManager = .default
+    ) -> Set<Int> {
+        let manifestURL = folder.appendingPathComponent(NarrationSession.manifestName)
+        guard let data = try? CoordinatedFile.read(manifestURL),
+              let manifest = try? JSONDecoder.narration.decode(NarrationManifest.self, from: data),
+              manifest.model == model,
+              manifest.voice == voice else {
+            return []
+        }
+        var done: Set<Int> = []
+        for (i, chunk) in script.chunks.enumerated() {
+            guard let rec = manifest.chunks[chunk.key], rec.starts.count == chunk.words.count else { continue }
+            let fileURL = folder.appendingPathComponent(rec.file)
+            if fm.fileExists(atPath: fileURL.path)
+                || fm.fileExists(atPath: ICloudPlaceholder.placeholderURL(forReal: fileURL).path) {
+                done.insert(i)
+            }
+        }
+        return done
+    }
+
+    /// Writes one completed chunk's audio file and updates `manifest.json` immediately.
+    /// Marks `manifest.complete` true iff every chunk in `script` now has its audio file (or placeholder) on disk.
+    public static func writeChunk(
         script: NarrationScript,
+        chunkIndex: Int,
         audioData: Data,
         fileExtension: String,
         duration: TimeInterval,
         estimatedDuration: Bool,
         model: String = LocalFishNarration.defaultModel,
         voice: String = LocalFishNarration.defaultVoice,
-        annotation: LocalNarrationAnnotationBundle,
         to folder: URL,
         createdAt: Date = Date(),
         fileManager fm: FileManager = .default
     ) throws {
-        guard let chunk = script.chunks.first else {
-            throw LocalWorkerError.badResponse("empty narration script")
+        guard script.chunks.indices.contains(chunkIndex) else {
+            throw LocalWorkerError.badResponse("chunk index \(chunkIndex) out of bounds")
         }
         guard !audioData.isEmpty, duration > 0 else {
             throw LocalWorkerError.badResponse("audio is empty or has invalid duration")
         }
-        try annotation.validate()
 
+        let chunk = script.chunks[chunkIndex]
         let cleanExt = fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
         let ext = (cleanExt == "mp3" || cleanExt == "m4a") ? cleanExt : "m4a"
         let audioFileName = "\(chunk.key.prefix(20)).\(ext)"
 
-        // Inspect existing editable file before mutating anything in `folder`.
+        let words = Array(script.words[chunk.words])
+        let starts = WordAligner.proportional(words, duration: duration)
+        let chunkRec = NarrationManifest.Chunk(
+            file: audioFileName,
+            duration: duration,
+            starts: starts,
+            aligned: false,
+            estimated: estimatedDuration ? true : nil
+        )
+
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        let stagingAudioURL = folder.appendingPathComponent(".staging-\(UUID().uuidString).\(ext)")
+        defer { try? fm.removeItem(at: stagingAudioURL) }
+        try audioData.write(to: stagingAudioURL, options: .atomic)
+
+        let audioURL = folder.appendingPathComponent(audioFileName)
+        if fm.fileExists(atPath: audioURL.path) {
+            _ = try fm.replaceItemAt(audioURL, withItemAt: stagingAudioURL)
+        } else {
+            try fm.moveItem(at: stagingAudioURL, to: audioURL)
+        }
+
+        let validKeys = Set(script.chunks.map(\.key))
+        let manifestURL = folder.appendingPathComponent(NarrationSession.manifestName)
+        try CoordinatedFile.updateData(manifestURL) { data in
+            var merged: NarrationManifest
+            if let data,
+               let disk = try? JSONDecoder.narration.decode(NarrationManifest.self, from: data) {
+                if disk.model == model && disk.voice == voice {
+                    merged = disk
+                    merged.chunks = merged.chunks.filter { validKeys.contains($0.key) }
+                } else {
+                    merged = NarrationManifest(model: model, voice: voice)
+                    if let pos = disk.position, pos.word < script.words.count {
+                        merged.position = pos
+                    }
+                }
+            } else {
+                merged = NarrationManifest(model: model, voice: voice)
+            }
+            merged.chunks[chunk.key] = chunkRec
+            merged.updatedAt = createdAt
+            merged.complete = !script.chunks.isEmpty && script.chunks.allSatisfy { c in
+                guard let rec = merged.chunks[c.key], rec.starts.count == c.words.count else { return false }
+                let fileURL = folder.appendingPathComponent(rec.file)
+                return fm.fileExists(atPath: fileURL.path)
+                    || fm.fileExists(atPath: ICloudPlaceholder.placeholderURL(forReal: fileURL).path)
+            }
+            return try JSONEncoder.narration.encode(merged)
+        }
+    }
+
+    /// Updates the four whole-article golden-set artefacts (`source.txt`, `annotated.gemini.txt`,
+    /// `annotated.editable.txt`, `annotation.metadata.json`) while preserving any manual edits
+    /// (or evicted iCloud placeholder) in `annotated.editable.txt`.
+    public static func writeGoldenSet(
+        script: NarrationScript,
+        annotation: LocalNarrationAnnotationBundle,
+        fishModel: String = LocalFishNarration.defaultModel,
+        to folder: URL,
+        createdAt: Date = Date(),
+        fileManager fm: FileManager = .default
+    ) throws {
+        try annotation.validate()
+
         let geminiURL = folder.appendingPathComponent(LocalNarrationArtefacts.geminiAnnotatedText)
         let editableURL = folder.appendingPathComponent(LocalNarrationArtefacts.editableAnnotatedText)
         let editablePlaceholderURL = ICloudPlaceholder.placeholderURL(forReal: editableURL)
@@ -248,7 +487,6 @@ public enum LocalNarrationStore {
 
         let hasHumanEdits: Bool
         if editableExistsOnDisk {
-            // Preserve the editable file whenever its contents cannot be verified identical to previous Gemini output.
             if let existingEditable = try? String(contentsOf: editableURL, encoding: .utf8),
                let previousGemini = try? String(contentsOf: geminiURL, encoding: .utf8),
                existingEditable == previousGemini {
@@ -266,7 +504,7 @@ public enum LocalNarrationStore {
         let metadata = LocalNarrationMetadata(
             annotatorModel: annotation.annotatorModel,
             promptVersion: annotation.promptVersion,
-            fishModel: model,
+            fishModel: fishModel,
             fishSettings: annotation.fishSettings,
             createdAt: createdAt,
             fallbackParagraphs: annotation.fallbackParagraphs,
@@ -275,56 +513,98 @@ public enum LocalNarrationStore {
         )
         let metaData = try JSONEncoder.narration.encode(metadata)
 
-        let words = Array(script.words[chunk.words])
-        let starts = WordAligner.proportional(words, duration: duration)
-        let chunkRec = NarrationManifest.Chunk(
-            file: audioFileName,
-            duration: duration,
-            starts: starts,
-            aligned: false,
-            estimated: estimatedDuration ? true : nil
-        )
-        let newManifest = NarrationManifest(
-            model: model,
-            voice: voice,
-            chunks: [chunk.key: chunkRec],
-            position: nil,
-            updatedAt: createdAt
-        )
-        // Validate manifest encoding before mutating the folder.
-        _ = try JSONEncoder.narration.encode(newManifest)
-
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-
-        // Stage the new audio file first so a write failure never leaves new audio paired with old metadata/manifest.
-        let stagingAudioURL = folder.appendingPathComponent(".staging-\(UUID().uuidString).\(ext)")
-        defer { try? fm.removeItem(at: stagingAudioURL) }
-        try audioData.write(to: stagingAudioURL, options: .atomic)
-
         try Data(sourceText.utf8).write(to: folder.appendingPathComponent(LocalNarrationArtefacts.sourceText), options: .atomic)
         try Data(annotation.annotatedText.utf8).write(to: geminiURL, options: .atomic)
         if !hasHumanEdits {
             try Data(annotation.annotatedText.utf8).write(to: editableURL, options: .atomic)
         }
         try metaData.write(to: folder.appendingPathComponent(LocalNarrationArtefacts.metadataJSON), options: .atomic)
+    }
 
-        // Atomically replace the final audio file and commit manifest.json last.
-        let audioURL = folder.appendingPathComponent(audioFileName)
-        if fm.fileExists(atPath: audioURL.path) {
-            _ = try fm.replaceItemAt(audioURL, withItemAt: stagingAudioURL)
-        } else {
-            try fm.moveItem(at: stagingAudioURL, to: audioURL)
-        }
-
+    /// Clears local Fish Audio files and the local Fish manifest while preserving cached annotations
+    /// and golden-set files (including manual edits in `annotated.editable.txt`).
+    public static func clearLocalAudio(in folder: URL, fileManager fm: FileManager = .default) throws {
+        guard fm.fileExists(atPath: folder.path) else { return }
         let manifestURL = folder.appendingPathComponent(NarrationSession.manifestName)
-        try CoordinatedFile.updateData(manifestURL) { data in
-            var merged = newManifest
-            if let data,
-               let disk = try? JSONDecoder.narration.decode(NarrationManifest.self, from: data),
-               let pos = disk.position, pos.word < script.words.count {
-                merged.position = pos
+        if let data = try? CoordinatedFile.read(manifestURL),
+           let manifest = try? JSONDecoder.narration.decode(NarrationManifest.self, from: data),
+           LocalFishNarration.isLocalModel(manifest.model) {
+            for rec in manifest.chunks.values {
+                let audioURL = folder.appendingPathComponent(rec.file)
+                if fm.fileExists(atPath: audioURL.path) {
+                    try? CoordinatedFile.delete(audioURL, fileManager: fm)
+                }
+                let placeholderURL = ICloudPlaceholder.placeholderURL(forReal: audioURL)
+                if fm.fileExists(atPath: placeholderURL.path) {
+                    try? fm.removeItem(at: placeholderURL)
+                }
             }
-            return try JSONEncoder.narration.encode(merged)
+            try? CoordinatedFile.delete(manifestURL, fileManager: fm)
         }
+        let manifestPlaceholder = ICloudPlaceholder.placeholderURL(forReal: manifestURL)
+        if fm.fileExists(atPath: manifestPlaceholder.path) {
+            try? fm.removeItem(at: manifestPlaceholder)
+        }
+    }
+
+    /// Clears both local Fish Audio files and per-chunk cached annotations so a subsequent run
+    /// re-annotates fresh from Gemini and re-synthesises from Fish (while leaving `annotated.editable.txt`
+    /// intact if manually edited).
+    public static func clearLocalAudioAndAnnotations(in folder: URL, fileManager fm: FileManager = .default) throws {
+        try clearLocalAudio(in: folder, fileManager: fm)
+        let cacheDir = folder.appendingPathComponent(LocalNarrationArtefacts.annotationCacheDirectory)
+        if fm.fileExists(atPath: cacheDir.path) {
+            try CoordinatedFile.delete(cacheDir, fileManager: fm)
+        }
+    }
+
+    /// Validates and writes all chunks of `script` using `audioData` plus the golden-set artefacts into `folder`.
+    /// Convenience helper used by tests and single-buffer callers.
+    public static func writeCompleted(
+        script: NarrationScript,
+        audioData: Data,
+        fileExtension: String,
+        duration: TimeInterval,
+        estimatedDuration: Bool,
+        model: String = LocalFishNarration.defaultModel,
+        voice: String = LocalFishNarration.defaultVoice,
+        annotation: LocalNarrationAnnotationBundle,
+        to folder: URL,
+        createdAt: Date = Date(),
+        fileManager fm: FileManager = .default
+    ) throws {
+        guard !script.chunks.isEmpty else {
+            throw LocalWorkerError.badResponse("empty narration script")
+        }
+        guard !audioData.isEmpty, duration > 0 else {
+            throw LocalWorkerError.badResponse("audio is empty or has invalid duration")
+        }
+        try annotation.validate()
+
+        for chunkIndex in script.chunks.indices {
+            try writeChunk(
+                script: script,
+                chunkIndex: chunkIndex,
+                audioData: audioData,
+                fileExtension: fileExtension,
+                duration: duration,
+                estimatedDuration: estimatedDuration,
+                model: model,
+                voice: voice,
+                to: folder,
+                createdAt: createdAt,
+                fileManager: fm
+            )
+        }
+
+        try writeGoldenSet(
+            script: script,
+            annotation: annotation,
+            fishModel: model,
+            to: folder,
+            createdAt: createdAt,
+            fileManager: fm
+        )
     }
 }

@@ -35,6 +35,27 @@ public struct NarrationScript: Equatable, Sendable {
     /// Word ranges, in order; `words[i].sentence` indexes this.
     public var sentences: [Range<Int>]
     public var chunks: [ScriptChunk]
+    /// First word index of each spoken unit (intro, then each block), preserved so `forLocalFish`
+    /// reproduces identical OpenRouter chunk boundaries even when re-chunking from a Gemini script.
+    var blockStarts: [Int]
+
+    public init(words: [ScriptWord], sentences: [Range<Int>], chunks: [ScriptChunk]) {
+        self.words = words
+        self.sentences = sentences
+        self.chunks = chunks
+        self.blockStarts = []
+    }
+
+    init(words: [ScriptWord], sentences: [Range<Int>], chunks: [ScriptChunk], blockStarts: [Int]) {
+        self.words = words
+        self.sentences = sentences
+        self.chunks = chunks
+        self.blockStarts = blockStarts
+    }
+
+    public static func == (lhs: NarrationScript, rhs: NarrationScript) -> Bool {
+        lhs.words == rhs.words && lhs.sentences == rhs.sentences && lhs.chunks == rhs.chunks
+    }
 
     public func chunk(containing word: Int) -> Int {
         chunks.firstIndex { $0.words.contains(word) } ?? max(0, chunks.count - 1)
@@ -78,18 +99,38 @@ public struct NarrationScript: Equatable, Sendable {
             .filter { !$0.isEmpty }
     }
 
-    /// Re-chunks this script as a single stitched chunk for a local Fish Audio narration manifest.
+    /// Re-chunks this script using OpenRouter chunk limits for a local Fish Audio narration manifest.
     public func forLocalFish(model: String, voice: String) -> NarrationScript {
-        guard !words.isEmpty else { return NarrationScript(words: words, sentences: sentences, chunks: []) }
-        let range = 0..<words.count
-        let text = Chunker.text(words, range)
-        let key = Self.digest(model, voice, text)
-        return NarrationScript(words: words, sentences: sentences, chunks: [ScriptChunk(words: range, text: text, key: key)])
+        guard !words.isEmpty else {
+            return NarrationScript(words: words, sentences: sentences, chunks: [], blockStarts: blockStarts)
+        }
+        let starts = blockStarts.isEmpty ? Self.inferredBlockStarts(for: words) : blockStarts
+        let ranges = Chunker.chunks(script: self, blockStarts: starts, limits: .openRouter)
+        let rebuiltChunks = ranges.map { range in
+            let text = Chunker.text(words, range)
+            let key = Self.digest(model, voice, text)
+            return ScriptChunk(words: range, text: text, key: key)
+        }
+        return NarrationScript(words: words, sentences: sentences, chunks: rebuiltChunks, blockStarts: starts)
+    }
+
+    private static func inferredBlockStarts(for words: [ScriptWord]) -> [Int] {
+        guard !words.isEmpty else { return [] }
+        var starts = [0]
+        var lastBlock = words[0].location?.block
+        for i in 1..<words.count {
+            let block = words[i].location?.block
+            if block != lastBlock {
+                starts.append(i)
+                lastBlock = block
+            }
+        }
+        return starts
     }
 
     private static func finish(builder b: inout Builder, model: String, voice: String) -> NarrationScript {
         b.endSentence()
-        var script = NarrationScript(words: b.words, sentences: b.sentences, chunks: [])
+        var script = NarrationScript(words: b.words, sentences: b.sentences, chunks: [], blockStarts: b.blockStarts)
         if LocalFishNarration.isLocalModel(model) {
             return script.forLocalFish(model: model, voice: voice)
         }

@@ -143,7 +143,9 @@ struct LibraryView: View {
 
     private var splitView: some View {
         MacLibrarySplitView(columns: $columns) {
-            SidebarView(model: model, focusRemaining: menu?.progress.map { p in p.rows.filter { $0.status != nil && $0.status != .done }.count } ?? 0,
+            SidebarView(model: model,
+                        focusRemaining: menu?.progress.map { p in p.rows.filter { $0.status != nil && $0.status != .done }.count } ?? 0,
+                        localNarration: localNarration,
                         manageTags: { showTags = true }, pane: $pane)
         } content: {
             Group {
@@ -208,7 +210,8 @@ struct LibraryView: View {
 
     @ViewBuilder private var statusBar: some View {
         let hasStandardStatus = model.errorMessage != nil || kindle.status != nil || tagging.lastStatus != nil
-        if hasStandardStatus || localNarration.hasVisibleActivity {
+        let showCollapsedQueueStatus = localNarration.hasVisibleActivity && !LibrarySplitVisibility.isSidebarVisible(columns)
+        if hasStandardStatus || showCollapsedQueueStatus {
             HStack(spacing: 12) {
                 if let msg = model.errorMessage {
                     Text(msg).font(.caption).foregroundStyle(Ayu.red)
@@ -221,7 +224,7 @@ struct LibraryView: View {
                     Text(s).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                if localNarration.hasVisibleActivity {
+                if showCollapsedQueueStatus {
                     LocalNarrationStatusButton(queue: localNarration)
                 }
             }
@@ -311,6 +314,7 @@ private struct MacFocusSheets: ViewModifier {
 private struct SidebarView: View {
     let model: LibraryModel
     let focusRemaining: Int
+    let localNarration: LocalNarrationQueue
     let manageTags: () -> Void
     var pane: FocusState<Pane?>.Binding
     /// Folded until you open it; then it stays the way you left it.
@@ -357,6 +361,9 @@ private struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .focused(pane, equals: .sidebar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            LocalNarrationSidebarActivityCard(queue: localNarration)
+        }
         .ayuSurface(Ayu.panel)
         .onChange(of: model.section) { if case .tag = model.section { tagsExpanded = true } }
     }

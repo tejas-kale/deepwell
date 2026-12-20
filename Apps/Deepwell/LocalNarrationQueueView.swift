@@ -2,42 +2,32 @@ import SwiftUI
 import DeepwellUI
 import DeepwellNarration
 
-/// Compact status button in the Mac status bar showing live local Fish Audio queue progress,
-/// opening a popover with per-item progress, cancellation, and cleanup controls.
+/// Compact status button in the Mac status bar (used when the sidebar is collapsed) showing live
+/// local Fish Audio queue progress and opening a popover with per-item progress, retry, cancellation, and cleanup controls.
 struct LocalNarrationStatusButton: View {
     let queue: LocalNarrationQueue
     @State private var showPopover = false
 
-    private var summary: String {
-        if let active = queue.activeItem {
-            let remaining = queue.pendingCount
-            let suffix = remaining > 0 ? " (\(remaining) queued)" : ""
-            return "Local Audio: \(active.state.statusText)\(suffix)"
-        }
-        if queue.pendingCount > 0 {
-            return "Local Audio: \(queue.pendingCount) queued"
-        }
-        if queue.failedCount > 0 {
-            return "Local Audio: \(queue.failedCount) failed"
-        }
-        return "Local Audio: \(queue.doneCount) ready"
+    private var presentation: LocalNarrationActivityPresentation {
+        queue.activityPresentation
     }
 
     var body: some View {
+        let state = presentation
         Button { showPopover.toggle() } label: {
             HStack(spacing: 6) {
-                if queue.isRunning {
+                if state.isActive || state.indicator == .queued {
                     ProgressView().controlSize(.mini)
-                } else if queue.failedCount > 0 {
+                } else if state.isError {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(Ayu.red)
                 } else {
                     Image(systemName: "waveform")
                         .foregroundStyle(Ayu.accent)
                 }
-                Text(summary)
+                Text(state.compactSummary)
                     .font(.caption)
-                    .foregroundStyle(queue.failedCount > 0 && !queue.isRunning ? AnyShapeStyle(Ayu.red) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(state.isError ? AnyShapeStyle(Ayu.red) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
             }
             .padding(.horizontal, 6)
