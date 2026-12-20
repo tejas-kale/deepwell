@@ -34,7 +34,7 @@ let package = Package(
         .target(name: "DeepwellModel"),
         // SwiftUI shared by the Mac app and the iOS companion. Platform differences sit in small `#if os(macOS)` seams.
         .target(name: "DeepwellUI",
-                dependencies: ["DeepwellModel", "DeepwellLibrary", "DeepwellNarration", "DeepwellIndex", "DeepwellCuration", "DeepwellTagging",
+                dependencies: ["DeepwellModel", "DeepwellLibrary", "DeepwellNarration", "DeepwellIndex", "DeepwellCuration",
                                "DeepwellYouTube", "DeepwellTranscription", "DeepwellPodcasts"]),
         .testTarget(name: "DeepwellUITests",
                     dependencies: ["DeepwellUI", "DeepwellLibrary", "DeepwellIndex", "DeepwellCuration"]),
