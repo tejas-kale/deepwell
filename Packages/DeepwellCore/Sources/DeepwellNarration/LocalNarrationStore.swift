@@ -431,15 +431,17 @@ public enum LocalNarrationStore {
         try audioData.write(to: stagingAudioURL, options: .atomic)
 
         let audioURL = folder.appendingPathComponent(audioFileName)
-        if fm.fileExists(atPath: audioURL.path) {
-            _ = try fm.replaceItemAt(audioURL, withItemAt: stagingAudioURL)
-        } else {
-            try fm.moveItem(at: stagingAudioURL, to: audioURL)
-        }
-
         let validKeys = Set(script.chunks.map(\.key))
         let manifestURL = folder.appendingPathComponent(NarrationSession.manifestName)
+        // Commit the final audio file and manifest.json under the same file coordination lock so concurrent
+        // NarrationSession.open() orphan sweeps never see a published chunk file without its manifest record.
         try CoordinatedFile.updateData(manifestURL) { data in
+            if fm.fileExists(atPath: audioURL.path) {
+                _ = try fm.replaceItemAt(audioURL, withItemAt: stagingAudioURL)
+            } else {
+                try fm.moveItem(at: stagingAudioURL, to: audioURL)
+            }
+
             var merged: NarrationManifest
             if let data,
                let disk = try? JSONDecoder.narration.decode(NarrationManifest.self, from: data) {
@@ -524,27 +526,30 @@ public enum LocalNarrationStore {
 
     /// Clears local Fish Audio files and the local Fish manifest while preserving cached annotations
     /// and golden-set files (including manual edits in `annotated.editable.txt`).
+    /// Propagates any file deletion failure so regeneration never proceeds with stale files.
     public static func clearLocalAudio(in folder: URL, fileManager fm: FileManager = .default) throws {
         guard fm.fileExists(atPath: folder.path) else { return }
         let manifestURL = folder.appendingPathComponent(NarrationSession.manifestName)
-        if let data = try? CoordinatedFile.read(manifestURL),
-           let manifest = try? JSONDecoder.narration.decode(NarrationManifest.self, from: data),
-           LocalFishNarration.isLocalModel(manifest.model) {
-            for rec in manifest.chunks.values {
-                let audioURL = folder.appendingPathComponent(rec.file)
-                if fm.fileExists(atPath: audioURL.path) {
-                    try? CoordinatedFile.delete(audioURL, fileManager: fm)
+        if fm.fileExists(atPath: manifestURL.path) {
+            let data = try CoordinatedFile.read(manifestURL)
+            if let manifest = try? JSONDecoder.narration.decode(NarrationManifest.self, from: data),
+               LocalFishNarration.isLocalModel(manifest.model) {
+                for rec in manifest.chunks.values {
+                    let audioURL = folder.appendingPathComponent(rec.file)
+                    if fm.fileExists(atPath: audioURL.path) {
+                        try CoordinatedFile.delete(audioURL, fileManager: fm)
+                    }
+                    let placeholderURL = ICloudPlaceholder.placeholderURL(forReal: audioURL)
+                    if fm.fileExists(atPath: placeholderURL.path) {
+                        try fm.removeItem(at: placeholderURL)
+                    }
                 }
-                let placeholderURL = ICloudPlaceholder.placeholderURL(forReal: audioURL)
-                if fm.fileExists(atPath: placeholderURL.path) {
-                    try? fm.removeItem(at: placeholderURL)
-                }
+                try CoordinatedFile.delete(manifestURL, fileManager: fm)
             }
-            try? CoordinatedFile.delete(manifestURL, fileManager: fm)
         }
         let manifestPlaceholder = ICloudPlaceholder.placeholderURL(forReal: manifestURL)
         if fm.fileExists(atPath: manifestPlaceholder.path) {
-            try? fm.removeItem(at: manifestPlaceholder)
+            try fm.removeItem(at: manifestPlaceholder)
         }
     }
 

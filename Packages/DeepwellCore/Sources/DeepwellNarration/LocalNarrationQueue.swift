@@ -566,17 +566,26 @@ public final class LocalNarrationQueue {
         items.removeAll { $0.folder.standardizedFileURL == folderKey && $0.state.isTerminal }
     }
 
-    /// Clears local audio (and optionally cached annotations) for `request.folder` and enqueues `request` fresh.
-    public func regenerate(_ request: LocalNarrationJobRequest, clearAnnotations: Bool) {
-        let folderKey = request.folder.standardizedFileURL
+    /// Clears local audio (and optionally cached annotations) for `folder` and removes stale terminal
+    /// queue entries only after the reset succeeds. Propagates any file deletion failure.
+    public func prepareRegenerate(forFolder folder: URL, clearAnnotations: Bool) throws {
+        let folderKey = folder.standardizedFileURL
         guard !isAlreadyQueuedOrActive(folderKey) else { return }
-        clearTerminal(forFolder: request.folder)
 
         if clearAnnotations {
-            try? LocalNarrationStore.clearLocalAudioAndAnnotations(in: request.folder)
+            try LocalNarrationStore.clearLocalAudioAndAnnotations(in: folder)
         } else {
-            try? LocalNarrationStore.clearLocalAudio(in: request.folder)
+            try LocalNarrationStore.clearLocalAudio(in: folder)
         }
+        clearTerminal(forFolder: folder)
+    }
+
+    /// Clears local audio (and optionally cached annotations) for `request.folder` and enqueues `request` fresh.
+    /// Propagates any file deletion failure without enqueuing.
+    public func regenerate(_ request: LocalNarrationJobRequest, clearAnnotations: Bool) throws {
+        let folderKey = request.folder.standardizedFileURL
+        guard !isAlreadyQueuedOrActive(folderKey) else { return }
+        try prepareRegenerate(forFolder: request.folder, clearAnnotations: clearAnnotations)
         enqueue([request])
     }
 
@@ -916,6 +925,9 @@ public final class LocalNarrationQueue {
                 try Task.checkCancellation()
                 guard !cancelledIDs.contains(request.id) else { return }
                 chunkAnnotations[firstIndex] = ann
+                if ann.fallbackReason != "missing_api_key" {
+                    try? persistGoldenSet(fishSettings: lastFishSettings)
+                }
             }
 
             for k in 0..<missingIndices.count {
@@ -940,6 +952,9 @@ public final class LocalNarrationQueue {
                     try Task.checkCancellation()
                     guard !cancelledIDs.contains(request.id) else { return }
                     chunkAnnotations[chunkIndex] = ann
+                    if ann.fallbackReason != "missing_api_key" {
+                        try? persistGoldenSet(fishSettings: lastFishSettings)
+                    }
                     currentAnnotation = ann
                 }
 
@@ -964,7 +979,6 @@ public final class LocalNarrationQueue {
                         }
                     }
                 }
-                defer { lookaheadTask?.cancel() }
 
                 updateState(id: request.id, state: .synthesising(completed: completedCount, total: totalChunks))
 
@@ -974,78 +988,107 @@ public final class LocalNarrationQueue {
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
 
-                let jobID = try await client.submitJob(
-                    itemID: request.itemID,
-                    title: request.title,
-                    text: synthesisText,
-                    paragraphs: synthesisParagraphs.isEmpty ? [synthesisText] : synthesisParagraphs
-                )
-                try Task.checkCancellation()
-                guard !cancelledIDs.contains(request.id) else {
-                    await client.cancelJob(jobID: jobID)
-                    return
-                }
-                setWorkerJobID(id: request.id, workerJobID: jobID)
-
-                var finalStatus: LocalWorkerJobStatus?
-                while true {
+                do {
+                    let jobID = try await client.submitJob(
+                        itemID: request.itemID,
+                        title: request.title,
+                        text: synthesisText,
+                        paragraphs: synthesisParagraphs.isEmpty ? [synthesisText] : synthesisParagraphs
+                    )
                     try Task.checkCancellation()
                     guard !cancelledIDs.contains(request.id) else {
+                        lookaheadTask?.cancel()
                         await client.cancelJob(jobID: jobID)
                         return
                     }
-                    let status = try await client.jobStatus(jobID: jobID)
+                    setWorkerJobID(id: request.id, workerJobID: jobID)
+
+                    var finalStatus: LocalWorkerJobStatus?
+                    while true {
+                        try Task.checkCancellation()
+                        guard !cancelledIDs.contains(request.id) else {
+                            lookaheadTask?.cancel()
+                            await client.cancelJob(jobID: jobID)
+                            return
+                        }
+                        let status = try await client.jobStatus(jobID: jobID)
+                        try Task.checkCancellation()
+
+                        switch status.status.lowercased() {
+                        case "queued", "annotating", "rendering", "synthesizing", "synthesising", "encoding", "postprocessing":
+                            break
+                        case "completed", "done":
+                            finalStatus = status
+                        case "failed", "error":
+                            throw LocalWorkerError.jobFailed(status.error ?? "Local worker failed.")
+                        default:
+                            throw LocalWorkerError.badResponse("unknown job status: \(status.status)")
+                        }
+
+                        if finalStatus != nil { break }
+                        if pollInterval > 0 {
+                            try await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+                        }
+                    }
+
+                    guard let completed = finalStatus else {
+                        lookaheadTask?.cancel()
+                        return
+                    }
+                    let audio = try await client.downloadAudio(
+                        jobID: jobID,
+                        audioURL: completed.audioURL,
+                        fallbackFormat: completed.audioFormat
+                    )
                     try Task.checkCancellation()
 
-                    switch status.status.lowercased() {
-                    case "queued", "annotating", "rendering", "synthesizing", "synthesising", "encoding", "postprocessing":
-                        break
-                    case "completed", "done":
-                        finalStatus = status
-                    case "failed", "error":
-                        throw LocalWorkerError.jobFailed(status.error ?? "Local worker failed.")
-                    default:
-                        throw LocalWorkerError.badResponse("unknown job status: \(status.status)")
+                    let duration = try measureVerifiedDuration(audioData: audio.data, fileExtension: audio.fileExtension)
+
+                    // Final cancellation check right before touching the narration folder on disk.
+                    try Task.checkCancellation()
+                    guard !cancelledIDs.contains(request.id) else {
+                        lookaheadTask?.cancel()
+                        return
                     }
 
-                    if finalStatus != nil { break }
-                    if pollInterval > 0 {
-                        try await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+                    try LocalNarrationStore.writeChunk(
+                        script: request.script,
+                        chunkIndex: chunkIndex,
+                        audioData: audio.data,
+                        fileExtension: audio.fileExtension,
+                        duration: duration,
+                        estimatedDuration: false,
+                        model: LocalFishNarration.defaultModel,
+                        voice: LocalFishNarration.defaultVoice,
+                        to: request.folder,
+                        createdAt: now()
+                    )
+                    if !completed.fishSettings.isEmpty {
+                        lastFishSettings = completed.fishSettings
                     }
+                    completedCount += 1
+                    setWorkerJobID(id: request.id, workerJobID: nil)
+                    try persistGoldenSet(fishSettings: lastFishSettings)
+                } catch is CancellationError {
+                    lookaheadTask?.cancel()
+                    throw CancellationError()
+                } catch {
+                    if cancelledIDs.contains(request.id) {
+                        lookaheadTask?.cancel()
+                        return
+                    }
+                    // On Fish synthesis failure, let the single in-flight lookahead Gemini call settle so
+                    // its paid result is persisted to the annotation cache and reflected in golden-set files.
+                    if let lookahead = lookaheadTask, k + 1 < missingIndices.count {
+                        if let settled = try? await lookahead.value {
+                            chunkAnnotations[missingIndices[k + 1]] = settled
+                        }
+                    }
+                    if chunkAnnotations.values.contains(where: { $0.fallbackReason != "missing_api_key" }) {
+                        try? persistGoldenSet(fishSettings: lastFishSettings)
+                    }
+                    throw error
                 }
-
-                guard let completed = finalStatus else { return }
-                let audio = try await client.downloadAudio(
-                    jobID: jobID,
-                    audioURL: completed.audioURL,
-                    fallbackFormat: completed.audioFormat
-                )
-                try Task.checkCancellation()
-
-                let duration = try measureVerifiedDuration(audioData: audio.data, fileExtension: audio.fileExtension)
-
-                // Final cancellation check right before touching the narration folder on disk.
-                try Task.checkCancellation()
-                guard !cancelledIDs.contains(request.id) else { return }
-
-                try LocalNarrationStore.writeChunk(
-                    script: request.script,
-                    chunkIndex: chunkIndex,
-                    audioData: audio.data,
-                    fileExtension: audio.fileExtension,
-                    duration: duration,
-                    estimatedDuration: false,
-                    model: LocalFishNarration.defaultModel,
-                    voice: LocalFishNarration.defaultVoice,
-                    to: request.folder,
-                    createdAt: now()
-                )
-                if !completed.fishSettings.isEmpty {
-                    lastFishSettings = completed.fishSettings
-                }
-                completedCount += 1
-                setWorkerJobID(id: request.id, workerJobID: nil)
-                try persistGoldenSet(fishSettings: lastFishSettings)
 
                 if let lookahead = lookaheadTask, k + 1 < missingIndices.count {
                     let nextIndex = missingIndices[k + 1]
@@ -1053,6 +1096,9 @@ public final class LocalNarrationQueue {
                     try Task.checkCancellation()
                     guard !cancelledIDs.contains(request.id) else { return }
                     chunkAnnotations[nextIndex] = nextAnnotation
+                    if nextAnnotation.fallbackReason != "missing_api_key" {
+                        try? persistGoldenSet(fishSettings: lastFishSettings)
+                    }
                 }
             }
 

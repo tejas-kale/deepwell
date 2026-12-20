@@ -16,7 +16,9 @@ public struct QueueAudioToolbarButton: View {
     public let onEnqueue: () -> Void
 
     @State private var internalShowRegenerateAlert = false
+    @State private var internalResetError: String?
     private let externalShowRegenerateAlert: Binding<Bool>?
+    private let externalResetError: Binding<String?>?
 
     public init(
         queue: LocalNarrationQueue,
@@ -24,6 +26,7 @@ public struct QueueAudioToolbarButton: View {
         subject: String = "article",
         disabled: Bool = false,
         regenerateAlertPresented: Binding<Bool>? = nil,
+        resetErrorMessage: Binding<String?>? = nil,
         onEnqueue: @escaping () -> Void
     ) {
         self.queue = queue
@@ -31,11 +34,16 @@ public struct QueueAudioToolbarButton: View {
         self.subject = subject
         self.disabled = disabled
         self.externalShowRegenerateAlert = regenerateAlertPresented
+        self.externalResetError = resetErrorMessage
         self.onEnqueue = onEnqueue
     }
 
     private var showRegenerateAlertBinding: Binding<Bool> {
         externalShowRegenerateAlert ?? $internalShowRegenerateAlert
+    }
+
+    private var resetErrorBinding: Binding<String?> {
+        externalResetError ?? $internalResetError
     }
 
     var queueItem: LocalNarrationQueueItem? {
@@ -66,7 +74,7 @@ public struct QueueAudioToolbarButton: View {
             if queue.canRetry(id: id) {
                 queue.retry(id: id)
             } else {
-                queue.clearTerminal(forFolder: folder ?? URL(fileURLWithPath: "/"))
+                if let folder { queue.clearTerminal(forFolder: folder) }
                 onEnqueue()
             }
         case .confirmRegenerate:
@@ -75,17 +83,21 @@ public struct QueueAudioToolbarButton: View {
     }
 
     func triggerRegenerateAudioOnly() {
-        if let folder {
-            queue.clearTerminal(forFolder: folder)
-            try? LocalNarrationStore.clearLocalAudio(in: folder)
-        }
-        onEnqueue()
+        triggerRegenerate(clearAnnotations: false)
     }
 
     func triggerReannotateAndRegenerate() {
+        triggerRegenerate(clearAnnotations: true)
+    }
+
+    private func triggerRegenerate(clearAnnotations: Bool) {
         if let folder {
-            queue.clearTerminal(forFolder: folder)
-            try? LocalNarrationStore.clearLocalAudioAndAnnotations(in: folder)
+            do {
+                try queue.prepareRegenerate(forFolder: folder, clearAnnotations: clearAnnotations)
+            } catch {
+                resetErrorBinding.wrappedValue = error.localizedDescription
+                return
+            }
         }
         onEnqueue()
     }
@@ -108,6 +120,17 @@ public struct QueueAudioToolbarButton: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Choose whether to reuse saved annotations or re-annotate this \(subject) before synthesising local audio.")
+        }
+        .alert(
+            "Could not reset local audio",
+            isPresented: Binding(
+                get: { resetErrorBinding.wrappedValue != nil },
+                set: { if !$0 { resetErrorBinding.wrappedValue = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { resetErrorBinding.wrappedValue = nil }
+        } message: {
+            Text(resetErrorBinding.wrappedValue ?? "")
         }
     }
 }

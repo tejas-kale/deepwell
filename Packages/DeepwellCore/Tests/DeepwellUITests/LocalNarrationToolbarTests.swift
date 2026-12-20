@@ -183,6 +183,46 @@ final class LocalNarrationToolbarTests: XCTestCase {
         XCTAssertTrue(NarrationSession.hasLocalNarration(in: chapterFolder))
     }
 
+    func testToolbarRegenerateSurfacesResetFailureWithoutEnqueuing() async throws {
+        let stub = ToolbarWorkerStub(audioData: Self.makePlayableM4A())
+        let queue = LocalNarrationQueue(
+            baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
+            transport: stub,
+            pollInterval: 0.005
+        )
+
+        let articleURL = tempDir.appendingPathComponent("2026-12-20-readonly.md")
+        let folder = NarrationSession.folder(forItemFile: articleURL)
+        let item = Item(id: "article-ro", type: .article, title: "Read Only")
+        queue.enqueue([.article(item: item, body: "First paragraph.\n\nSecond paragraph.", folder: folder, pronunciations: [:])])
+        await queue.waitUntilIdle()
+        XCTAssertTrue(NarrationSession.hasLocalNarration(in: folder))
+
+        // Lock folder permissions so clearing audio/manifest fails.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+
+        var resetError: String?
+        var enqueueCalls = 0
+        let button = QueueAudioToolbarButton(
+            queue: queue,
+            folder: folder,
+            subject: "article",
+            resetErrorMessage: Binding(get: { resetError }, set: { resetError = $0 })
+        ) {
+            enqueueCalls += 1
+        }
+
+        button.triggerRegenerateAudioOnly()
+        XCTAssertNotNil(resetError, "reset failure must be surfaced to the user")
+        XCTAssertEqual(enqueueCalls, 0, "must not enqueue when clearing local audio fails")
+
+        resetError = nil
+        button.triggerReannotateAndRegenerate()
+        XCTAssertNotNil(resetError, "reset failure must be surfaced for Re-annotate and Regenerate")
+        XCTAssertEqual(enqueueCalls, 0, "must not enqueue when clearing audio and annotations fails")
+    }
+
     private static func makePlayableM4A() -> Data {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("toolbar-fixture-\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: url) }

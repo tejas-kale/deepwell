@@ -241,7 +241,6 @@ public final class NarrationSession {
     public func open() async {
         let fm = FileManager.default
         var trusted = true   // only delete orphans when the saved manifest was actually read
-        var protectedLocalFiles: Set<String> = []
         var diskHasLocalManifest = false
         do { try await ICloudPlaceholder.ensureLocal(manifestURL, timeout: 15) } catch { trusted = false }
         let url = manifestURL
@@ -249,17 +248,19 @@ public final class NarrationSession {
             if let m = try? JSONDecoder.narration.decode(NarrationManifest.self, from: data) {
                 if LocalFishNarration.isLocalModel(m.model) {
                     diskHasLocalManifest = true
-                    protectedLocalFiles.formUnion(m.chunks.values.map(\.file))
                 }
                 if preferLocalNarration, LocalFishNarration.isLocalModel(m.model) {
-                    let localScript = script.forLocalFish(model: m.model, voice: m.voice)
-                    let isCompleteLocal = !localScript.chunks.isEmpty && localScript.chunks.allSatisfy { c in
-                        guard let rec = m.chunks[c.key] else { return false }
-                        return rec.starts.count == c.words.count && exists(rec.file)
+                    let perChunkScript = script.forLocalFish(model: m.model, voice: m.voice)
+                    let legacyScript = script.forLegacySingleChunkLocalFish(model: m.model, voice: m.voice)
+                    func isComplete(_ candidate: NarrationScript) -> Bool {
+                        !candidate.chunks.isEmpty && candidate.chunks.allSatisfy { c in
+                            guard let rec = m.chunks[c.key] else { return false }
+                            return rec.starts.count == c.words.count && exists(rec.file)
+                        }
                     }
-                    if isCompleteLocal {
-                        script = localScript
-                        statuses = Array(repeating: .missing, count: localScript.chunks.count)
+                    if let matched = [perChunkScript, legacyScript].first(where: isComplete) {
+                        script = matched
+                        statuses = Array(repeating: .missing, count: matched.chunks.count)
                         manifest = m
                         isUsingLocalNarration = true
                     } else {
@@ -282,15 +283,33 @@ public final class NarrationSession {
         let keys = Set(script.chunks.map(\.key))
         let before = manifest.chunks.count
         manifest.chunks = manifest.chunks.filter { keys.contains($0.key) }
-        let keep = Set(manifest.chunks.values.map(\.file)).union(protectedLocalFiles)
-        if let names = try? fm.contentsOfDirectory(atPath: folder.path) {
-            for name in names {
-                let real = ICloudPlaceholder.realURL(forPlaceholder: fileURL(name))?.lastPathComponent ?? name
-                guard !LocalNarrationArtefacts.protectedNames.contains(real) else { continue }
-                guard (real.hasSuffix(".mp3") || real.hasSuffix(".m4a") || real.hasSuffix(".wav")), !keep.contains(real) else { continue }
-                try? fm.removeItem(at: fileURL(name))
+        let sessionKeep = Set(manifest.chunks.values.map(\.file))
+        let folderPath = folder.path
+        let folderURL = folder
+        // Coordinate orphan cleanup with manifest.json so chunks published concurrently by LocalNarrationQueue
+        // are never deleted.
+        await Task.detached {
+            guard fm.fileExists(atPath: folderPath) else { return }
+            try? CoordinatedFile.updateData(url) { current in
+                var keep = sessionKeep
+                if let current,
+                   let latestDisk = try? JSONDecoder.narration.decode(NarrationManifest.self, from: current),
+                   LocalFishNarration.isLocalModel(latestDisk.model) {
+                    keep.formUnion(latestDisk.chunks.values.map(\.file))
+                }
+                if let names = try? fm.contentsOfDirectory(atPath: folderPath) {
+                    for name in names {
+                        if name.hasPrefix(".staging-") { continue }
+                        let itemURL = folderURL.appendingPathComponent(name)
+                        let real = ICloudPlaceholder.realURL(forPlaceholder: itemURL)?.lastPathComponent ?? name
+                        guard !LocalNarrationArtefacts.protectedNames.contains(real) else { continue }
+                        guard (real.hasSuffix(".mp3") || real.hasSuffix(".m4a") || real.hasSuffix(".wav")), !keep.contains(real) else { continue }
+                        try? fm.removeItem(at: itemURL)
+                    }
+                }
+                return nil
             }
-        }
+        }.value
         if manifest.chunks.count != before && (!diskHasLocalManifest || isUsingLocalNarration) { save() }
     }
 
@@ -577,7 +596,9 @@ public final class NarrationSession {
             written = NarrationManifest.merged(local: manifest, disk: disk, keys: keys)
             return try JSONEncoder.narration.encode(written)
         }
-        manifest.chunks = written.chunks
+        if written.model == manifest.model && written.voice == manifest.voice {
+            manifest.chunks = written.chunks
+        }
         manifest.position = written.position
     }
 

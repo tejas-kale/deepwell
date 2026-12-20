@@ -943,7 +943,7 @@ final class LocalFishNarrationTests: XCTestCase {
 
         // Verify verbatim-mismatch fallbacks were cached so a subsequent Audio-Only regen makes zero Gemini calls.
         let callsBeforeRegen = geminiStub.callCount
-        queue.regenerate(req, clearAnnotations: false)
+        try queue.regenerate(req, clearAnnotations: false)
         await queue.waitUntilIdle()
         XCTAssertEqual(geminiStub.callCount, callsBeforeRegen, "verbatim-mismatch fallbacks must be cached and reused")
     }
@@ -1266,6 +1266,8 @@ final class LocalFishNarrationTests: XCTestCase {
 
         // Pressing Listen uses cloud API without deleting partial local Fish audio or annotation cache.
         _ = try await session.prepare(chunk: 0)
+        // Preparing the same cloud chunk again must reuse the cloud session's own chunk record (no second cloud call).
+        _ = try await session.prepare(chunk: 0)
         XCTAssertEqual(cloudStub.requests.count, 1)
 
         // Partial local Fish audio file, manifest, and annotation cache must all remain intact.
@@ -1319,18 +1321,252 @@ final class LocalFishNarrationTests: XCTestCase {
         try Data(manualEdit.utf8).write(to: editableURL, options: .atomic)
 
         // 1. Regenerate Audio Only: 0 new Gemini calls, re-synthesises all chunks, preserves manual edits.
-        queue.regenerate(req, clearAnnotations: false)
+        try queue.regenerate(req, clearAnnotations: false)
         await queue.waitUntilIdle()
         XCTAssertEqual(geminiStub.callCount, initialGeminiCalls, "Regenerate Audio Only must reuse cached annotations")
         XCTAssertEqual(workerStub.submittedItemIDs.count, initialWorkerCalls + req.script.chunks.count)
         XCTAssertEqual(try String(contentsOf: editableURL, encoding: .utf8), manualEdit)
 
         // 2. Re-annotate and Regenerate: clears annotation cache and calls Gemini fresh for all chunks.
-        queue.regenerate(req, clearAnnotations: true)
+        try queue.regenerate(req, clearAnnotations: true)
         await queue.waitUntilIdle()
         XCTAssertEqual(geminiStub.callCount, initialGeminiCalls + req.script.chunks.count,
                        "Re-annotate and Regenerate must call Gemini fresh for every chunk")
         XCTAssertEqual(workerStub.submittedItemIDs.count, initialWorkerCalls + 2 * req.script.chunks.count)
+    }
+
+    func testOversizedBlocksAndLongOpeningSentencesDoNotCrashAndRespectLimits() {
+        // Title + oversized block containing a single sentence > 1,900 chars of long words (previously crashed Chunker.split).
+        let longWord = String(repeating: "a", count: 12)
+        let hugeSentence = Array(repeating: longWord, count: 220).joined(separator: " ") + "."
+        let oversizedBody = "Short lead.\n\n\(hugeSentence)\n\n" + Array(repeating: "Normal sentence here.", count: 80).joined(separator: " ")
+        let script = NarrationScript.build(
+            item: Item(type: .article, title: "Title Sentence", author: "Ada"),
+            body: oversizedBody,
+            pronunciations: [:],
+            model: LocalFishNarration.defaultModel,
+            voice: LocalFishNarration.defaultVoice
+        )
+        XCTAssertGreaterThan(script.chunks.count, 2)
+        for chunk in script.chunks {
+            let spokenCount = script.words[chunk.words].filter { !$0.spoken.isEmpty }.count
+            XCTAssertLessThanOrEqual(spokenCount, ChunkLimits.openRouter.wordLimit)
+            XCTAssertLessThanOrEqual(chunk.text.count, ChunkLimits.openRouter.charLimit)
+        }
+
+        // Giant single opening sentence exceeding charLimit must also be cut within limits.
+        let giantOpener = NarrationScript.build(
+            item: Item(type: .article, title: hugeSentence),
+            body: "Closing sentence.",
+            pronunciations: [:],
+            model: LocalFishNarration.defaultModel,
+            voice: LocalFishNarration.defaultVoice
+        )
+        XCTAssertFalse(giantOpener.chunks.isEmpty)
+        for chunk in giantOpener.chunks {
+            let spokenCount = giantOpener.words[chunk.words].filter { !$0.spoken.isEmpty }.count
+            XCTAssertLessThanOrEqual(spokenCount, ChunkLimits.openRouter.wordLimit)
+            XCTAssertLessThanOrEqual(chunk.text.count, ChunkLimits.openRouter.charLimit)
+        }
+    }
+
+    func testLegacySingleChunkFishManifestContinuesPlayingLocally() async throws {
+        let baseScript = NarrationScript.build(
+            item: item,
+            body: body,
+            pronunciations: [:],
+            model: LocalFishNarration.defaultModel,
+            voice: LocalFishNarration.defaultVoice
+        )
+        let legacyScript = baseScript.forLegacySingleChunkLocalFish(
+            model: LocalFishNarration.defaultModel,
+            voice: LocalFishNarration.defaultVoice
+        )
+        XCTAssertEqual(legacyScript.chunks.count, 1)
+
+        // Write a manifest in the legacy single-stitched format (no `complete` flag).
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let audioFileName = "\(legacyScript.chunks[0].key.prefix(20)).m4a"
+        try Self.playableM4A.write(to: folder.appendingPathComponent(audioFileName))
+        let legacyManifest = NarrationManifest(
+            model: LocalFishNarration.defaultModel,
+            voice: LocalFishNarration.defaultVoice,
+            chunks: [
+                legacyScript.chunks[0].key: .init(
+                    file: audioFileName,
+                    duration: 0.25,
+                    starts: WordAligner.proportional(legacyScript.words, duration: 0.25),
+                    aligned: false
+                )
+            ],
+            position: nil,
+            complete: nil
+        )
+        let manifestData = try JSONEncoder.narration.encode(legacyManifest)
+        try manifestData.write(to: folder.appendingPathComponent("manifest.json"))
+
+        XCTAssertTrue(NarrationSession.hasLocalNarration(in: folder))
+
+        let cloudStub = SpeechStub()
+        let session = NarrationSession(
+            item: item,
+            body: body,
+            folder: folder,
+            settings: NarrationSettings(model: "gemini-3.8-flash-tts", voice: "Kore"),
+            pronunciations: [:],
+            keys: InMemoryAPIKeyStore(key: nil),
+            transport: cloudStub,
+            transcriber: nil,
+            retryDelays: [0]
+        )
+        await session.open()
+
+        XCTAssertTrue(session.isUsingLocalNarration, "legacy single-chunk Fish recording must still play locally")
+        XCTAssertEqual(session.statuses, [.ready])
+        let prepared = try await session.prepare(chunk: 0)
+        XCTAssertEqual(prepared.file.lastPathComponent, audioFileName)
+        XCTAssertEqual(cloudStub.requests.count, 0)
+    }
+
+    func testOpeningListenWhileQueuePublishesChunkNeverDeletesPublishedChunk() async throws {
+        let filler = Array(repeating: "delta", count: 125).joined(separator: " ")
+        let multiBody = "First block. \(filler).\n\nSecond block. \(filler).\n\nThird block. \(filler)."
+        let localScript = NarrationScript.build(
+            item: item,
+            body: multiBody,
+            pronunciations: [:],
+            model: LocalFishNarration.defaultModel,
+            voice: LocalFishNarration.defaultVoice
+        )
+        XCTAssertGreaterThanOrEqual(localScript.chunks.count, 3)
+
+        // Seed chunk 0 first, then publish remaining chunks concurrently with NarrationSession.open().
+        try LocalNarrationStore.writeChunk(
+            script: localScript,
+            chunkIndex: 0,
+            audioData: Self.playableM4A,
+            fileExtension: "m4a",
+            duration: 0.25,
+            estimatedDuration: false,
+            to: folder
+        )
+
+        let targetFolder = folder
+        let audio = Self.playableM4A
+        let writer = Task.detached {
+            for idx in 1..<localScript.chunks.count {
+                try LocalNarrationStore.writeChunk(
+                    script: localScript,
+                    chunkIndex: idx,
+                    audioData: audio,
+                    fileExtension: "m4a",
+                    duration: 0.25,
+                    estimatedDuration: false,
+                    to: targetFolder
+                )
+            }
+        }
+
+        for _ in 0..<5 {
+            let session = NarrationSession(
+                item: item,
+                body: multiBody,
+                folder: folder,
+                settings: NarrationSettings(model: "microsoft/mai-voice-2-flash", voice: "en-US-Harper:MAI-Voice-2"),
+                pronunciations: [:],
+                keys: InMemoryAPIKeyStore(key: "sk-or-test"),
+                transport: SpeechStub(),
+                transcriber: nil,
+                retryDelays: [0]
+            )
+            await session.open()
+        }
+        try await writer.value
+
+        // Every published chunk must still exist on disk and match manifest.json.
+        let completed = LocalNarrationStore.completedChunkIndices(for: localScript, in: folder)
+        XCTAssertEqual(completed.count, localScript.chunks.count)
+        XCTAssertTrue(NarrationSession.hasLocalNarration(in: folder))
+    }
+
+    func testFishFailureWhileLookaheadGeminiInFlightPreservesLookaheadCacheAndUpdatesGoldenSet() async throws {
+        let lookaheadStarted = AsyncGate()
+        let allowLookaheadFinish = AsyncGate()
+
+        let workerStub = LocalWorkerStub(audioData: Self.playableM4A)
+        workerStub.failItemIDs["item-fish-fail-lookahead"] = "Worker OOM"
+        workerStub.beforeSubmit = { _ in
+            // Wait until lookahead Gemini for chunk 1 has started, then let Fish fail while Gemini is still in flight.
+            await lookaheadStarted.wait()
+        }
+
+        let geminiCalls = LockedCounter()
+        let geminiStub = GeminiAnnotatorStub { chunkText, _ in
+            let n = geminiCalls.increment()
+            if n == 2 {
+                // Signal lookahead started, then wait briefly before returning so Fish fails first.
+                Task {
+                    await lookaheadStarted.open()
+                    try? await Task.sleep(nanoseconds: 30_000_000)
+                    await allowLookaheadFinish.open()
+                }
+                // Synchronous block is not async, so return valid annotation immediately after signalling;
+                // use a short busy-free delay via Thread.sleep so Fish's failure races ahead of Gemini's return.
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            return "[calm] \(chunkText)"
+        }
+
+        let targetFolder = library.appendingPathComponent("fish-fail-lookahead.narration")
+        let filler = Array(repeating: "omega", count: 125).joined(separator: " ")
+        let req = LocalNarrationJobRequest.article(
+            item: Item(id: "item-fish-fail-lookahead", type: .article, title: "Race", author: "Ada"),
+            body: "First block. \(filler).\n\nSecond block. \(filler).",
+            folder: targetFolder,
+            pronunciations: [:]
+        )
+        XCTAssertGreaterThanOrEqual(req.script.chunks.count, 3)
+
+        let queue = LocalNarrationQueue(
+            baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
+            transport: workerStub,
+            geminiKeys: InMemoryAPIKeyStore(key: "gm-test-key"),
+            geminiTransport: geminiStub,
+            pollInterval: 0.005
+        )
+
+        queue.enqueue([req])
+        await queue.waitUntilIdle()
+
+        guard case .failed = queue.items.first?.state else {
+            return XCTFail("expected Fish failure, got \(String(describing: queue.items.first?.state))")
+        }
+
+        // Both chunk 0 AND the in-flight lookahead chunk 1 must be cached on disk, and golden-set files must exist.
+        for idx in [0, 1] {
+            XCTAssertNotNil(
+                LocalNarrationStore.loadCachedAnnotation(
+                    sourceText: req.script.chunks[idx].text,
+                    annotatorModel: LocalFishNarration.defaultAnnotatorModel,
+                    promptVersion: LocalFishNarration.annotatorPromptVersion,
+                    in: targetFolder
+                ),
+                "chunk \(idx) annotation must be preserved in cache on Fish failure"
+            )
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: targetFolder.appendingPathComponent(LocalNarrationArtefacts.metadataJSON).path))
+
+        // Retry with worker recovered: chunks 0 and 1 must hit cache (only chunk 2+ calls Gemini).
+        workerStub.failItemIDs.removeValue(forKey: "item-fish-fail-lookahead")
+        workerStub.beforeSubmit = nil
+        let callsBeforeRetry = geminiStub.callCount
+        let failedID = try XCTUnwrap(queue.items.first?.id)
+        queue.retry(id: failedID)
+        await queue.waitUntilIdle()
+
+        XCTAssertEqual(queue.items.first?.state, .done)
+        XCTAssertEqual(geminiStub.callCount - callsBeforeRetry, req.script.chunks.count - 2,
+                       "retry must reuse both chunk 0 and lookahead chunk 1 cached annotations")
     }
 
     func testQueueStateTransitionsDriveActivityPresentationAndQueueAudioAction() async throws {
