@@ -227,6 +227,24 @@ final class SplitParsingTests: XCTestCase {
         let json = try JSONSerialization.jsonObject(with: box.body!) as! [String: Any]
         XCTAssertEqual(json["model"] as? String, "claude-sonnet-5-5")
     }
+
+    func testUnusableCodexSplitFallsBackToAnthropic() async throws {
+        struct Route: HTTPTransport {
+            func send(_ r: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let reply: String
+                if r.url?.host == "127.0.0.1" {
+                    reply = #"{"text":"Sorry, I can't find a table of contents."}"#   // a 200 that SplitParser rejects
+                } else {
+                    reply = #"{"content":[{"type":"text","text":"[{\"title\":\"X\",\"start\":0,\"end\":1}]"}]}"#
+                }
+                return (Data(reply.utf8), HTTPURLResponse(url: r.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        }
+        let client = CodexFirstClient(bridge: CodexBridgeClient(transport: Route()),
+                                      fallback: AnthropicClient(keys: InMemoryAPIKeyStore(key: "k"), transport: Route()))
+        let spans = try await AnthropicIssueSplitter(client: client).split(issueTitle: "I", units: ["p1", "p2"])
+        XCTAssertEqual(spans, [ArticleSpan(title: "X", start: 0, end: 1)], "Anthropic's split, after Codex's unusable reply")
+    }
 }
 
 final class ImportTests: XCTestCase {

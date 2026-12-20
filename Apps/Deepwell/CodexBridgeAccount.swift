@@ -10,17 +10,22 @@ enum MacCodex {
         MacKeys.anthropic.load() != nil || OpenRouterAccount.shared.hasKey || GeminiAccount.shared.hasKey
     })
 
+    /// A ledger for one feature: it records which provider that feature's calls used and forwards to `status`.
+    static func ledger() -> CodexCallLedger { CodexCallLedger(forwardingTo: status.reporter) }
+
     /// Codex first, then the Anthropic key. Used by tagging, the weekly menu and magazine splitting.
-    static func completionClient(keys: APIKeyStore = MacKeys.anthropic) -> CodexFirstClient {
-        CodexFirstClient(bridge: status.client, fallback: AnthropicClient(keys: keys), reporter: status.reporter)
+    static func completionClient(ledger: CodexCallLedger, keys: APIKeyStore = MacKeys.anthropic) -> CodexFirstClient {
+        CodexFirstClient(bridge: status.client, fallback: AnthropicClient(keys: keys), reporter: ledger.reporter)
     }
 
-    /// Codex image generation first, then OpenRouter when its key is set.
-    static func coverArtist() -> CoverArtist {
+    /// Codex image generation first, then OpenRouter when its key is set. Nil in the paused state (bridge known to
+    /// be down and no OpenRouter key): the cover is then plain and no model request is made.
+    static func coverArtist(ledger: CodexCallLedger) -> CoverArtist? {
         let openRouter = OpenRouterAccount.shared
+        if status.state == .notRunning && !openRouter.hasKey { return nil }
         return CodexFirstCoverArt(bridge: status.client,
                                   fallback: openRouter.hasKey ? OpenRouterCoverArt(keys: openRouter.keys) : nil,
-                                  reporter: status.reporter)
+                                  reporter: ledger.reporter)
     }
 
     static var availability: ProviderAvailability {
@@ -28,9 +33,9 @@ enum MacCodex {
                              gemini: GeminiAccount.shared.keys, codexReachable: status.isReachable)
     }
 
-    /// "Tagged 3 items" + " with the Anthropic API because Codex is not running" when the pass fell back.
-    static func describe(_ done: String, apiCallsBefore: Int) -> String {
-        guard let phrase = status.fallbackPhrase(since: apiCallsBefore) else { return done + "." }
+    /// "Tagged 3 items" + " with the Anthropic API because Codex is not running" when that operation fell back.
+    static func describe(_ done: String, ledger: CodexCallLedger) -> String {
+        guard let phrase = ledger.fallbackPhrase else { return done + "." }
         return "\(done) \(phrase)."
     }
 }

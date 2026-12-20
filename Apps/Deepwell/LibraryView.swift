@@ -374,10 +374,7 @@ private struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 LocalNarrationSidebarActivityCard(queue: localNarration)
-                CodexBridgeSidebarCard(status: MacCodex.status) {
-                    SettingsTab.select(.accounts)
-                    openSettings()
-                }
+                CodexBridgeSidebarCard(status: MacCodex.status) { openSettings() }
             }
         }
         .ayuSurface(Ayu.panel)

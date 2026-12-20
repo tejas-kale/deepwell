@@ -103,6 +103,19 @@ final class CodexBridgeClientTests: XCTestCase {
         catch { XCTFail("\(error)") }
     }
 
+    func testDefaultTransportRefusesRedirectsThatLeaveLoopback() async {
+        XCTAssertTrue(LoopbackOnlyTransport.allowsRedirect(to: URLRequest(url: URL(string: "http://127.0.0.1:47615/v1/text")!)))
+        XCTAssertTrue(LoopbackOnlyTransport.allowsRedirect(to: URLRequest(url: URL(string: "http://localhost:47615/health")!)))
+        XCTAssertFalse(LoopbackOnlyTransport.allowsRedirect(to: URLRequest(url: URL(string: "https://example.com/steal")!)))
+        XCTAssertTrue(CodexBridgeClient().transport is LoopbackOnlyTransport)
+        do {
+            _ = try await LoopbackOnlyTransport().send(URLRequest(url: URL(string: "https://example.com/")!))
+            XCTFail("non-loopback request must be refused")
+        } catch let e as CodexBridgeError {
+            XCTAssertEqual(e, .nonLoopbackURL("https://example.com/"))
+        } catch { XCTFail("\(error)") }
+    }
+
     func testEffortMapsToCodexLevels() {
         XCTAssertEqual(CodexBridgeClient.effort(forAnthropicEffort: nil), "low")
         XCTAssertEqual(CodexBridgeClient.effort(forAnthropicEffort: "low"), "low")
@@ -151,6 +164,20 @@ final class CodexFirstClientTests: XCTestCase {
         let calls = Box(0), events = EventLog()
         let c = client(bridge: { _ in (json(["error": "login expired"]), 502) }, key: "k", anthropicCalls: calls, events: events)
         _ = try await complete(c)
+        XCTAssertEqual(events.events, [.codex(succeeded: false, reachable: true), .api(provider: "Anthropic")])
+    }
+
+    func testAnUnusableCodexReplyFallsBackToTheKey() async throws {
+        let calls = Box(0), events = EventLog()
+        let c = client(bridge: { _ in (json(["text": "not what the feature wants"]), 200) }, key: "k",
+                       anthropicCalls: calls, events: events)
+        let value = try await c.complete(model: "m", system: "s", user: "u", maxTokens: 10, timeout: 60, effort: nil,
+                                         schema: nil, parse: { reply -> String in
+            guard reply == "from anthropic" else { throw TaggingError.malformedResponse }
+            return reply
+        })
+        XCTAssertEqual(value, "from anthropic")
+        XCTAssertEqual(calls.value, 1)
         XCTAssertEqual(events.events, [.codex(succeeded: false, reachable: true), .api(provider: "Anthropic")])
     }
 
@@ -211,17 +238,36 @@ final class CodexBridgeStatusTests: XCTestCase {
         XCTAssertTrue(status.presentation.isPaused)
     }
 
-    func testCountsAndFallbackPhrase() async {
+    func testCountsEveryAnsweredCodexRequestAndEachAPICall() async {
         let status = CodexBridgeStatus(client: CodexBridgeClient(transport: StubTransport { _ in (Data(), 500) }), hasAnyKey: { true })
-        let before = status.apiCalls
-        XCTAssertNil(status.fallbackPhrase(since: before))
         await status.reporter(.codex(succeeded: true, reachable: true))
-        XCTAssertEqual(status.codexCalls, 1)
+        await status.reporter(.codex(succeeded: false, reachable: true))
+        XCTAssertEqual(status.codexCalls, 2, "a request the bridge answered with an error still counts")
         await status.reporter(.codex(succeeded: false, reachable: false))
+        XCTAssertEqual(status.codexCalls, 2, "an unanswered request is not a Codex call")
+        XCTAssertEqual(status.state, .notRunning)
         await status.reporter(.api(provider: "Anthropic"))
         XCTAssertEqual(status.apiCalls, 1)
-        XCTAssertEqual(status.state, .notRunning)
-        XCTAssertEqual(status.fallbackPhrase(since: before), "with the Anthropic API because Codex is not running")
+    }
+
+    func testLedgersAttributeFallbacksToTheirOwnOperation() async {
+        let status = CodexBridgeStatus(client: CodexBridgeClient(transport: StubTransport { _ in (Data(), 500) }), hasAnyKey: { true })
+        let menu = CodexCallLedger(forwardingTo: status.reporter)
+        let fish = CodexCallLedger(forwardingTo: status.reporter)
+        await menu.reporter(.codex(succeeded: true, reachable: true))
+        await fish.reporter(.codex(succeeded: false, reachable: false))
+        await fish.reporter(.api(provider: "Gemini"))
+        XCTAssertNil(menu.fallbackPhrase, "the menu used Codex; Fish's fallback is not the menu's")
+        XCTAssertEqual(fish.fallbackPhrase, "with the Gemini API because Codex is not running")
+        XCTAssertEqual(status.apiCalls, 1)
+        XCTAssertEqual(status.codexCalls, 1)
+
+        let splitter = CodexCallLedger()
+        await splitter.reporter(.codex(succeeded: false, reachable: true))
+        await splitter.reporter(.api(provider: "Anthropic"))
+        XCTAssertEqual(splitter.fallbackPhrase, "with the Anthropic API because the Codex call failed")
+        splitter.reset()
+        XCTAssertNil(splitter.fallbackPhrase)
     }
 }
 

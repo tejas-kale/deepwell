@@ -101,9 +101,9 @@ public struct AnthropicIssueSplitter: IssueSplittingModel {
     }
 
     public func split(issueTitle: String, units: [String]) async throws -> [ArticleSpan] {
-        let reply = try await client.complete(model: model, system: SplitPrompt.system,
-                                              user: SplitPrompt.user(issueTitle: issueTitle, units: units),
-                                              maxTokens: 4096, timeout: 180, effort: nil, schema: nil)
-        return try SplitParser.parse(reply, unitCount: units.count)
+        try await client.complete(model: model, system: SplitPrompt.system,
+                                  user: SplitPrompt.user(issueTitle: issueTitle, units: units),
+                                  maxTokens: 4096, timeout: 180, effort: nil, schema: nil,
+                                  parse: { try SplitParser.parse($0, unitCount: units.count) })
     }
 }

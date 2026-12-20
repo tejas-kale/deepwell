@@ -223,10 +223,10 @@ public struct AnthropicTaggingModel: TaggingModel {
     }
 
     private func suggest(system: String, user: String) async throws -> TagSuggestion {
-        let reply = try await client.complete(
+        try await client.complete(
             model: model, system: system, user: user,
-            maxTokens: Self.maxTokens, timeout: 60, effort: "low", schema: Self.schema)
-        return try Self.parseSuggestion(reply)
+            maxTokens: Self.maxTokens, timeout: 60, effort: "low", schema: Self.schema,
+            parse: Self.parseSuggestion)
     }
 
     /// Accepts `{"summary": ..., "tags": [...]}`, bare or wrapped in prose / code fences. A bare tag array is

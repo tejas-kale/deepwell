@@ -16,6 +16,8 @@ final class TaggingController {
     private(set) var keyHint: String?
     private(set) var lastStatus: String?
     private let codex: CodexBridgeStatus
+    /// Which provider this controller's passes used (passes never overlap; reset at the start of each).
+    private let ledger = MacCodex.ledger()
 
     /// Tagging can run: codex-bridge answered its last check or the Anthropic key is set.
     var canTag: Bool { codex.isReachable || hasKey }
@@ -28,7 +30,7 @@ final class TaggingController {
         // Codex first through codex-bridge, then the Anthropic key (docs/tagging.md, Codex bridge).
         self.service = TaggingService(
             library: library,
-            model: AnthropicTaggingModel(client: MacCodex.completionClient(keys: keys)),
+            model: AnthropicTaggingModel(client: MacCodex.completionClient(ledger: ledger, keys: keys)),
             isReady: { @MainActor in codex.isReachable || keys.load() != nil })
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.runNow() }
@@ -55,18 +57,18 @@ final class TaggingController {
     /// One tagging pass. codex-bridge is checked first (so this also checks it once a minute), then the pass runs.
     func runNow() {
         refreshKey()
-        Task { [service, codex] in
+        Task { [service, codex, ledger] in
             await codex.checkNow()
-            let apiCallsBefore = codex.apiCalls
+            ledger.reset()
             let s = await service.processPending()
             if s.missingKey { self.lastStatus = nil }
             else if let until = s.pausedUntil {
-                let done = s.tagged.isEmpty ? "" : MacCodex.describe("Tagged \(s.tagged.count) item(s)", apiCallsBefore: apiCallsBefore) + " "
+                let done = s.tagged.isEmpty ? "" : MacCodex.describe("Tagged \(s.tagged.count) item(s)", ledger: ledger) + " "
                 self.lastStatus = "\(done)Tagging paused until \(until.formatted(date: .omitted, time: .shortened))"
                     + (s.lastError.map { " (\($0))" } ?? "") + "."
             }
             else if s.failed > 0 { self.lastStatus = "\(s.failed) item(s) could not be tagged (\(s.lastError ?? "unknown error")); will retry." }
-            else if !s.tagged.isEmpty { self.lastStatus = MacCodex.describe("Tagged \(s.tagged.count) item(s)", apiCallsBefore: apiCallsBefore) }
+            else if !s.tagged.isEmpty { self.lastStatus = MacCodex.describe("Tagged \(s.tagged.count) item(s)", ledger: ledger) }
         }
     }
 

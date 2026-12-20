@@ -364,6 +364,14 @@ final class CodexFirstCoverArtTests: XCTestCase {
         XCTAssertFalse(data.isEmpty)
     }
 
+    func testCorruptCodexImageFallsBackToOpenRouter() async throws {
+        let a = artist(bridge: { _ in
+            (200, try! JSONSerialization.data(withJSONObject: ["png_base64": Data("not an image".utf8).base64EncodedString()]))
+        }, openRouterKey: "sk-or")
+        let data = try await a.artwork(title: "Rivers", articleTitles: ["A"])
+        XCTAssertEqual(data, png(width: 8, height: 8), "the OpenRouter image, not the corrupt Codex bytes")
+    }
+
     func testWithoutAKeyThePackagerUsesAPlainCoverAndSaysWhy() async throws {
         let a = artist(bridge: { _ in (502, Data(#"{"error":"imagegen failed"}"#.utf8)) }, openRouterKey: nil)
         do { _ = try await a.artwork(title: "Rivers", articleTitles: ["A"]); XCTFail() }

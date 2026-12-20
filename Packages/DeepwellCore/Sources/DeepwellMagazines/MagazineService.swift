@@ -16,6 +16,8 @@ public actor MagazineService {
         public var skippedBackoff = 0
         public var skippedClaimed = 0        // another device holds a live claim (ticket 20)
         public var missingKey = false
+        /// Codex could not answer and no key is set: the Codex error, for display.
+        public var codexError: String?
     }
 
     private let library: LibraryAccessing
@@ -91,7 +93,8 @@ public actor MagazineService {
                 done = true
             } catch TaggingError.missingAPIKey {
                 summary.missingKey = true; break
-            } catch TaggingError.codex {
+            } catch TaggingError.codex(let message) {
+                summary.codexError = message
                 // Codex stopped answering and there is no key: not the issue's fault, so no attempt is counted
                 // (counted attempts end in the whole-issue fallback). The next pass tries again.
                 summary.failed += 1; break

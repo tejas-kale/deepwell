@@ -67,8 +67,8 @@ final class KindleController {
         let files = entries.map { library.fileURL(for: $0) }
         let settings = self.settings
         // Codex image generation through codex-bridge first, then OpenRouter (a plain cover when both fail).
-        let artist: CoverArtist = MacCodex.coverArtist()
-        let apiCallsBefore = MacCodex.status.apiCalls
+        let ledger = MacCodex.ledger()
+        let artist = MacCodex.coverArtist(ledger: ledger)
         isSending = true
         report("Preparing \(entries.count) article\(entries.count == 1 ? "" : "s") for Kindle…")
 
@@ -89,7 +89,8 @@ final class KindleController {
                 var done = "Sent \(pkg.chapterCount) article\(pkg.chapterCount == 1 ? "" : "s") to \(settings.kindleAddress)."
                 if pkg.droppedImages > 0 { done += " \(pkg.droppedImages) image\(pkg.droppedImages == 1 ? "" : "s") could not be fetched and were left out." }
                 if let why = pkg.coverFallbackReason { done += " Plain cover used (\(why))." }
-                else if let phrase = MacCodex.status.fallbackPhrase(since: apiCallsBefore) { done += " Cover made \(phrase)." }
+                else if artist == nil { done += " Plain cover used (Codex is not running and no OpenRouter key is set)." }
+                else if let phrase = ledger.fallbackPhrase { done += " Cover made \(phrase)." }
                 report(done)
                 clearLater()
             } catch {

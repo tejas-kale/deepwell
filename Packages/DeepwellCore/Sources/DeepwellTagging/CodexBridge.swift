@@ -28,6 +28,42 @@ public enum CodexBridgeError: Error, Equatable, LocalizedError {
     }
 }
 
+/// Transport for codex-bridge: refuses any request or HTTP redirect that leaves loopback, so article text and prompts
+/// can never be forwarded to another host by a 307/308 from the local port.
+public final class LoopbackOnlyTransport: NSObject, HTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
+    private lazy var session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+
+    public override init() { super.init() }
+
+    public static func isLoopback(_ url: URL?) -> Bool {
+        guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased() else { return false }
+        return ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host)
+    }
+
+    public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        guard Self.isLoopback(request.url) else { throw CodexBridgeError.nonLoopbackURL(request.url?.absoluteString ?? "") }
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw TaggingError.network("non-HTTP response") }
+            return (data, http)
+        } catch let e as TaggingError {
+            throw e
+        } catch {
+            throw TaggingError.network(error.localizedDescription)
+        }
+    }
+
+    /// The redirect decision, split out so tests can check it without a server.
+    public static func allowsRedirect(to request: URLRequest) -> Bool { isLoopback(request.url) }
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                           newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        // nil stops the redirect: the 3xx reply itself comes back and fails the call as a non-2xx status.
+        completionHandler(Self.allowsRedirect(to: request) ? request : nil)
+    }
+}
+
 /// HTTP client for `codex-bridge`: `GET /health`, `POST /v1/text`, `POST /v1/image` on 127.0.0.1:47615.
 /// Every request carries `X-Codex-Bridge: 1` and a JSON body; the bridge refuses anything else.
 public struct CodexBridgeClient: Sendable {
@@ -39,7 +75,7 @@ public struct CodexBridgeClient: Sendable {
     public let baseURL: URL
     let transport: HTTPTransport
 
-    public init(baseURL: URL = CodexBridgeClient.defaultBaseURL, transport: HTTPTransport = URLSessionTransport()) {
+    public init(baseURL: URL = CodexBridgeClient.defaultBaseURL, transport: HTTPTransport = LoopbackOnlyTransport()) {
         self.baseURL = baseURL
         self.transport = transport
     }
@@ -99,7 +135,7 @@ public struct CodexBridgeClient: Sendable {
     }
 
     private func request(path: String, timeout: TimeInterval) throws -> URLRequest {
-        guard let host = baseURL.host?.lowercased(), ["127.0.0.1", "localhost", "::1"].contains(host) else {
+        guard LoopbackOnlyTransport.isLoopback(baseURL) else {
             throw CodexBridgeError.nonLoopbackURL(baseURL.absoluteString)
         }
         var req = URLRequest(url: baseURL.appendingPathComponent(path), timeoutInterval: timeout)
@@ -123,7 +159,8 @@ public struct CodexBridgeClient: Sendable {
 public enum CodexBridgeEvent: Equatable, Sendable {
     /// A `/health` check finished.
     case health(reachable: Bool)
-    /// A Codex call finished. `reachable` is false when the bridge did not answer at all.
+    /// One Codex request finished. `reachable` is false when the bridge did not answer at all. `succeeded` is false
+    /// when the bridge answered with an error, or with a reply the feature could not use.
     case codex(succeeded: Bool, reachable: Bool)
     /// A feature used an API key instead of Codex. `provider` is the display name ("Anthropic", "Gemini", "OpenRouter").
     case api(provider: String)
@@ -134,6 +171,48 @@ public typealias CodexBridgeReporter = @Sendable (CodexBridgeEvent) async -> Voi
 
 public enum CodexBridgeReporting {
     public static let none: CodexBridgeReporter = { _ in }
+}
+
+/// Which provider one operation (a tagging pass, a menu build, one narration job) fell back to, and why. Each
+/// operation reports through its own ledger, so a fallback in one feature is never credited to another running at the
+/// same time. Events are forwarded to the shared status as well.
+public final class CodexCallLedger: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastCodexReachable = true
+    private var fallback: (provider: String, reason: String)?
+    private let forward: CodexBridgeReporter
+
+    public init(forwardingTo forward: @escaping CodexBridgeReporter = CodexBridgeReporting.none) {
+        self.forward = forward
+    }
+
+    public var reporter: CodexBridgeReporter {
+        { [self] event in
+            record(event)
+            await forward(event)
+        }
+    }
+
+    public func record(_ event: CodexBridgeEvent) {
+        lock.withLock {
+            switch event {
+            case .codex(let succeeded, let reachable):
+                if !succeeded { lastCodexReachable = reachable }
+            case .api(let provider):
+                fallback = (provider, lastCodexReachable ? "the Codex call failed" : "Codex is not running")
+            case .health:
+                break
+            }
+        }
+    }
+
+    /// Forget earlier fallbacks; call at the start of each pass.
+    public func reset() { lock.withLock { fallback = nil; lastCodexReachable = true } }
+
+    /// "with the Anthropic API because Codex is not running", or nil when this operation never fell back.
+    public var fallbackPhrase: String? {
+        lock.withLock { fallback.map { "with the \($0.provider) API because \($0.reason)" } }
+    }
 }
 
 /// The app's view of the bridge: reachability, when it was last checked, and call counts since launch (memory only).
@@ -160,8 +239,6 @@ public final class CodexBridgeStatus {
     public private(set) var codexCalls = 0
     public private(set) var apiCalls = 0
     public private(set) var isChecking = false
-    /// The last time a feature fell back to an API key, and why, for the status bar.
-    public private(set) var lastFallback: (provider: String, reason: String)?
     /// A one-off status-bar message from a feature that fell back (set by the app's controllers).
     public var notice: String?
 
@@ -201,25 +278,14 @@ public final class CodexBridgeStatus {
         case .health(let reachable):
             state = reachable ? .connected : .notRunning
             lastChecked = now()
-        case .codex(let succeeded, let reachable):
-            if succeeded { codexCalls += 1 }
+        case .codex(_, let reachable):
+            // Every request the bridge answered counts, whether or not Codex succeeded.
+            if reachable { codexCalls += 1 }
             state = reachable ? .connected : .notRunning
             lastChecked = now()
-        case .api(let provider):
+        case .api:
             apiCalls += 1
-            lastFallback = (provider, fallbackReason)
         }
-    }
-
-    /// Why the last fallback happened, in words that finish "… because …".
-    public var fallbackReason: String {
-        state == .notRunning ? "Codex is not running" : "the Codex call failed"
-    }
-
-    /// "with the Anthropic API because Codex is not running", or nil when nothing fell back since `apiCallsBefore`.
-    public func fallbackPhrase(since apiCallsBefore: Int) -> String? {
-        guard apiCalls > apiCallsBefore, let f = lastFallback else { return nil }
-        return "with the \(f.provider) API because \(f.reason)"
     }
 
     public var presentation: Presentation {

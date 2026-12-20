@@ -55,8 +55,12 @@ public struct AnthropicMenuModel: MenuModel {
     /// could end before any JSON. Medium effort (the default setting) and a 16k budget (the non-streaming
     /// ceiling) leave room for both.
     public func complete(system: String, user: String) async throws -> String {
+        // A Codex reply that is not a JSON object with "bundles" falls back to Anthropic. Finer checks (and the one
+        // retry) stay in MenuBuilder, for either provider.
         try await client.complete(model: model, system: system, user: user, maxTokens: 16000, timeout: 300,
-                                  effort: effort, schema: Self.schema)
+                                  effort: effort, schema: Self.schema, codexAccepts: { reply in
+            ((try? JSONSerialization.jsonObject(with: Data(reply.utf8))) as? [String: Any])?["bundles"] is [Any]
+        })
     }
 }
 

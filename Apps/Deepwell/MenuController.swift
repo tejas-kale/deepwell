@@ -19,12 +19,13 @@ final class MenuController {
     private(set) var isBuilding = false
     private(set) var errorMessage: String?
     /// Codex through codex-bridge is reachable or the Anthropic key is set.
-    var hasAnthropicKey: Bool { MacCodex.availability.canBuildWeeklyMenu }
+    var canBuildWeeklyMenu: Bool { MacCodex.availability.canBuildWeeklyMenu }
     private let index: LibraryIndex
 
-    /// Made per use so a change in Settings > Weekly Menu applies to the next build.
-    private var service: MenuService {
-        MenuService(index: index, builder: .using(MacCodex.completionClient(), settings: settings),
+    /// Made per use so a change in Settings > Weekly Menu applies to the next build. `ledger` records which provider
+    /// this build used.
+    private func service(ledger: CodexCallLedger) -> MenuService {
+        MenuService(index: index, builder: .using(MacCodex.completionClient(ledger: ledger), settings: settings),
                     store: focusSession.store)
     }
     private var settings: MenuSettings { Preferences.shared.menu }
@@ -58,16 +59,16 @@ final class MenuController {
     }
 
     func rebuild() {
-        guard !isBuilding, hasAnthropicKey else { return }
-        let service = self.service
+        guard !isBuilding, canBuildWeeklyMenu else { return }
+        let ledger = MacCodex.ledger()
+        let service = self.service(ledger: ledger)
         let settings = self.settings
         isBuilding = true
         errorMessage = nil
         Task {
-            let apiCallsBefore = MacCodex.status.apiCalls
             do {
                 try await service.rebuild()
-                if let phrase = MacCodex.status.fallbackPhrase(since: apiCallsBefore) {
+                if let phrase = ledger.fallbackPhrase {
                     MacCodex.status.notice = "Built the weekly menu \(phrase)."
                 }
             }

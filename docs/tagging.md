@@ -24,7 +24,8 @@ curl -s -H 'X-Codex-Bridge: 1' http://127.0.0.1:47615/health    # {"ok": true}
 ```
 
 The bridge listens on `127.0.0.1:47615` and serves `GET /health`, `POST /v1/text` and `POST /v1/image`. Every request
-needs the header `X-Codex-Bridge: 1`.
+needs the header `X-Codex-Bridge: 1`. The app sends bridge requests through `LoopbackOnlyTransport`, which refuses any
+request or redirect that leaves loopback.
 
 | Feature | Codex call | Fallback when Codex can't answer |
 |---|---|---|
@@ -40,8 +41,12 @@ Rules (code: `DeepwellTagging/CodexBridge.swift`, `CompletionClient.swift`; app 
   `CodexFirstClient` tries the bridge and then the Anthropic client. Codex runs at its default model. Effort is low
   unless the feature asks for more: Anthropic's `medium` maps to `medium`, and `high`, `xhigh` and `max` map to `high`.
   Codex calls wait at least 300 seconds (900 for a Fish article).
-- When the bridge isn't running, or Codex fails behind it (HTTP 502), the call uses the feature's key. Without a key
-  the Codex error is reported (`TaggingError.codex`, `CoverError.codex`) instead of "no API key".
+- When the bridge isn't running, Codex fails behind it (HTTP 502), or Codex returns a reply the feature can't use
+  (the tagging or split parser rejects it, a menu reply has no `bundles`, cover bytes don't decode), the call uses the
+  feature's key. Without a key the Codex error is reported (`TaggingError.codex`, `CoverError.codex`, the magazine
+  pass's `codexError`) instead of "no API key".
+- In the paused state (bridge known to be down, no relevant key) Kindle export makes a plain cover and Fish jobs
+  synthesise clean text, with no model request.
 - A reachable bridge counts as a key: `ProviderAvailability` takes `codexReachable`, and `TaggingService` and
   `MagazineService` take an `isReady` check (bridge reachable or key set) in place of the key check.
 - Fish cues: one call per article returns one annotated string per chunk. Each chunk keeps the word-for-word check.
@@ -49,12 +54,15 @@ Rules (code: `DeepwellTagging/CodexBridge.swift`, `CompletionClient.swift`; app 
   falls back to its clean text. Codex annotations are cached under the annotator model `codex`. If the first call
   fails, the job annotates with Gemini as before (or clean text with no Gemini key).
 - Status (`CodexBridgeStatus`): checked at launch, before each tagging pass (once a minute) and on Check Now, and
-  updated after every bridge call. Codex and API call counts are kept in memory and reset on quit.
+  updated after every bridge request. The popover counts every request the bridge answered and every API fallback
+  request, in memory, reset on quit. Each feature reports through its own `CodexCallLedger`, so a status-bar message
+  names the provider that feature used, never one used by another feature at the same time.
 - UI (`DeepwellUI/CodexBridgeControls.swift`): a card at the foot of the sidebar (green "Connected", orange
   "Not running, using API keys", red "Not running, AI features paused") with the time of the last check. Clicking it
   opens a popover with the address, the call counts, Check Now and Open Accounts. Settings > Accounts has a Codex row
   above the key rows. When a pass falls back, the status bar names the provider, e.g. "Tagged 3 item(s) with the
-  Anthropic API because Codex is not running."
+  Anthropic API because Codex is not running." or "Annotated audio cues with the Gemini API because Codex is not
+  running."
 
 Tests: `CodexBridgeTests` (client, fallback rules, status), `FishCodexAnnotationTests` and the two Codex tests in
 `LocalFishNarrationTests` (per-article call, Gemini fallback), `CodexFirstCoverArtTests`, and

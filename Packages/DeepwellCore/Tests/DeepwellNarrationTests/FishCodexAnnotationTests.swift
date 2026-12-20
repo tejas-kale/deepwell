@@ -80,6 +80,16 @@ final class FishCodexAnnotationTests: XCTestCase {
         XCTAssertTrue(results.allSatisfy { !$0.usedFallback && $0.attempts == 2 })
     }
 
+    func testReportsEveryRequest() async throws {
+        let stub = CodexBridgeStub { chunks, strict in strict ? chunks : ["[warm] First chunk.", "Second piece."] }
+        let log = Reports()
+        _ = try await FishDrama3Annotator.annotateArticleWithCodex(
+            chunks: [(0, "First chunk."), (1, "Second chunk.")],
+            bridge: CodexBridgeClient(transport: stub), reporter: log.reporter)
+        XCTAssertEqual(log.events, [.codex(succeeded: true, reachable: true), .codex(succeeded: true, reachable: true)],
+                       "the article call and the one retry")
+    }
+
     func testFirstCallFailureIsThrownSoTheCallerCanUseGemini() async {
         let stub = CodexBridgeStub { chunks, _ in chunks }
         stub.down = true
@@ -87,4 +97,11 @@ final class FishCodexAnnotationTests: XCTestCase {
         catch let e as CodexBridgeError { XCTAssertTrue(e.isUnreachable) }
         catch { XCTFail("\(error)") }
     }
+}
+
+private final class Reports: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _events: [CodexBridgeEvent] = []
+    var events: [CodexBridgeEvent] { lock.withLock { _events } }
+    var reporter: CodexBridgeReporter { { [self] e in lock.withLock { _events.append(e) } } }
 }

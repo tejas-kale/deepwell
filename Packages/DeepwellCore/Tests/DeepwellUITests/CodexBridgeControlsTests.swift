@@ -45,7 +45,7 @@ final class CodexBridgeControlsTests: XCTestCase {
         let card = CodexBridgeSidebarCard(
             status: status,
             popoverPresented: Binding(get: { popoverOpen }, set: { popoverOpen = $0 }),
-            onOpenAccounts: {})
+            openSettings: {})
         render(card)
 
         await status.checkNow()
@@ -68,6 +68,29 @@ final class CodexBridgeControlsTests: XCTestCase {
 
         card.triggerTap()
         XCTAssertTrue(popoverOpen, "clicking the card opens the popover")
+    }
+
+    func testOpenAccountsFromTheCardSelectsTheAccountsTabAndOpensSettings() async {
+        let defaults = UserDefaults(suiteName: "codex-card-\(UUID().uuidString)")!
+        defaults.set("general", forKey: SettingsTabSelection.storageKey)
+        let status = CodexBridgeStatus(client: CodexBridgeClient(transport: HealthStub(running: true)), hasAnyKey: { true })
+        var popoverOpen = false
+        var settingsOpened = 0
+        let card = CodexBridgeSidebarCard(
+            status: status,
+            popoverPresented: Binding(get: { popoverOpen }, set: { popoverOpen = $0 }),
+            defaults: defaults,
+            openSettings: { settingsOpened += 1 })
+        card.triggerTap()
+        XCTAssertTrue(popoverOpen)
+        let popover = card.popover
+        render(popover)
+
+        popover.triggerOpenAccounts()
+        XCTAssertEqual(settingsOpened, 1)
+        XCTAssertEqual(defaults.string(forKey: SettingsTabSelection.storageKey), SettingsTabSelection.accounts,
+                       "Settings opens on the Accounts tab")
+        XCTAssertFalse(popoverOpen, "the popover closes")
     }
 
     func testPopoverCheckNowAndOpenAccounts() async {

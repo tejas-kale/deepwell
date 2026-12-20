@@ -279,6 +279,9 @@ public final class LocalNarrationQueue {
     /// Mac: codex-bridge. Annotation tries one Codex call per article first and uses Gemini when it fails.
     private let codexBridge: CodexBridgeClient?
     private let bridgeReporter: CodexBridgeReporter
+    /// False when the bridge is known to be down: the job then skips the Codex request and goes straight to Gemini
+    /// (or clean text without a Gemini key), so the paused state makes no model request.
+    private let shouldTryCodex: () -> Bool
     private let pollInterval: TimeInterval
     private let durationOf: (URL) -> TimeInterval?
     private let now: () -> Date
@@ -293,6 +296,7 @@ public final class LocalNarrationQueue {
         geminiRetryDelays: [TimeInterval] = FishDrama3Annotator.defaultRetryDelays,
         codexBridge: CodexBridgeClient? = nil,
         bridgeReporter: @escaping CodexBridgeReporter = CodexBridgeReporting.none,
+        shouldTryCodex: @escaping () -> Bool = { true },
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -307,6 +311,7 @@ public final class LocalNarrationQueue {
         self.geminiRetryDelays = geminiRetryDelays
         self.codexBridge = codexBridge
         self.bridgeReporter = bridgeReporter
+        self.shouldTryCodex = shouldTryCodex
         self.pollInterval = pollInterval
         self.durationOf = durationOf
         self.now = now
@@ -322,6 +327,7 @@ public final class LocalNarrationQueue {
         geminiRetryDelays: [TimeInterval] = FishDrama3Annotator.defaultRetryDelays,
         codexBridge: CodexBridgeClient? = nil,
         bridgeReporter: @escaping CodexBridgeReporter = CodexBridgeReporting.none,
+        shouldTryCodex: @escaping () -> Bool = { true },
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -336,6 +342,7 @@ public final class LocalNarrationQueue {
         self.geminiRetryDelays = geminiRetryDelays
         self.codexBridge = codexBridge
         self.bridgeReporter = bridgeReporter
+        self.shouldTryCodex = shouldTryCodex
         self.pollInterval = pollInterval
         self.durationOf = durationOf
         self.now = now
@@ -842,10 +849,14 @@ public final class LocalNarrationQueue {
         let rawModel = annotatorModelProvider().trimmingCharacters(in: .whitespacesAndNewlines)
         let annotatorModel = rawModel.isEmpty ? LocalFishNarration.defaultAnnotatorModel : rawModel
         let promptVersion = LocalFishNarration.annotatorPromptVersion
+        // With a bridge configured, Gemini requests are API fallbacks: count each one once Codex has been passed over.
+        let codexPassedOver = CodexPassedOver()
+        let reporter = bridgeReporter
         let annotator = FishDrama3Annotator(
             keys: geminiKeys,
             transport: geminiTransport,
-            retryDelays: geminiRetryDelays
+            retryDelays: geminiRetryDelays,
+            onGeminiRequest: { if codexPassedOver.value { await reporter(.api(provider: "Gemini")) } }
         )
         let totalChunks = request.script.chunks.count
 
@@ -944,14 +955,16 @@ public final class LocalNarrationQueue {
             // Codex first: one call for every chunk that still needs audio and has no saved annotation.
             if let bridge = codexBridge {
                 let needed = missingIndices.filter { chunkAnnotations[$0] == nil }
-                if let first = needed.first {
+                if !needed.isEmpty, !shouldTryCodex() {
+                    codexPassedOver.value = true
+                } else if let first = needed.first {
                     updateState(id: request.id, state: .annotating(chunk: first + 1, total: totalChunks))
                     do {
                         let results = try await FishDrama3Annotator.annotateArticleWithCodex(
                             chunks: needed.map { (index: $0, text: request.script.chunks[$0].text) },
-                            bridge: bridge
+                            bridge: bridge,
+                            reporter: bridgeReporter
                         )
-                        await bridgeReporter(.codex(succeeded: true, reachable: true))
                         try Task.checkCancellation()
                         guard !cancelledIDs.contains(request.id) else { return }
                         bundleModel = codexModel
@@ -965,10 +978,9 @@ public final class LocalNarrationQueue {
                             )
                         }
                         try? persistGoldenSet(fishSettings: lastFishSettings)
-                    } catch let error as CodexBridgeError {
+                    } catch is CodexBridgeError {
                         // Gemini (or clean text without a Gemini key) annotates chunk by chunk below, as before.
-                        await bridgeReporter(.codex(succeeded: false, reachable: !error.isUnreachable))
-                        if geminiKeys?.load() != nil { await bridgeReporter(.api(provider: "Gemini")) }
+                        codexPassedOver.value = true
                     }
                 }
             }
@@ -1235,5 +1247,15 @@ public final class LocalNarrationQueue {
     private func setWorkerJobID(id: UUID, workerJobID: String?) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         items[idx].workerJobID = workerJobID
+    }
+}
+
+/// Set once a narration job has passed over Codex (failed or skipped), so its Gemini requests count as API fallbacks.
+private final class CodexPassedOver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = false
+    var value: Bool {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
     }
 }

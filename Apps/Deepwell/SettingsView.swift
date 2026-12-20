@@ -9,12 +9,11 @@ import DeepwellTagging
 private let settingsTabWidth: CGFloat = 500
 
 /// Settings tabs, so other windows can open Settings on a given tab (the codex-bridge card opens Accounts).
+/// The raw values are what `SettingsTabSelection` (DeepwellUI) writes.
 enum SettingsTab: String {
-    case general, menu, listen, kindle, accounts
-    static let storageKey = "settings.selectedTab"
-
-    /// Picks the tab Settings shows next (or now, when it is open).
-    static func select(_ tab: SettingsTab) { UserDefaults.standard.set(tab.rawValue, forKey: storageKey) }
+    case general, menu, listen, kindle
+    case accounts = "accounts"
+    static let storageKey = SettingsTabSelection.storageKey
 }
 
 /// The Mac's Settings window: General, Weekly Menu, Listen, Kindle, Accounts.
@@ -254,7 +253,7 @@ private struct AccountsSettingsView: View {
                 name: "Anthropic",
                 caption: "Tagging, weekly menu, magazines, when Codex isn't running",
                 prompt: "sk-ant-…",
-                removeMessage: "New captures stay untagged until you add a key again.",
+                removeMessage: "Tagging, the weekly menu and magazine splitting then use only Codex, and stop whenever codex-bridge isn't running.",
                 hasKey: tagging.hasKey,
                 hint: tagging.keyHint,
                 save: tagging.saveKey,
@@ -265,7 +264,7 @@ private struct AccountsSettingsView: View {
                 name: "OpenRouter",
                 caption: "Listen, and Kindle covers when Codex isn't running",
                 prompt: "sk-or-…",
-                removeMessage: "Listen (OpenRouter models) and Kindle cover art stop until you add a key again.",
+                removeMessage: "Listen with OpenRouter models stops, and Kindle covers use only Codex (a plain cover whenever codex-bridge isn't running).",
                 hasKey: openRouter.hasKey,
                 hint: openRouter.keyHint,
                 save: openRouter.save,
@@ -276,7 +275,7 @@ private struct AccountsSettingsView: View {
                 name: "Google AI Studio",
                 caption: "Listen with Gemini voices, and audio cues when Codex isn't running",
                 prompt: "AIza…",
-                removeMessage: "Listen with Gemini voices stops until you add a key again.",
+                removeMessage: "Listen with Gemini voices stops, and audio cues use only Codex (plain text whenever codex-bridge isn't running).",
                 hasKey: gemini.hasKey,
                 hint: gemini.keyHint,
                 save: gemini.save,

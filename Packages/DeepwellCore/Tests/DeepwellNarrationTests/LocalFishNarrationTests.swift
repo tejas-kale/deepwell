@@ -1965,9 +1965,37 @@ extension LocalFishNarrationTests {
 
         XCTAssertEqual(queue.items.first?.state, .done)
         XCTAssertGreaterThan(geminiStub.callCount, 0)
-        XCTAssertEqual(events.events, [.codex(succeeded: false, reachable: false), .api(provider: "Gemini")])
+        XCTAssertEqual(events.events.first, .codex(succeeded: false, reachable: false))
+        XCTAssertEqual(Array(events.events.dropFirst()),
+                       Array(repeating: .api(provider: "Gemini"), count: geminiStub.callCount),
+                       "every Gemini request counts as one API call")
         let metaData = try Data(contentsOf: folder.appendingPathComponent(LocalNarrationArtefacts.metadataJSON))
         let meta = try JSONDecoder.narration.decode(LocalNarrationMetadata.self, from: metaData)
         XCTAssertEqual(meta.annotatorModel, LocalFishNarration.defaultAnnotatorModel)
+    }
+}
+
+extension LocalFishNarrationTests {
+    func testKnownDownBridgeWithNoKeyMakesNoModelRequest() async throws {
+        let workerStub = LocalWorkerStub(audioData: Self.playableM4A)
+        let geminiStub = GeminiAnnotatorStub { paragraph, _ in paragraph }
+        let bridge = CodexBridgeStub { chunks, _ in chunks }
+        let folder = library.appendingPathComponent("paused.narration")
+        let queue = LocalNarrationQueue(
+            baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
+            transport: workerStub,
+            geminiKeys: InMemoryAPIKeyStore(key: nil),
+            geminiTransport: geminiStub,
+            codexBridge: CodexBridgeClient(transport: bridge),
+            shouldTryCodex: { false },
+            pollInterval: 0.005
+        )
+        queue.enqueue([.article(item: Item(id: "item-paused", type: .article, title: "Paused"),
+                                body: "First paragraph.\n\nSecond paragraph.", folder: folder, pronunciations: [:])])
+        await queue.waitUntilIdle()
+
+        XCTAssertEqual(queue.items.first?.state, .done, "plain-text synthesis still runs")
+        XCTAssertEqual(bridge.calls.count, 0)
+        XCTAssertEqual(geminiStub.callCount, 0)
     }
 }

@@ -107,6 +107,8 @@ public struct CodexFirstCoverArt: CoverArtist {
         let codexError: CodexBridgeError
         do {
             let png = try await bridge.image(prompt: prompt)
+            // Bytes that don't decode as an image are a Codex failure: try OpenRouter rather than a plain cover.
+            guard ImageProcessing.decode(png) != nil else { throw CodexBridgeError.badResponse("image does not decode") }
             await reporter(.codex(succeeded: true, reachable: true))
             return png
         } catch let e as CodexBridgeError {

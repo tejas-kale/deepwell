@@ -804,3 +804,17 @@ final class CurrentFocusTests: XCTestCase {
         XCTAssertEqual(later.progress!.fraction, 0.5, accuracy: 1e-9)
     }
 }
+
+final class CodexMenuFallbackTests: XCTestCase {
+    func testCodexReplyWithoutBundlesFallsBackToAnthropic() async throws {
+        let client = CodexFirstClient(
+            bridge: CodexBridgeClient(transport: StubTransport { _ in
+                try JSONSerialization.data(withJSONObject: ["text": "I could not build a menu."])
+            }),
+            fallback: AnthropicClient(keys: InMemoryAPIKeyStore(key: "k"), transport: StubTransport { _ in
+                try JSONSerialization.data(withJSONObject: ["content": [["type": "text", "text": #"{"bundles":[]}"#]]])
+            }))
+        let reply = try await AnthropicMenuModel(client: client).complete(system: "s", user: "u")
+        XCTAssertEqual(reply, #"{"bundles":[]}"#)
+    }
+}

@@ -130,25 +130,31 @@ public struct FishDrama3Annotator: Sendable {
     private let apiKeyProvider: @Sendable () -> String?
     private let transport: HTTPTransport
     private let retryDelays: [TimeInterval]
+    /// Runs before every Gemini request (the Mac counts them as API fallback calls).
+    private let onGeminiRequest: @Sendable () async -> Void
 
     public init(
         apiKeyProvider: @escaping @Sendable () -> String?,
         transport: HTTPTransport = URLSessionTransport(),
-        retryDelays: [TimeInterval] = FishDrama3Annotator.defaultRetryDelays
+        retryDelays: [TimeInterval] = FishDrama3Annotator.defaultRetryDelays,
+        onGeminiRequest: @escaping @Sendable () async -> Void = {}
     ) {
         self.apiKeyProvider = apiKeyProvider
         self.transport = transport
         self.retryDelays = retryDelays
+        self.onGeminiRequest = onGeminiRequest
     }
 
     public init(
         keys: APIKeyStore?,
         transport: HTTPTransport = URLSessionTransport(),
-        retryDelays: [TimeInterval] = FishDrama3Annotator.defaultRetryDelays
+        retryDelays: [TimeInterval] = FishDrama3Annotator.defaultRetryDelays,
+        onGeminiRequest: @escaping @Sendable () async -> Void = {}
     ) {
         self.apiKeyProvider = { keys?.load() }
         self.transport = transport
         self.retryDelays = retryDelays
+        self.onGeminiRequest = onGeminiRequest
     }
 
     /// Annotates one chunk (one or more paragraphs) using Gemini, verifying verbatim spoken words
@@ -324,6 +330,7 @@ public struct FishDrama3Annotator: Sendable {
         while true {
             try Task.checkCancellation()
             do {
+                await onGeminiRequest()
                 let (data, resp) = try await transport.send(req)
                 guard (200..<300).contains(resp.statusCode) else {
                     let detail = Self.geminiErrorMessage(from: data)
@@ -426,16 +433,18 @@ public struct FishDrama3Annotator: Sendable {
     /// Annotates every chunk of an article with one Codex call. Each chunk keeps the word-for-word check; only the
     /// chunks that fail it are sent again (one call each, with the strict addendum), and a chunk that fails again, or
     /// whose retry errors, falls back to its clean text. Throws a `CodexBridgeError` only when the first call fails,
-    /// so the caller can fall back to Gemini.
+    /// so the caller can fall back to Gemini. Every request is reported to `reporter` as it finishes.
     public static func annotateArticleWithCodex(
         chunks: [(index: Int, text: String)],
-        bridge: CodexBridgeClient
+        bridge: CodexBridgeClient,
+        reporter: CodexBridgeReporter = CodexBridgeReporting.none
     ) async throws -> [FishDrama3ParagraphResult] {
         let work = chunks.map { (index: $0.index, text: $0.text, clean: stripMarkdownEmphasis($0.text)) }
         let toSend = work.filter { !$0.clean.isEmpty }
         var replies: [String] = []
         if !toSend.isEmpty {
-            replies = try await codexChunks(toSend.map(\.text), instructions: codexArticleInstructions, bridge: bridge)
+            replies = try await codexChunks(toSend.map(\.text), instructions: codexArticleInstructions,
+                                            bridge: bridge, reporter: reporter)
         }
         // A reply with the wrong number of chunks can't be matched up: every chunk goes to the retry.
         let aligned = replies.count == toSend.count
@@ -461,7 +470,7 @@ public struct FishDrama3Annotator: Sendable {
             var reason = aligned ? failureReason(first) : "chunk_count_mismatch"
             if let retry = try? await codexChunks([w.text],
                                                   instructions: codexArticleInstructions + "\n\n" + strictRetryAddendum,
-                                                  bridge: bridge).first {
+                                                  bridge: bridge, reporter: reporter).first {
                 if let ok = verified(retry, clean: w.clean) {
                     results.append(FishDrama3ParagraphResult(index: w.index, sourceText: w.text, cleanText: w.clean,
                                                              annotatedText: ok, synthesisText: ok,
@@ -479,12 +488,24 @@ public struct FishDrama3Annotator: Sendable {
         return results
     }
 
-    private static func codexChunks(_ texts: [String], instructions: String, bridge: CodexBridgeClient) async throws -> [String] {
+    /// One Codex request. Reports it as succeeded only when the reply holds one string per chunk sent.
+    private static func codexChunks(_ texts: [String], instructions: String, bridge: CodexBridgeClient,
+                                    reporter: CodexBridgeReporter) async throws -> [String] {
         let input = String(decoding: try JSONSerialization.data(withJSONObject: ["chunks": texts]), as: UTF8.self)
-        let reply = try await bridge.text(instructions: instructions, input: input, effort: "low",
+        let reply: String
+        do {
+            reply = try await bridge.text(instructions: instructions, input: input, effort: "low",
                                           schema: codexSchema, timeout: codexArticleTimeout)
+        } catch let e as CodexBridgeError {
+            await reporter(.codex(succeeded: false, reachable: !e.isUnreachable))
+            throw e
+        }
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(reply.utf8))) as? [String: Any],
-              let chunks = obj["chunks"] as? [Any] else { return [] }
+              let chunks = obj["chunks"] as? [Any] else {
+            await reporter(.codex(succeeded: false, reachable: true))
+            return []
+        }
+        await reporter(.codex(succeeded: chunks.count == texts.count, reachable: true))
         return chunks.map { ($0 as? String) ?? "" }
     }
 
