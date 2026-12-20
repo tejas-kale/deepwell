@@ -48,7 +48,11 @@ final class AppModel {
     let transcription: TranscriptionController
     let magazines: MagazineController
     let kindle = KindleController()
-    let localNarration = LocalNarrationQueue(workerURLString: { Preferences.shared.localFishWorkerURL })
+    let localNarration = LocalNarrationQueue(
+        workerURLString: { Preferences.shared.localFishWorkerURL },
+        geminiKeys: GeminiAccount.shared.keys,
+        annotatorModelID: { Preferences.shared.localFishAnnotatorModel }
+    )
 
     init() {
         MacKeys.migrate()   // ticket 16: before any controller reads a key

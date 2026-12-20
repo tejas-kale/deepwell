@@ -21,6 +21,7 @@ final class Preferences {
     private static let menuKey = "menu.settings"
     private static let nudgeKey = "nudge.settings"
     private static let localFishWorkerURLKey = "narration.localFishWorkerURL"
+    private static let localFishAnnotatorModelKey = "narration.localFishAnnotatorModel"
 
     private let synced: SyncedSettingsStore
     @ObservationIgnored private nonisolated(unsafe) var activeObserver: NSObjectProtocol?
@@ -53,6 +54,11 @@ final class Preferences {
         didSet { UserDefaults.standard.set(localFishWorkerURL, forKey: Self.localFishWorkerURLKey) }
     }
 
+    /// Gemini model ID used by Deepwell to annotate paragraphs with Fish Audio Drama 3 inline cues.
+    var localFishAnnotatorModel: String {
+        didSet { UserDefaults.standard.set(localFishAnnotatorModel, forKey: Self.localFishAnnotatorModelKey) }
+    }
+
     private init() {
         let d = UserDefaults.standard
         synced = SyncedSettingsStore()
@@ -60,6 +66,7 @@ final class Preferences {
         menu = d.data(forKey: Self.menuKey).flatMap { try? JSONDecoder().decode(MenuSettings.self, from: $0) } ?? MenuSettings()
         nudge = d.data(forKey: Self.nudgeKey).flatMap { try? JSONDecoder().decode(NudgeSettings.self, from: $0) } ?? NudgeSettings()
         localFishWorkerURL = d.string(forKey: Self.localFishWorkerURLKey) ?? LocalFishNarration.defaultWorkerURL
+        localFishAnnotatorModel = d.string(forKey: Self.localFishAnnotatorModelKey) ?? LocalFishNarration.defaultAnnotatorModel
         mirrorFocusSizing()
         mirrorNudge()   // the Mac is the only writer of the nudge settings: its values win over the store's
         activeObserver = NotificationCenter.default.addObserver(

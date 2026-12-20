@@ -182,6 +182,7 @@ struct LibraryView: View {
                         index: model.index,
                         initialAnnotationTarget: pendingAnnotationTarget,
                         annotationsRevision: model.annotationsRevision,
+                        localNarration: localNarration,
                         onGenerateLocalAudio: { item, body, url in
                             onGenerateLocalAudioForItem(item, body, url)
                         },

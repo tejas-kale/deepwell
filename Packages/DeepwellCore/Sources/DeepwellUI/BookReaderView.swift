@@ -56,6 +56,7 @@ public struct BookReaderView: View {
     let hasSpeechKey: Bool
     let listenTrigger: Int
 #if os(macOS)
+    let localNarrationQueue: LocalNarrationQueue?
     /// `(chapterTitle, displayTitle, chapterBody, folder)`
     let onGenerateLocalAudio: ((String, String, String, URL) -> Void)?
 #endif
@@ -76,6 +77,7 @@ public struct BookReaderView: View {
                 makeNarrationSession: ((String, String, URL) -> NarrationSession)? = nil,
                 hasSpeechKey: Bool = true,
                 listenTrigger: Int = 0,
+                localNarrationQueue: LocalNarrationQueue? = nil,
                 onGenerateLocalAudio: ((String, String, String, URL) -> Void)? = nil,
                 onChanged: @escaping () -> Void) {
         self.url = url
@@ -86,6 +88,7 @@ public struct BookReaderView: View {
         self.hasSpeechKey = hasSpeechKey
         self.listenTrigger = listenTrigger
 #if os(macOS)
+        self.localNarrationQueue = localNarrationQueue
         self.onGenerateLocalAudio = onGenerateLocalAudio
 #endif
         _session = State(initialValue: BookReadingSession(item: item, url: url, onChanged: onChanged))
@@ -198,21 +201,42 @@ public struct BookReaderView: View {
     }
 
 #if os(macOS)
+    private var currentChapterNarrationFolder: URL? {
+        let chapters = session.item.bookChapters
+        guard chapters.indices.contains(start.chapter) else { return nil }
+        return NarrationSession.folder(forBookChapter: chapters[start.chapter], itemFile: url)
+    }
+
+    @ViewBuilder
     private var generateLocalAudioButton: some View {
-        Button {
-            let chapters = session.item.bookChapters
-            guard let onGenerateLocalAudio,
-                  chapters.indices.contains(start.chapter),
-                  loadedChapterIndex == start.chapter,
-                  let chapterBody = loadedChapterBody,
-                  let folder = NarrationSession.folder(forBookChapter: chapters[start.chapter], itemFile: url) else { return }
-            let chapter = chapters[start.chapter]
-            onGenerateLocalAudio(chapter.title, "\(session.item.title): \(chapter.title)", chapterBody, folder)
-        } label: {
-            Label("Generate Local Audio", systemImage: "waveform.badge.plus")
+        let isChapterReady = loadedChapterIndex == start.chapter && loadedChapterBody != nil
+        if let localNarrationQueue {
+            LocalNarrationToolbarButton(
+                queue: localNarrationQueue,
+                folder: currentChapterNarrationFolder,
+                subject: "chapter",
+                disabled: !isChapterReady
+            ) {
+                triggerGenerateLocalAudio()
+            }
+        } else {
+            Button { triggerGenerateLocalAudio() } label: {
+                Label("Generate Local Audio", systemImage: "waveform.badge.plus")
+            }
+            .disabled(!isChapterReady)
+            .help("Generate local Fish Audio narration for this chapter")
         }
-        .disabled(loadedChapterIndex != start.chapter || loadedChapterBody == nil)
-        .help("Generate local Fish Audio narration for this chapter")
+    }
+
+    private func triggerGenerateLocalAudio() {
+        let chapters = session.item.bookChapters
+        guard let onGenerateLocalAudio,
+              chapters.indices.contains(start.chapter),
+              loadedChapterIndex == start.chapter,
+              let chapterBody = loadedChapterBody,
+              let folder = NarrationSession.folder(forBookChapter: chapters[start.chapter], itemFile: url) else { return }
+        let chapter = chapters[start.chapter]
+        onGenerateLocalAudio(chapter.title, "\(session.item.title): \(chapter.title)", chapterBody, folder)
     }
 #endif
 

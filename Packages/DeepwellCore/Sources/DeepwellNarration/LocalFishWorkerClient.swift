@@ -6,7 +6,6 @@ public struct LocalWorkerHealth: Codable, Equatable, Sendable {
     public var status: String
     public var ready: Bool
     public var modelID: String?
-    public var annotatorModelID: String?
     public var mlxAudioAvailable: Bool
     public var ffmpegAvailable: Bool
     public var referenceClipReady: Bool
@@ -17,19 +16,24 @@ public struct LocalWorkerHealth: Codable, Equatable, Sendable {
         case status
         case ready
         case modelID = "model_id"
-        case annotatorModelID = "annotator_model_id"
+        case fishModelID = "fish_model_id"
         case mlxAudioAvailable = "mlx_audio_available"
         case ffmpegAvailable = "ffmpeg_available"
         case referenceClipReady = "reference_clip_ready"
+        case referenceClip = "reference_clip"
         case busy
+        case jobRunning = "job_running"
         case activeJobID = "active_job_id"
+    }
+
+    private struct ReferenceClipStatus: Decodable {
+        var ready: Bool?
     }
 
     public init(
         status: String = "ok",
         ready: Bool = true,
         modelID: String? = nil,
-        annotatorModelID: String? = nil,
         mlxAudioAvailable: Bool = true,
         ffmpegAvailable: Bool = true,
         referenceClipReady: Bool = true,
@@ -39,7 +43,6 @@ public struct LocalWorkerHealth: Codable, Equatable, Sendable {
         self.status = status
         self.ready = ready
         self.modelID = modelID
-        self.annotatorModelID = annotatorModelID
         self.mlxAudioAvailable = mlxAudioAvailable
         self.ffmpegAvailable = ffmpegAvailable
         self.referenceClipReady = referenceClipReady
@@ -51,17 +54,34 @@ public struct LocalWorkerHealth: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "ok"
         ready = try c.decodeIfPresent(Bool.self, forKey: .ready) ?? (status == "ok")
-        modelID = try c.decodeIfPresent(String.self, forKey: .modelID)
-        annotatorModelID = try c.decodeIfPresent(String.self, forKey: .annotatorModelID)
+        modelID = try c.decodeIfPresent(String.self, forKey: .fishModelID)
+            ?? (try c.decodeIfPresent(String.self, forKey: .modelID))
         mlxAudioAvailable = try c.decodeIfPresent(Bool.self, forKey: .mlxAudioAvailable) ?? false
         ffmpegAvailable = try c.decodeIfPresent(Bool.self, forKey: .ffmpegAvailable) ?? false
-        referenceClipReady = try c.decodeIfPresent(Bool.self, forKey: .referenceClipReady) ?? false
-        busy = try c.decodeIfPresent(Bool.self, forKey: .busy) ?? false
+        let nestedRef = try c.decodeIfPresent(ReferenceClipStatus.self, forKey: .referenceClip)
+        referenceClipReady = try c.decodeIfPresent(Bool.self, forKey: .referenceClipReady)
+            ?? nestedRef?.ready
+            ?? false
+        busy = try c.decodeIfPresent(Bool.self, forKey: .jobRunning)
+            ?? (try c.decodeIfPresent(Bool.self, forKey: .busy))
+            ?? false
         activeJobID = try c.decodeIfPresent(String.self, forKey: .activeJobID)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(status, forKey: .status)
+        try c.encode(ready, forKey: .ready)
+        try c.encodeIfPresent(modelID, forKey: .fishModelID)
+        try c.encode(mlxAudioAvailable, forKey: .mlxAudioAvailable)
+        try c.encode(ffmpegAvailable, forKey: .ffmpegAvailable)
+        try c.encode(referenceClipReady, forKey: .referenceClipReady)
+        try c.encode(busy, forKey: .jobRunning)
+        try c.encodeIfPresent(activeJobID, forKey: .activeJobID)
     }
 }
 
-/// Job status snapshot reported by `GET /jobs/{job_id}`.
+/// Job status snapshot reported by `GET /jobs/{job_id}` from the synthesis-only worker.
 public struct LocalWorkerJobStatus: Codable, Equatable, Sendable {
     public var jobID: String
     public var status: String
@@ -70,32 +90,58 @@ public struct LocalWorkerJobStatus: Codable, Equatable, Sendable {
     public var error: String?
     public var audioURL: String?
     public var audioFormat: String?
-    public var annotationURL: String?
-    public var annotation: LocalWorkerAnnotationPayload?
+    public var fishSettings: [String: JSONValue]
 
     enum CodingKeys: String, CodingKey {
         case jobID = "job_id"
         case status
+        case state
         case completedParagraphs = "completed_paragraphs"
         case totalParagraphs = "total_paragraphs"
         case error
+        case audio
         case audioURL = "audio_url"
         case audioFormat = "audio_format"
-        case annotationURL = "annotation_url"
-        case annotation
+        case fishSettings = "fish_settings"
+    }
+
+    private struct AudioInfo: Decodable {
+        var downloadURL: String?
+        var codec: String?
+
+        enum CodingKeys: String, CodingKey {
+            case downloadURL = "download_url"
+            case codec
+        }
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         jobID = try c.decodeIfPresent(String.self, forKey: .jobID) ?? ""
-        status = try c.decode(String.self, forKey: .status)
+        if let state = try c.decodeIfPresent(String.self, forKey: .state) {
+            status = state
+        } else {
+            status = try c.decode(String.self, forKey: .status)
+        }
         completedParagraphs = try c.decodeIfPresent(Int.self, forKey: .completedParagraphs) ?? 0
         totalParagraphs = try c.decodeIfPresent(Int.self, forKey: .totalParagraphs) ?? 0
         error = try c.decodeIfPresent(String.self, forKey: .error)
-        audioURL = try c.decodeIfPresent(String.self, forKey: .audioURL)
-        audioFormat = try c.decodeIfPresent(String.self, forKey: .audioFormat)
-        annotationURL = try c.decodeIfPresent(String.self, forKey: .annotationURL)
-        annotation = try c.decodeIfPresent(LocalWorkerAnnotationPayload.self, forKey: .annotation)
+        let audio = try c.decodeIfPresent(AudioInfo.self, forKey: .audio)
+        audioURL = try c.decodeIfPresent(String.self, forKey: .audioURL) ?? audio?.downloadURL
+        audioFormat = try c.decodeIfPresent(String.self, forKey: .audioFormat) ?? audio?.codec
+        fishSettings = try c.decodeIfPresent([String: JSONValue].self, forKey: .fishSettings) ?? [:]
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(jobID, forKey: .jobID)
+        try c.encode(status, forKey: .state)
+        try c.encode(completedParagraphs, forKey: .completedParagraphs)
+        try c.encode(totalParagraphs, forKey: .totalParagraphs)
+        try c.encodeIfPresent(error, forKey: .error)
+        try c.encodeIfPresent(audioURL, forKey: .audioURL)
+        try c.encodeIfPresent(audioFormat, forKey: .audioFormat)
+        try c.encode(fishSettings, forKey: .fishSettings)
     }
 }
 
@@ -258,20 +304,6 @@ public struct LocalFishWorkerClient: Sendable {
             fallbackFormat: fallbackFormat
         )
         return (data, ext)
-    }
-
-    public func downloadAnnotation(jobID: String, annotationURL: String?) async throws -> LocalWorkerAnnotationPayload {
-        let encoded = jobID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? jobID
-        let url = try resolve(pathOrURL: annotationURL) ?? endpoint("jobs/\(encoded)/annotation")
-        var req = URLRequest(url: url, timeoutInterval: 30)
-        req.httpMethod = "GET"
-        let (data, resp) = try await send(req)
-        try ensureOK(resp, data: data)
-        do {
-            return try JSONDecoder().decode(LocalWorkerAnnotationPayload.self, from: data)
-        } catch {
-            throw LocalWorkerError.badResponse("invalid annotation JSON")
-        }
     }
 
     public func cancelJob(jobID: String) async {
