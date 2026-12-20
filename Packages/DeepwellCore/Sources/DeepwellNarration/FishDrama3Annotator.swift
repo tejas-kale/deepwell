@@ -348,8 +348,6 @@ public struct FishDrama3Annotator: Sendable {
         switch error {
         case TaggingError.network:
             return true
-        case TaggingError.api(let status, _):
-            return status == 429 || (500...599).contains(status)
         case LocalWorkerError.http(let status, _):
             return status == 429 || (500...599).contains(status)
         default:

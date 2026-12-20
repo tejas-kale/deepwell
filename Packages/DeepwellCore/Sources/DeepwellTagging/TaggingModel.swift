@@ -40,7 +40,7 @@ public enum TaggingError: Error, Equatable, LocalizedError {
     private static func sanitise(_ raw: String) -> String {
         var cleaned = raw.replacingOccurrences(of: #"[\x00-\x1f\x7f]+"#, with: " ", options: .regularExpression)
         cleaned = cleaned.replacingOccurrences(of: #"(?i)([?&]key=)[^&\s]+"#, with: "$1[redacted]", options: .regularExpression)
-        cleaned = cleaned.replacingOccurrences(of: #"sk-ant-[A-Za-z0-9_-]{8,}"#, with: "[redacted]", options: .regularExpression)
+        cleaned = cleaned.replacingOccurrences(of: #"sk-[A-Za-z0-9_-]{12,}"#, with: "[redacted]", options: .regularExpression)
         cleaned = cleaned.replacingOccurrences(of: #"AIza[A-Za-z0-9_-]{16,}"#, with: "[redacted]", options: .regularExpression)
         cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         return String(cleaned.prefix(200))
