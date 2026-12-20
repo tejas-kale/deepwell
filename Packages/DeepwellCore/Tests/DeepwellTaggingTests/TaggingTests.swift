@@ -299,14 +299,16 @@ final class TaggingErrorLocalizedErrorTests: XCTestCase {
         let cases: [(TaggingError, [String])] = [
             (.missingAPIKey, ["API key", "Settings"]),
             (.network("The request timed out."), ["Network error", "timed out"]),
+            (.network("The Internet connection appears to be offline."), ["Network error", "offline"]),
             (.network(""), ["Network error"]),
-            (.api(status: 503, message: "Service unavailable"), ["503", "Service unavailable"]),
-            (.api(status: 429, message: ""), ["429"]),
+            (.api(status: 401, message: "invalid x-api-key"), ["401", "API key"]),
+            (.api(status: 429, message: ""), ["429", "rate limit"]),
+            (.api(status: 503, message: "Service unavailable"), ["503", "unavailable"]),
             (.malformedResponse, ["Unreadable", "response"]),
             (.noTags, ["no usable tags"]),
             (.incomplete(stopReason: "max_tokens"), ["cut off"]),
             (.incomplete(stopReason: "refusal"), ["declined"]),
-            (.incomplete(stopReason: "content_filter"), ["content_filter"]),
+            (.incomplete(stopReason: "content_filter"), ["stopped before finishing"]),
         ]
 
         for (error, expectedSubstrings) in cases {
@@ -325,22 +327,34 @@ final class TaggingErrorLocalizedErrorTests: XCTestCase {
                     "Expected '\(description)' to contain '\(substring)' for \(error)"
                 )
             }
+            XCTAssertEqual(TaggingService.describe(error), description)
         }
     }
 
-    func testLocalizedDescriptionStripsControlCharactersRedactsKeysAndTruncatesLongMessages() {
-        let longBody = String(repeating: "article prose ", count: 40)
-        let networkDesc = (TaggingError.network("bad\n\tresponse https://example.com?key=secret123 \(longBody)") as Error).localizedDescription
-        XCTAssertFalse(networkDesc.contains("\n"))
-        XCTAssertFalse(networkDesc.contains("\t"))
-        XCTAssertFalse(networkDesc.contains("secret123"))
-        XCTAssertLessThanOrEqual(networkDesc.count, 260)
+    func testLocalizedDescriptionNeverLeaksArticleTextOrAPIKeys() {
+        let articleExcerpt = "Private article prose about quarterly revenue"
+        let customSecret = "unrecognised_provider_secret_987654"
+        let payloads: [TaggingError] = [
+            .network("bad\n\tresponse https://example.com?key=secret123 \(customSecret) \(articleExcerpt)"),
+            .api(
+                status: 500,
+                message: "error sk-ant-api03-verysecretkey AIzaSyDummySecretKey123456 Bearer \(customSecret)\r\n\(articleExcerpt)"
+            ),
+            .incomplete(stopReason: "unexpected \(customSecret) \(articleExcerpt)"),
+        ]
 
-        let apiDesc = (TaggingError.api(status: 500, message: "error sk-ant-api03-verysecretkey AIzaSyDummySecretKey123456\r\n\(longBody)") as Error).localizedDescription
-        XCTAssertFalse(apiDesc.contains("\r"))
-        XCTAssertFalse(apiDesc.contains("\n"))
-        XCTAssertFalse(apiDesc.contains("verysecretkey"))
-        XCTAssertFalse(apiDesc.contains("DummySecretKey"))
-        XCTAssertLessThanOrEqual(apiDesc.count, 260)
+        for error in payloads {
+            let description = (error as Error).localizedDescription
+            XCTAssertFalse(description.contains("\r"))
+            XCTAssertFalse(description.contains("\n"))
+            XCTAssertFalse(description.contains("\t"))
+            XCTAssertFalse(description.contains("secret123"))
+            XCTAssertFalse(description.contains("verysecretkey"))
+            XCTAssertFalse(description.contains("DummySecretKey"))
+            XCTAssertFalse(description.contains(customSecret))
+            XCTAssertFalse(description.contains(articleExcerpt))
+            XCTAssertFalse(description.contains("article prose"))
+            XCTAssertEqual(TaggingService.describe(error), description)
+        }
     }
 }
