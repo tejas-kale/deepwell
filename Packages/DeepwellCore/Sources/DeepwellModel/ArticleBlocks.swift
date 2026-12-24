@@ -400,7 +400,8 @@ public enum ArticleCleaner {
                 if text.isEmpty, let credit { out.append(.caption("Photo: \(credit)")); continue }
                 let localImage = precedingImage.isFileURL || precedingImage.scheme == nil
                 let creditedImage = credit != nil || text.lowercased().hasPrefix("photo by ")
-                if id == nil, (localImage || creditedImage) && !text.isEmpty && text.count < 400 && !isBoilerplate(text) {
+                if id == nil, !text.isEmpty, !isBoilerplate(text),
+                   ((localImage || creditedImage) && text.count < 400) || isWebImageCaption(text) {
                     out.append(.caption(credit.map { "\(text) (\($0))" } ?? text)); continue
                 }
             }
@@ -408,6 +409,39 @@ public enum ArticleCleaner {
             out.append(.paragraph(text, id: id))
         }
         return out
+    }
+
+    /// Recognises web image captions immediately following an `.image` block:
+    /// - whole paragraph wrapped in italics (`*...*` or `_..._`, under 400 plain-text chars), or
+    /// - short plain-text caption (<= 200 plain-text chars) with no terminal punctuation (`.!?`)
+    ///   or with spatial/source cues (`left`, `right`, `source`, `credit`, `photo`, `figure`, `chart`,
+    ///   `diagram`, `screenshot`, etc.).
+    static func isWebImageCaption(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain = ArticleBlocks.plainText(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !plain.isEmpty, plain.count < 400 else { return false }
+        if isWrappedInItalics(trimmed) { return true }
+        guard plain.count <= 200 else { return false }
+        let strippedEnd = plain.trimmingCharacters(in: CharacterSet(charactersIn: "\"'”’)]»").union(.whitespaces))
+        if let last = strippedEnd.last, !".!?".contains(last) {
+            return true
+        }
+        return plain.firstMatch(of: #/(?i)\b(?:left|right|top|bottom|above|below|source|credit|photo|figure|chart|diagram|screenshot|pictured)\b|\bfig\./#) != nil
+    }
+
+    private static func isWrappedInItalics(_ s: String) -> Bool {
+        let singleStar = s.hasPrefix("*") && s.hasSuffix("*") && !s.hasPrefix("**") && !s.hasSuffix("**") && s.count > 2
+        let singleUnderscore = s.hasPrefix("_") && s.hasSuffix("_") && !s.hasPrefix("__") && !s.hasSuffix("__") && s.count > 2
+        guard singleStar || singleUnderscore else { return false }
+        let attr = ArticleBlocks.attributed(s)
+        var sawContent = false
+        for run in attr.runs {
+            let chunk = String(attr[run.range].characters)
+            if chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+            sawContent = true
+            guard run.inlinePresentationIntent?.contains(.emphasized) == true else { return false }
+        }
+        return sawContent
     }
 
     /// "Caption.Credit...Jim Wilson/The New York Times" -> ("Caption.", "Jim Wilson/The New York Times").

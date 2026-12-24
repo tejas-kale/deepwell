@@ -212,6 +212,83 @@ final class ArticleRenderingTests: XCTestCase {
         ])
     }
 
+    func testWebImageCaptionsAreParsedForItalicAndShortPlainTextCaptions() {
+        // All 10 image + caption pairs from the Pragmatic Engineer Anthropic article, plus edge cases.
+        let markdown = """
+        ![](https://substackcdn.com/image/1.png)
+
+        Inside Anthropic’s HQ (left). AI development milestones framed on the wall (right)
+
+        ![](https://substackcdn.com/image/2.jpeg)
+
+        *With Katelyn Lesse, at Anthropic*
+
+        ![](https://substackcdn.com/image/3.png)
+
+        *Where Claude Platform sits inside of Anthropic*
+
+        ![](https://substackcdn.com/image/4.png)
+
+        *High-level architecture of Claude Managed Agents after the re-architecture*
+
+        ![](https://substackcdn.com/image/5.png)
+
+        *Adding credentials the harness never sees*
+
+        ![](https://substackcdn.com/image/6.jpeg)
+
+        *With Jarred Sumner (left), creator of Bun*
+
+        ![](https://substackcdn.com/image/7.png)
+
+        Implementation of the Rust rewrite took far less time than fixing it up, then validating that it works as expected
+
+        ![](https://substackcdn.com/image/8.png)
+
+        *Claude talking to Claude. Source: [Bun](https://github.com/oven-sh/bun/pull/34144)*
+
+        ![](https://substackcdn.com/image/9.jpeg)
+
+        Thariq Shihipar (left) and me
+
+        ![](https://substackcdn.com/image/10.png)
+
+        *Publicly traded companies ranked by revenue-per-employee generated. Source: [TrueUp](https://www.trueup.io/revenue-per-employee)*
+
+        ![](https://example.test/underscored.png)
+
+        _Underscored italic caption._
+
+        ![](https://example.test/spatial-period.png)
+
+        Figure 2 shows latency across regions.
+
+        ![](https://example.test/bold-not-caption.png)
+
+        **Bold opening sentence.**
+
+        ![](https://example.test/partial-italic-not-caption.png)
+
+        *First* and *last* words are italicised, not the whole paragraph.
+        """
+
+        let blocks = ArticleBlocks.blocks(for: markdown)
+        let captions = blocks.compactMap { block -> String? in
+            if case .caption(let text) = block { return text }
+            return nil
+        }
+        let paragraphs = blocks.compactMap { block -> String? in
+            if case .paragraph(let text, _) = block { return text }
+            return nil
+        }
+
+        XCTAssertEqual(captions.count, 12, "Expected all 10 Anthropic captions plus underscore and Figure caption; got \(captions)")
+        XCTAssertEqual(paragraphs, [
+            "**Bold opening sentence.**",
+            "*First* and *last* words are italicised, not the whole paragraph.",
+        ])
+    }
+
     func testIndentedFencedCodeBlocksPreserveRelativeIndentationAndIgnoreListMarkers() {
         let markdown = """
         - Semantic Layer (deterministic, SQL-compilable)
