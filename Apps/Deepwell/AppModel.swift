@@ -69,7 +69,11 @@ final class AppModel {
                     await MainActor.run { status.notice = "Annotated audio cues \(phrase)." }
                 }
             },
-            shouldTryCodex: { status.state != .notRunning }
+            shouldTryCodex: { status.state != .notRunning },
+            imageNarrationPipeline: ImageNarrationPipeline(
+                gate: LiteRTImageGateClassifier(),
+                narrator: GeminiDiagramNarrator(keys: GeminiAccount.shared.keys)
+            )
         )
         tagging = TaggingController(library: folderStore, codex: codex)
         let taggingKeys = tagging

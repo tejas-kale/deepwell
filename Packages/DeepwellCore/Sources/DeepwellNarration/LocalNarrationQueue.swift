@@ -27,14 +27,16 @@ public struct LocalNarrationJobRequest: Identifiable, Equatable, Sendable {
         item: Item,
         body: String,
         folder: URL,
-        pronunciations: [String: String]
+        pronunciations: [String: String],
+        imageNarrations: [String: String] = [:]
     ) -> LocalNarrationJobRequest {
         let script = NarrationScript.build(
             item: item,
             body: body,
             pronunciations: pronunciations,
             model: LocalFishNarration.defaultModel,
-            voice: LocalFishNarration.defaultVoice
+            voice: LocalFishNarration.defaultVoice,
+            imageNarrations: imageNarrations
         )
         return LocalNarrationJobRequest(id: id, itemID: item.id, title: item.title, folder: folder, script: script)
     }
@@ -48,14 +50,16 @@ public struct LocalNarrationJobRequest: Identifiable, Equatable, Sendable {
         displayTitle: String? = nil,
         chapterBody: String,
         folder: URL,
-        pronunciations: [String: String]
+        pronunciations: [String: String],
+        imageNarrations: [String: String] = [:]
     ) -> LocalNarrationJobRequest {
         let script = NarrationScript.buildChapter(
             title: chapterTitle,
             body: chapterBody,
             pronunciations: pronunciations,
             model: LocalFishNarration.defaultModel,
-            voice: LocalFishNarration.defaultVoice
+            voice: LocalFishNarration.defaultVoice,
+            imageNarrations: imageNarrations
         )
         return LocalNarrationJobRequest(
             id: id,
@@ -282,6 +286,7 @@ public final class LocalNarrationQueue {
     /// False when the bridge is known to be down: the job then skips the Codex request and goes straight to Gemini
     /// (or clean text without a Gemini key), so the paused state makes no model request.
     private let shouldTryCodex: () -> Bool
+    private let imageNarrationPipeline: ImageNarrationPipeline?
     private let pollInterval: TimeInterval
     private let durationOf: (URL) -> TimeInterval?
     private let now: () -> Date
@@ -297,6 +302,7 @@ public final class LocalNarrationQueue {
         codexBridge: CodexBridgeClient? = nil,
         bridgeReporter: @escaping CodexBridgeReporter = CodexBridgeReporting.none,
         shouldTryCodex: @escaping () -> Bool = { true },
+        imageNarrationPipeline: ImageNarrationPipeline? = nil,
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -312,6 +318,7 @@ public final class LocalNarrationQueue {
         self.codexBridge = codexBridge
         self.bridgeReporter = bridgeReporter
         self.shouldTryCodex = shouldTryCodex
+        self.imageNarrationPipeline = imageNarrationPipeline
         self.pollInterval = pollInterval
         self.durationOf = durationOf
         self.now = now
@@ -328,6 +335,7 @@ public final class LocalNarrationQueue {
         codexBridge: CodexBridgeClient? = nil,
         bridgeReporter: @escaping CodexBridgeReporter = CodexBridgeReporting.none,
         shouldTryCodex: @escaping () -> Bool = { true },
+        imageNarrationPipeline: ImageNarrationPipeline? = nil,
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -343,6 +351,7 @@ public final class LocalNarrationQueue {
         self.codexBridge = codexBridge
         self.bridgeReporter = bridgeReporter
         self.shouldTryCodex = shouldTryCodex
+        self.imageNarrationPipeline = imageNarrationPipeline
         self.pollInterval = pollInterval
         self.durationOf = durationOf
         self.now = now
@@ -754,12 +763,47 @@ public final class LocalNarrationQueue {
                 }.value
                 try Task.checkCancellation()
                 guard !cancelledIDs.contains(id) else { return }
-                request = .article(id: id, item: doc.item, body: doc.body, folder: folder, pronunciations: pronunciations)
+                let imageNarrations: [String: String]
+                if let pipeline = imageNarrationPipeline {
+                    let blocks = ArticleBlocks.blocks(for: doc.body, title: doc.item.title)
+                    imageNarrations = await pipeline.prepareNarrations(
+                        for: blocks,
+                        folder: folder,
+                        imageBase: itemURL.deletingLastPathComponent(),
+                        now: now()
+                    )
+                } else {
+                    imageNarrations = ImageNarrationSidecar.load(from: folder)?.spokenNarrations ?? [:]
+                }
+                try Task.checkCancellation()
+                guard !cancelledIDs.contains(id) else { return }
+                request = .article(
+                    id: id,
+                    item: doc.item,
+                    body: doc.body,
+                    folder: folder,
+                    pronunciations: pronunciations,
+                    imageNarrations: imageNarrations
+                )
             case .bookChapterFile(let itemID, let chapterTitle, let displayTitle, let chapterURL, let folder, let pronunciations):
                 let body = try await Task.detached { () throws -> String in
                     try await ICloudPlaceholder.ensureLocal(chapterURL)
                     return try String(contentsOf: chapterURL, encoding: .utf8)
                 }.value
+                try Task.checkCancellation()
+                guard !cancelledIDs.contains(id) else { return }
+                let imageNarrations: [String: String]
+                if let pipeline = imageNarrationPipeline {
+                    let blocks = ArticleBlocks.blocks(for: body, title: chapterTitle)
+                    imageNarrations = await pipeline.prepareNarrations(
+                        for: blocks,
+                        folder: folder,
+                        imageBase: chapterURL.deletingLastPathComponent(),
+                        now: now()
+                    )
+                } else {
+                    imageNarrations = ImageNarrationSidecar.load(from: folder)?.spokenNarrations ?? [:]
+                }
                 try Task.checkCancellation()
                 guard !cancelledIDs.contains(id) else { return }
                 request = .chapter(
@@ -769,7 +813,8 @@ public final class LocalNarrationQueue {
                     displayTitle: displayTitle,
                     chapterBody: body,
                     folder: folder,
-                    pronunciations: pronunciations
+                    pronunciations: pronunciations,
+                    imageNarrations: imageNarrations
                 )
             case .bookFile(_, let title, let itemURL, let pronunciations):
                 let doc = try await Task.detached { () throws -> ItemDocument in
@@ -1057,7 +1102,10 @@ public final class LocalNarrationQueue {
 
                 updateState(id: request.id, state: .synthesising(completed: completedCount, total: totalChunks))
 
-                let synthesisText = currentAnnotation.synthesisText
+                let synthesisText = QuoteCueAudio.fishSynthesisText(
+                    for: currentAnnotation.synthesisText,
+                    isQuote: request.script.chunks[chunkIndex].isQuote
+                )
                 let synthesisParagraphs = synthesisText
                     .components(separatedBy: "\n\n")
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

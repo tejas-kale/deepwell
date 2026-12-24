@@ -10,6 +10,14 @@ public struct WordLocation: Equatable, Hashable, Sendable {
     public init(block: Int, range: Range<Int>) { self.block = block; self.range = range }
 }
 
+/// Semantic block kind for a spoken word, used to distinguish prose, list items, blockquotes, and diagram narrations.
+public enum ScriptBlockKind: String, Codable, Equatable, Sendable {
+    case prose
+    case listItem
+    case quote
+    case imageNarration
+}
+
 /// One word of the narration. `written` is the token as displayed; `spoken` is what is sent to the voice ("" when the
 /// token is skipped, e.g. a bare URL). Intro words (title, author) have no location.
 public struct ScriptWord: Equatable, Sendable {
@@ -17,6 +25,51 @@ public struct ScriptWord: Equatable, Sendable {
     public var spoken: String
     public var location: WordLocation?
     public var sentence: Int
+    public var blockKind: ScriptBlockKind
+    var unitID: Int
+    var runID: Int?
+
+    public init(
+        written: String,
+        spoken: String,
+        location: WordLocation?,
+        sentence: Int,
+        blockKind: ScriptBlockKind = .prose
+    ) {
+        self.written = written
+        self.spoken = spoken
+        self.location = location
+        self.sentence = sentence
+        self.blockKind = blockKind
+        self.unitID = location?.block ?? -1
+        self.runID = nil
+    }
+
+    init(
+        written: String,
+        spoken: String,
+        location: WordLocation?,
+        sentence: Int,
+        blockKind: ScriptBlockKind,
+        unitID: Int,
+        runID: Int?
+    ) {
+        self.written = written
+        self.spoken = spoken
+        self.location = location
+        self.sentence = sentence
+        self.blockKind = blockKind
+        self.unitID = unitID
+        self.runID = runID
+    }
+
+    public static func == (lhs: ScriptWord, rhs: ScriptWord) -> Bool {
+        lhs.written == rhs.written
+            && lhs.spoken == rhs.spoken
+            && lhs.location == rhs.location
+            && lhs.sentence == rhs.sentence
+            && lhs.blockKind == rhs.blockKind
+    }
 }
 
 /// A run of script words narrated by one speech request.
@@ -27,6 +80,28 @@ public struct ScriptChunk: Equatable, Sendable {
     /// sha256(model, voice, text), plus the style cue for providers that get one (`SpeechClient.style(for:)`):
     /// reused while it matches, regenerated when any part changes.
     public var key: String
+    /// True when this chunk consists of blockquote text.
+    public var isQuote: Bool
+    /// True when this chunk opens a contiguous blockquote run.
+    public var entersQuote: Bool
+    /// True when this chunk closes a contiguous blockquote run.
+    public var exitsQuote: Bool
+
+    public init(
+        words: Range<Int>,
+        text: String,
+        key: String,
+        isQuote: Bool = false,
+        entersQuote: Bool = false,
+        exitsQuote: Bool = false
+    ) {
+        self.words = words
+        self.text = text
+        self.key = key
+        self.isQuote = isQuote
+        self.entersQuote = entersQuote
+        self.exitsQuote = exitsQuote
+    }
 }
 
 /// The narration of one article: the spoken words in order, their sentences, and how they are chunked.
@@ -71,16 +146,30 @@ public struct NarrationScript: Equatable, Sendable {
 
     // MARK: Building
 
-    public static func build(item: Item, body: String, pronunciations: [String: String], model: String, voice: String) -> NarrationScript {
-        var b = Builder(pronunciations: Pronouncer(pronunciations))
+    public static func build(
+        item: Item,
+        body: String,
+        pronunciations: [String: String],
+        model: String,
+        voice: String,
+        imageNarrations: [String: String] = [:]
+    ) -> NarrationScript {
+        var b = Builder(pronunciations: Pronouncer(pronunciations), imageNarrations: imageNarrations)
         b.intro(item)
         for (i, block) in ArticleBlocks.blocks(for: body, title: item.title).enumerated() { b.block(block, index: i) }
         return finish(builder: &b, model: model, voice: voice)
     }
 
     /// Builds a narration script for a single book chapter only, matching `ArticleBlocks.blocks(for: body, title: title)`.
-    public static func buildChapter(title: String, body: String, pronunciations: [String: String], model: String, voice: String) -> NarrationScript {
-        var b = Builder(pronunciations: Pronouncer(pronunciations))
+    public static func buildChapter(
+        title: String,
+        body: String,
+        pronunciations: [String: String],
+        model: String,
+        voice: String,
+        imageNarrations: [String: String] = [:]
+    ) -> NarrationScript {
+        var b = Builder(pronunciations: Pronouncer(pronunciations), imageNarrations: imageNarrations)
         b.chapterIntro(title)
         for (i, block) in ArticleBlocks.blocks(for: body, title: title).enumerated() { b.block(block, index: i) }
         return finish(builder: &b, model: model, voice: voice)
@@ -106,11 +195,7 @@ public struct NarrationScript: Equatable, Sendable {
         }
         let starts = blockStarts.isEmpty ? Self.inferredBlockStarts(for: words) : blockStarts
         let ranges = Chunker.chunks(script: self, blockStarts: starts, limits: .openRouter)
-        let rebuiltChunks = ranges.map { range in
-            let text = Chunker.text(words, range)
-            let key = Self.digest(model, voice, text)
-            return ScriptChunk(words: range, text: text, key: key)
-        }
+        let rebuiltChunks = Self.buildChunks(ranges: ranges, words: words, model: model, voice: voice, style: nil)
         return NarrationScript(words: words, sentences: sentences, chunks: rebuiltChunks, blockStarts: starts)
     }
 
@@ -151,12 +236,41 @@ public struct NarrationScript: Equatable, Sendable {
             return script.forLocalFish(model: model, voice: voice)
         }
         let style = SpeechClient.style(for: model)
-        script.chunks = Chunker.chunks(script: script, blockStarts: b.blockStarts, limits: .forModel(model)).map { range in
-            let text = Chunker.text(script.words, range)
-            let key = style.map { digest(model, voice, text, $0) } ?? digest(model, voice, text)
-            return ScriptChunk(words: range, text: text, key: key)
-        }
+        let ranges = Chunker.chunks(script: script, blockStarts: b.blockStarts, limits: .forModel(model))
+        script.chunks = buildChunks(ranges: ranges, words: script.words, model: model, voice: voice, style: style)
         return script
+    }
+
+    private static func buildChunks(
+        ranges: [Range<Int>],
+        words: [ScriptWord],
+        model: String,
+        voice: String,
+        style: String?
+    ) -> [ScriptChunk] {
+        let quoteFlags = ranges.map { range in
+            !range.isEmpty && words[range].allSatisfy { $0.blockKind == .quote }
+        }
+        let quoteRuns = ranges.map { range -> Int? in
+            guard !range.isEmpty, words[range.lowerBound].blockKind == .quote else { return nil }
+            return words[range.lowerBound].runID
+        }
+        return ranges.enumerated().map { idx, range in
+            let text = Chunker.text(words, range)
+            let key = style.map { digest(model, voice, text, $0) } ?? digest(model, voice, text)
+            let isQuote = quoteFlags[idx]
+            let thisRun = quoteRuns[idx]
+            let prevSameQuote = idx > 0 && quoteFlags[idx - 1] && quoteRuns[idx - 1] == thisRun
+            let nextSameQuote = idx + 1 < ranges.count && quoteFlags[idx + 1] && quoteRuns[idx + 1] == thisRun
+            return ScriptChunk(
+                words: range,
+                text: text,
+                key: key,
+                isQuote: isQuote,
+                entersQuote: isQuote && !prevSameQuote,
+                exitsQuote: isQuote && !nextSameQuote
+            )
+        }
     }
 
     /// Length-prefixed sha256, like readcast's `_digest`.
@@ -196,13 +310,28 @@ struct ChunkLimits: Equatable, Sendable {
 /// Builds words and sentences block by block.
 private struct Builder {
     let pronunciations: Pronouncer
+    let imageNarrations: [String: String]
     var words: [ScriptWord] = []
     var sentences: [Range<Int>] = []
     /// First word index of each spoken unit (the intro, then each block): chunks prefer to break here.
     var blockStarts: [Int] = []
     private var sentenceStart = 0
+    private var nextUnitID = 0
+    private var listCounter = 0
+    private var listRunID = 0
+    private var inQuoteRun = false
+    private var quoteRunID = 0
 
-    init(pronunciations: Pronouncer) { self.pronunciations = pronunciations }
+    init(pronunciations: Pronouncer, imageNarrations: [String: String] = [:]) {
+        self.pronunciations = pronunciations
+        self.imageNarrations = imageNarrations
+    }
+
+    private mutating func allocateUnitID() -> Int {
+        let id = nextUnitID
+        nextUnitID += 1
+        return id
+    }
 
     mutating func intro(_ item: Item) {
         var parts = [item.title.trimmingCharacters(in: .whitespacesAndNewlines)]
@@ -210,7 +339,8 @@ private struct Builder {
         let text = parts.filter { !$0.isEmpty }.map(Self.terminated).joined(separator: " ")
         guard !text.isEmpty else { return }
         blockStarts.append(words.count)
-        add(tokens: Self.tokens(text).map { ($0.0, nil) })
+        let unitID = allocateUnitID()
+        add(tokens: Self.tokens(text).map { ($0.0, nil) }, blockKind: .prose, unitID: unitID, runID: nil)
         endSentence()
     }
 
@@ -218,25 +348,71 @@ private struct Builder {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         blockStarts.append(words.count)
-        add(tokens: Self.tokens(Self.terminated(trimmed)).map { ($0.0, nil) })
+        let unitID = allocateUnitID()
+        add(tokens: Self.tokens(Self.terminated(trimmed)).map { ($0.0, nil) }, blockKind: .prose, unitID: unitID, runID: nil)
         endSentence()
     }
 
     mutating func block(_ block: ArticleBlock, index: Int) {
         let terminate: Bool
+        let blockKind: ScriptBlockKind
+        var runID: Int? = nil
+
         switch block {
-        case .heading, .bullet, .numbered: terminate = true
-        case .paragraph, .quote: terminate = false
+        case .bullet, .numbered:
+            terminate = true
+            blockKind = .listItem
+            inQuoteRun = false
+            if listCounter == 0 { listRunID += 1 }
+            listCounter += 1
+            runID = listRunID
+        case .quote:
+            terminate = false
+            blockKind = .quote
+            listCounter = 0
+            if !inQuoteRun {
+                quoteRunID += 1
+                inQuoteRun = true
+            }
+            runID = quoteRunID
+        case .heading:
+            terminate = true
+            blockKind = .prose
+            listCounter = 0
+            inQuoteRun = false
+        case .paragraph:
+            terminate = false
+            blockKind = .prose
+            listCounter = 0
+            inQuoteRun = false
         case .table(let table):
+            listCounter = 0
+            inQuoteRun = false
             blockStarts.append(words.count)
+            let unitID = allocateUnitID()
             for row in table.rows {
                 let text = row.map { String($0.characters) }.filter { !$0.isEmpty }.joined(separator: ", ")
                 guard !text.isEmpty else { continue }
-                add(tokens: Self.tokens(Self.terminated(text)).map { ($0.0, nil) })
+                add(tokens: Self.tokens(Self.terminated(text)).map { ($0.0, nil) }, blockKind: .prose, unitID: unitID, runID: nil)
                 endSentence()
             }
             return
-        case .code, .rule, .image, .caption: return
+        case .image(_, let url):
+            listCounter = 0
+            inQuoteRun = false
+            guard let spoken = imageNarrations[url.absoluteString]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !spoken.isEmpty else { return }
+            let toks = Self.tokens(Self.terminated(spoken)).map { ($0.0, Optional<WordLocation>.none) }
+            guard !toks.isEmpty else { return }
+            blockStarts.append(words.count)
+            let unitID = allocateUnitID()
+            add(tokens: toks, blockKind: .imageNarration, unitID: unitID, runID: nil)
+            endSentence()
+            return
+        case .code, .rule, .caption:
+            listCounter = 0
+            inQuoteRun = false
+            return
         }
         guard let inline = block.inlineMarkdown else { return }
         let plain = ArticleBlocks.plainText(inline)
@@ -244,7 +420,25 @@ private struct Builder {
         guard !toks.isEmpty else { return }
         blockStarts.append(words.count)
         let start = words.count
-        add(tokens: toks)
+        let unitID = allocateUnitID()
+        let firstTokenAlreadyNumbered = blockKind == .listItem
+            && (toks.first?.0.trimmingCharacters(in: .whitespaces).wholeMatch(of: #/^\d+[.)]$/#) != nil)
+        if blockKind == .listItem && !firstTokenAlreadyNumbered {
+            words.append(ScriptWord(
+                written: "\(listCounter).",
+                spoken: "\(listCounter).",
+                location: nil,
+                sentence: sentences.count,
+                blockKind: .listItem,
+                unitID: unitID,
+                runID: runID
+            ))
+        }
+        add(tokens: toks, blockKind: blockKind, unitID: unitID, runID: runID)
+        if blockKind == .listItem, firstTokenAlreadyNumbered,
+           let first = words[start...].firstIndex(where: { !$0.spoken.isEmpty }) {
+            words[first].spoken = "\(listCounter)."
+        }
         if terminate, let last = words[start...].lastIndex(where: { !$0.spoken.isEmpty }),
            !Self.endsSentence(words[last].spoken) {
             words[last].spoken += "."
@@ -252,10 +446,18 @@ private struct Builder {
         endSentence()
     }
 
-    private mutating func add(tokens: [(String, WordLocation?)]) {
+    private mutating func add(tokens: [(String, WordLocation?)], blockKind: ScriptBlockKind, unitID: Int, runID: Int?) {
         let spoken = pronunciations.speak(tokens.map(\.0))
         for (i, t) in tokens.enumerated() {
-            words.append(ScriptWord(written: t.0, spoken: spoken[i], location: t.1, sentence: sentences.count))
+            words.append(ScriptWord(
+                written: t.0,
+                spoken: spoken[i],
+                location: t.1,
+                sentence: sentences.count,
+                blockKind: blockKind,
+                unitID: unitID,
+                runID: runID
+            ))
             if Self.endsSentence(t.0), !Self.isAbbreviation(t.0), i < tokens.count - 1 { endSentence() }
         }
     }
@@ -368,15 +570,29 @@ struct Pronouncer {
 }
 
 enum Chunker {
-    /// The spoken text of a word range: tokens joined by spaces, a blank line between blocks.
+    /// The spoken text of a word range: tokens joined by spaces within a block, single newline between
+    /// consecutive items in the same list or contiguous quote run, and a blank line between other blocks.
     static func text(_ words: [ScriptWord], _ range: Range<Int>) -> String {
         var out = ""
-        var lastLocation: Int? = -1
+        var lastUnitID: Int?
+        var lastKind: ScriptBlockKind?
+        var lastRunID: Int?
         for w in words[range] where !w.spoken.isEmpty {
-            let block = w.location?.block
-            if !out.isEmpty { out += block == lastLocation ? " " : "\n\n" }
+            if !out.isEmpty {
+                if w.unitID == lastUnitID {
+                    out += " "
+                } else if (w.blockKind == .listItem || w.blockKind == .quote),
+                          w.blockKind == lastKind,
+                          let run = w.runID, run == lastRunID {
+                    out += "\n"
+                } else {
+                    out += "\n\n"
+                }
+            }
             out += w.spoken
-            lastLocation = block
+            lastUnitID = w.unitID
+            lastKind = w.blockKind
+            lastRunID = w.runID
         }
         return out
     }
@@ -390,9 +606,13 @@ enum Chunker {
         guard !words.isEmpty else { return [] }
         var out: [Range<Int>] = []
 
-        // First chunk: whole sentences until it has a dozen-odd words, at most two sentences.
+        // First chunk: whole sentences until it has a dozen-odd words, at most two sentences,
+        // without mixing quote and non-quote blocks.
+        let firstIsQuote = words[0].blockKind == .quote
         var first = 0
         for (n, s) in script.sentences.enumerated() {
+            let sentenceIsQuote = words[s.lowerBound].blockKind == .quote
+            if first > 0 && sentenceIsQuote != firstIsQuote { break }
             if !fits(words, 0..<s.upperBound, NarrationScript.firstChunkLimits) { break }
             first = s.upperBound
             if n + 1 >= NarrationScript.firstChunkSentences || first >= NarrationScript.firstChunkWords { break }
@@ -413,15 +633,22 @@ enum Chunker {
         if first < (bounds.first ?? words.count) { units.append(first..<bounds[0]) }
         while bounds.count > 1 { units.append(bounds[0]..<bounds[1]); bounds.removeFirst() }
 
+        func quoteState(_ r: Range<Int>) -> (isQuote: Bool, runID: Int?) {
+            guard !r.isEmpty else { return (false, nil) }
+            let w = words[r.lowerBound]
+            return (w.blockKind == .quote, w.blockKind == .quote ? w.runID : nil)
+        }
+
         var cur: Range<Int>?
         func close() { if let c = cur { out.append(c); cur = nil } }
         for unit in units where !unit.isEmpty {
             let pieces = fits(words, unit) ? [unit] : split(unit, script: script, fits: { fits($0, $1) })
             for p in pieces {
                 if let c = cur {
+                    let sameQuoteGroup = quoteState(c) == quoteState(p)
                     let joined = c.lowerBound..<p.upperBound
                     let spoken = words[c].filter { !$0.spoken.isEmpty }.count
-                    if spoken < limits.targetWords, fits(words, joined) { cur = joined } else { close(); cur = p }
+                    if sameQuoteGroup, spoken < limits.targetWords, fits(words, joined) { cur = joined } else { close(); cur = p }
                 } else { cur = p }
             }
             // A block that alone reaches the target is its own chunk.

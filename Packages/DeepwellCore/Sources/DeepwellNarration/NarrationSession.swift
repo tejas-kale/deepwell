@@ -149,6 +149,8 @@ public final class NarrationSession {
 
     private var manifest: NarrationManifest
     private let preferLocalNarration: Bool
+    private let rebuildScript: ([String: String]) -> NarrationScript
+    private var loadedImageNarrations: [String: String]
     private let client: SpeechClient
     private let transcriber: Transcriber?
     private let durationOf: (URL) -> TimeInterval?
@@ -196,9 +198,13 @@ public final class NarrationSession {
                             durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
                             retryDelays: [TimeInterval] = [1, 2, 4],
                             preferLocalNarration: Bool = true) {
-        let script = NarrationScript.build(item: item, body: body, pronunciations: pronunciations,
-                                           model: settings.model, voice: settings.voice)
-        self.init(script: script, folder: folder, settings: settings, keys: keys, transport: transport,
+        let initialImages = ImageNarrationSidecar.load(from: folder)?.spokenNarrations ?? [:]
+        let builder: ([String: String]) -> NarrationScript = { images in
+            NarrationScript.build(item: item, body: body, pronunciations: pronunciations,
+                                  model: settings.model, voice: settings.voice, imageNarrations: images)
+        }
+        self.init(script: builder(initialImages), rebuildScript: builder, loadedImageNarrations: initialImages,
+                  folder: folder, settings: settings, keys: keys, transport: transport,
                   transcriber: transcriber, durationOf: durationOf, retryDelays: retryDelays,
                   preferLocalNarration: preferLocalNarration)
     }
@@ -209,18 +215,25 @@ public final class NarrationSession {
                             durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
                             retryDelays: [TimeInterval] = [1, 2, 4],
                             preferLocalNarration: Bool = true) {
-        let script = NarrationScript.buildChapter(title: chapterTitle, body: chapterBody, pronunciations: pronunciations,
-                                                  model: settings.model, voice: settings.voice)
-        self.init(script: script, folder: folder, settings: settings, keys: keys, transport: transport,
+        let initialImages = ImageNarrationSidecar.load(from: folder)?.spokenNarrations ?? [:]
+        let builder: ([String: String]) -> NarrationScript = { images in
+            NarrationScript.buildChapter(title: chapterTitle, body: chapterBody, pronunciations: pronunciations,
+                                         model: settings.model, voice: settings.voice, imageNarrations: images)
+        }
+        self.init(script: builder(initialImages), rebuildScript: builder, loadedImageNarrations: initialImages,
+                  folder: folder, settings: settings, keys: keys, transport: transport,
                   transcriber: transcriber, durationOf: durationOf, retryDelays: retryDelays,
                   preferLocalNarration: preferLocalNarration)
     }
 
-    private init(script: NarrationScript, folder: URL, settings: NarrationSettings, keys: APIKeyStore,
+    private init(script: NarrationScript, rebuildScript: @escaping ([String: String]) -> NarrationScript,
+                 loadedImageNarrations: [String: String], folder: URL, settings: NarrationSettings, keys: APIKeyStore,
                  transport: HTTPTransport, transcriber: Transcriber?,
                  durationOf: @escaping (URL) -> TimeInterval?, retryDelays: [TimeInterval],
                  preferLocalNarration: Bool) {
         self.script = script
+        self.rebuildScript = rebuildScript
+        self.loadedImageNarrations = loadedImageNarrations
         self.folder = folder
         self.settings = settings
         self.statuses = Array(repeating: .missing, count: script.chunks.count)
@@ -242,6 +255,16 @@ public final class NarrationSession {
         let fm = FileManager.default
         var trusted = true   // only delete orphans when the saved manifest was actually read
         var diskHasLocalManifest = false
+        let imageSidecarURL = ImageNarrationSidecar.fileURL(in: folder)
+        try? await ICloudPlaceholder.ensureLocal(imageSidecarURL, timeout: 15)
+        let folderCopy = folder
+        if let refreshedImages = await Task.detached(operation: {
+            ImageNarrationSidecar.load(from: folderCopy)?.spokenNarrations
+        }).value, refreshedImages != loadedImageNarrations {
+            loadedImageNarrations = refreshedImages
+            script = rebuildScript(refreshedImages)
+            statuses = Array(repeating: .missing, count: script.chunks.count)
+        }
         do { try await ICloudPlaceholder.ensureLocal(manifestURL, timeout: 15) } catch { trusted = false }
         let url = manifestURL
         if let data = await Task.detached(operation: { try? CoordinatedFile.read(url) }).value {

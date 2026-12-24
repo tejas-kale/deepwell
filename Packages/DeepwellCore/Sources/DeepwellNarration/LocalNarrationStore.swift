@@ -7,7 +7,14 @@ import DeepwellIndex
 public enum LocalFishNarration {
     public static let modelPrefix = "local/fish-audio"
     public static let defaultModel = "local/fish-audio-drama-3"
-    public static let defaultVoice = "narrator"
+    /// Default Fish Audio Drama 3 reference voice: John Van Stan (Hi-Fi TTS / OpenSLR 109, speaker 9017, CC BY 4.0).
+    public static let defaultVoice = "john_van_stan"
+    public static let defaultVoiceDisplayName = "John Van Stan"
+    public static let defaultVoiceSpeakerID = "9017"
+    public static let defaultReferenceAudioFilename = "john_van_stan.wav"
+    public static let defaultReferenceText =
+        "Whilst, however, the horses were climbing the steep acclivity which leads from the river to the castle, "
+        + "several shop-boys approached the last horse, from whose saddle-bow a number of birds were suspended by the beak."
     public static let defaultWorkerURL = "http://127.0.0.1:8765"
     public static let defaultAnnotatorModel = "gemini-4-hydrogen"
     public static let annotatorPromptVersion = "drama3-v1"
@@ -44,6 +51,8 @@ public enum LocalNarrationArtefacts {
     public static let metadataJSON = "annotation.metadata.json"
     /// Subdirectory storing per-chunk Gemini annotation cache JSON files.
     public static let annotationCacheDirectory = "annotation-cache"
+    /// Sidecar cache of vision-gated chart and diagram narrations reused across devices.
+    public static let imageNarrationsJSON = "image-narrations.json"
 
     public static let fileNames: Set<String> = [
         sourceText,
@@ -52,7 +61,10 @@ public enum LocalNarrationArtefacts {
         metadataJSON,
     ]
 
-    public static let protectedNames: Set<String> = fileNames.union([annotationCacheDirectory])
+    public static let protectedNames: Set<String> = fileNames.union([
+        annotationCacheDirectory,
+        imageNarrationsJSON,
+    ])
 }
 
 /// Persisted per-chunk Gemini annotation cache entry, keyed by source text hash, annotator model, and prompt version.

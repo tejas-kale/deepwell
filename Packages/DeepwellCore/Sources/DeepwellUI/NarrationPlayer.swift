@@ -40,7 +40,7 @@ public final class NarrationPlayer {
     public private(set) var currentWord: Int?
     public private(set) var error: String?
     public var rate: Float = UserDefaults.standard.object(forKey: rateKey) as? Float ?? 1 {
-        didSet { player?.rate = rate; UserDefaults.standard.set(rate, forKey: Self.rateKey); updateNowPlaying() }
+        didSet { player?.rate = effectiveRate(forChunk: chunk); UserDefaults.standard.set(rate, forKey: Self.rateKey); updateNowPlaying() }
     }
 
     /// 0...1 through the article, reported as words go by.
@@ -49,6 +49,7 @@ public final class NarrationPlayer {
     public var onFinished: () -> Void = {}
 
     @ObservationIgnored private var player: AVAudioPlayer?
+    @ObservationIgnored private var cuePlayer: AVAudioPlayer?
     @ObservationIgnored private var delegate: Delegate?
     @ObservationIgnored private var chunk = 0
     @ObservationIgnored private var ticker: Timer?
@@ -105,6 +106,7 @@ public final class NarrationPlayer {
 
     public func pause() {
         playTask?.cancel()
+        cuePlayer?.stop(); cuePlayer = nil
         player?.pause()
         state = .paused
         savePosition(force: true)
@@ -133,7 +135,7 @@ public final class NarrationPlayer {
             }
             if let player, error == nil, chunk < session.script.chunks.count, player.currentTime < player.duration {
                 activateAudioSession()
-                player.rate = rate
+                player.rate = effectiveRate(forChunk: chunk)
                 player.play()
                 state = .playing
                 startTicker()
@@ -150,6 +152,7 @@ public final class NarrationPlayer {
         interruptedAt = nil
         parkedElapsed = nil
         if state != .idle { savePosition(force: true) }
+        cuePlayer?.stop(); cuePlayer = nil
         player?.stop(); player = nil
         state = .idle
         clearNowPlaying()
@@ -232,6 +235,7 @@ public final class NarrationPlayer {
         // resume (which clears the anchor before calling this) still owes the five-second rewind.
         interruptedAt = nil
         playTask?.cancel()
+        cuePlayer?.stop(); cuePlayer = nil
         player?.stop()
         player = nil   // the old playhead must not be the elapsed time we publish
         error = nil
@@ -273,6 +277,32 @@ public final class NarrationPlayer {
 
     // MARK: Playback
 
+    private func effectiveRate(forChunk index: Int) -> Float {
+        guard session.script.chunks.indices.contains(index),
+              session.script.chunks[index].isQuote else { return rate }
+        return max(0.5, rate * QuoteCueAudio.quoteTempoMultiplier)
+    }
+
+    private func playQuoteBoundaryCue(wavData: Data, pauseBefore: TimeInterval, pauseAfter: TimeInterval) async throws {
+        if pauseBefore > 0 {
+            try await Task.sleep(nanoseconds: UInt64(pauseBefore * 1_000_000_000))
+            try Task.checkCancellation()
+        }
+        if let chime = try? AVAudioPlayer(data: wavData) {
+            cuePlayer = chime
+            chime.prepareToPlay()
+            chime.play()
+            let duration = max(0.08, chime.duration)
+            try await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+            cuePlayer = nil
+            try Task.checkCancellation()
+        }
+        if pauseAfter > 0 {
+            try await Task.sleep(nanoseconds: UInt64(pauseAfter * 1_000_000_000))
+            try Task.checkCancellation()
+        }
+    }
+
     private func startPlayer(_ p: PreparedChunk, at offset: TimeInterval, play: Bool = true) {
         do {
             if play { activateAudioSession() }
@@ -287,7 +317,7 @@ public final class NarrationPlayer {
             chunk = p.index
             if play {
                 // Assigning `rate` on a paused AVAudioPlayer can start it, so the rate is set only when we mean to play.
-                player.rate = rate
+                player.rate = effectiveRate(forChunk: p.index)
                 player.play()
                 state = .playing
                 startTicker()
@@ -316,6 +346,7 @@ public final class NarrationPlayer {
     private func chunkFinished() {
         ticker?.invalidate(); ticker = nil
         player = nil   // a finished AVAudioPlayer rewinds to 0; never resume it
+        let finishedChunk = session.script.chunks.indices.contains(chunk) ? session.script.chunks[chunk] : nil
         let next = chunk + 1
         guard next < session.script.chunks.count else {
             currentWord = session.script.words.count - 1
@@ -326,14 +357,30 @@ public final class NarrationPlayer {
             clearNowPlaying()
             return
         }
+        let nextChunk = session.script.chunks[next]
         state = session.statuses[next] == .ready ? .loading : .waiting
-        currentWord = session.script.chunks[next].words.lowerBound
+        currentWord = nextChunk.words.lowerBound
         // The next chunk isn't ready: playback waits; in the background, keep running until it is (or iOS says stop).
         if state == .waiting { beginBackgroundTask() }
         refreshLockScreen()
         playTask = Task {
             do {
                 let p = try await session.prepare(chunk: next)
+                guard !Task.isCancelled else { return }
+                if finishedChunk?.exitsQuote == true {
+                    try await playQuoteBoundaryCue(
+                        wavData: QuoteCueAudio.exitChimeWAV,
+                        pauseBefore: QuoteCueAudio.innerPauseSeconds,
+                        pauseAfter: QuoteCueAudio.outerPauseSeconds
+                    )
+                }
+                if nextChunk.entersQuote {
+                    try await playQuoteBoundaryCue(
+                        wavData: QuoteCueAudio.entryChimeWAV,
+                        pauseBefore: QuoteCueAudio.outerPauseSeconds,
+                        pauseAfter: QuoteCueAudio.innerPauseSeconds
+                    )
+                }
                 guard !Task.isCancelled else { return }
                 startPlayer(p, at: 0)
             } catch is CancellationError {
