@@ -763,19 +763,13 @@ public final class LocalNarrationQueue {
                 }.value
                 try Task.checkCancellation()
                 guard !cancelledIDs.contains(id) else { return }
-                let imageNarrations: [String: String]
-                if let pipeline = imageNarrationPipeline {
-                    let blocks = ArticleBlocks.blocks(for: doc.body, title: doc.item.title)
-                    imageNarrations = await pipeline.prepareNarrations(
-                        for: blocks,
-                        folder: folder,
-                        imageBase: itemURL.deletingLastPathComponent(),
-                        now: now()
-                    )
-                } else {
-                    imageNarrations = ImageNarrationSidecar.load(from: folder)?.spokenNarrations ?? [:]
-                }
-                try Task.checkCancellation()
+                let imageNarrations = try await resolveImageNarrations(
+                    id: id,
+                    body: doc.body,
+                    title: doc.item.title,
+                    folder: folder,
+                    imageBase: itemURL.deletingLastPathComponent()
+                )
                 guard !cancelledIDs.contains(id) else { return }
                 request = .article(
                     id: id,
@@ -792,19 +786,13 @@ public final class LocalNarrationQueue {
                 }.value
                 try Task.checkCancellation()
                 guard !cancelledIDs.contains(id) else { return }
-                let imageNarrations: [String: String]
-                if let pipeline = imageNarrationPipeline {
-                    let blocks = ArticleBlocks.blocks(for: body, title: chapterTitle)
-                    imageNarrations = await pipeline.prepareNarrations(
-                        for: blocks,
-                        folder: folder,
-                        imageBase: chapterURL.deletingLastPathComponent(),
-                        now: now()
-                    )
-                } else {
-                    imageNarrations = ImageNarrationSidecar.load(from: folder)?.spokenNarrations ?? [:]
-                }
-                try Task.checkCancellation()
+                let imageNarrations = try await resolveImageNarrations(
+                    id: id,
+                    body: body,
+                    title: chapterTitle,
+                    folder: folder,
+                    imageBase: chapterURL.deletingLastPathComponent()
+                )
                 guard !cancelledIDs.contains(id) else { return }
                 request = .chapter(
                     id: id,
@@ -873,6 +861,30 @@ public final class LocalNarrationQueue {
                 updateState(id: id, state: .failed("Could not read item: \(error.localizedDescription)"))
             }
         }
+    }
+
+    private func resolveImageNarrations(
+        id: UUID,
+        body: String,
+        title: String,
+        folder: URL,
+        imageBase: URL
+    ) async throws -> [String: String] {
+        let result: [String: String]
+        if let pipeline = imageNarrationPipeline {
+            let blocks = ArticleBlocks.blocks(for: body, title: title)
+            result = await pipeline.prepareNarrations(
+                for: blocks,
+                folder: folder,
+                imageBase: imageBase,
+                now: now()
+            )
+        } else {
+            result = ImageNarrationSidecar.load(from: folder)?.spokenNarrations ?? [:]
+        }
+        try Task.checkCancellation()
+        guard !cancelledIDs.contains(id) else { return [:] }
+        return result
     }
 
     private func process(_ request: LocalNarrationJobRequest) async {

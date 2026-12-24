@@ -183,11 +183,8 @@ public struct ImageNarrationPipeline: Sendable {
                     caption = nil
                 }
 
-                let resolvedURL: URL
-                if url.scheme == nil, let imageBase {
-                    resolvedURL = imageBase.appendingPathComponent(url.path)
-                } else {
-                    resolvedURL = url
+                guard let resolvedURL = Self.validatedImageURL(url, imageBase: imageBase) else {
+                    continue
                 }
 
                 do {
@@ -231,6 +228,31 @@ public struct ImageNarrationPipeline: Sendable {
             try? sidecar.save(to: folder)
         }
         return sidecar.spokenNarrations
+    }
+
+    /// Validates an image URL from untrusted article Markdown:
+    /// - allows `http` and `https` URLs;
+    /// - for local relative paths or `file:` URLs, requires `imageBase` and verifies that the canonical path
+    ///   (after resolving `..` components and symlinks) stays strictly inside `imageBase`.
+    public static func validatedImageURL(_ url: URL, imageBase: URL?) -> URL? {
+        if let scheme = url.scheme?.lowercased() {
+            if scheme == "http" || scheme == "https" {
+                return url
+            }
+            guard scheme == "file" else { return nil }
+        }
+        guard let imageBase else { return nil }
+        let canonicalBase = imageBase.resolvingSymlinksInPath().standardizedFileURL
+        let candidate: URL
+        if url.isFileURL {
+            candidate = url
+        } else {
+            candidate = URL(fileURLWithPath: url.path, relativeTo: canonicalBase)
+        }
+        let canonicalCandidate = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let basePath = canonicalBase.path.hasSuffix("/") ? canonicalBase.path : canonicalBase.path + "/"
+        guard canonicalCandidate.path.hasPrefix(basePath) else { return nil }
+        return canonicalCandidate
     }
 
     public static func defaultImageLoader(url: URL) async throws -> (Data, String) {
@@ -282,8 +304,12 @@ public struct GeminiDiagramNarrator: DiagramNarrator, Sendable {
     - Do not repeat facts already stated verbatim in the surrounding paragraph.
     - Do not mention visual styling (colours, box shapes, fonts) unless essential to the meaning.
     - Start naturally so it fits mid-article, e.g. 'A diagram here shows...' or 'A chart here shows...'.
-    - Return only the spoken narration text, with no markdown or preamble.
+    - Return JSON matching {"narration": "<2 to 4 plain sentences>"} with no markdown or preamble.
     """
+
+    private struct StructuredNarrationReply: Decodable {
+        let narration: String
+    }
 
     private let apiKeyProvider: @Sendable () -> String?
     private let modelID: String
@@ -347,7 +373,15 @@ public struct GeminiDiagramNarrator: DiagramNarrator, Sendable {
                 ]
             ],
             "generationConfig": [
-                "temperature": 0.2
+                "temperature": 0.2,
+                "responseMimeType": "application/json",
+                "responseSchema": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "narration": ["type": "STRING"]
+                    ],
+                    "required": ["narration"],
+                ],
             ]
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
@@ -355,7 +389,38 @@ public struct GeminiDiagramNarrator: DiagramNarrator, Sendable {
         guard (200..<300).contains(resp.statusCode) else {
             throw LocalWorkerError.http(resp.statusCode, "Gemini diagram narrator error")
         }
-        return try FishDrama3Annotator.parseGeminiText(data)
+        let rawText = try FishDrama3Annotator.parseGeminiText(data)
+        return try Self.validateStructuredNarration(rawText)
+    }
+
+    /// Parses and validates structured JSON output `{"narration": "..."}` containing 2 to 4 plain spoken sentences.
+    static func validateStructuredNarration(_ rawJSON: String) throws -> String {
+        guard let jsonData = rawJSON.data(using: .utf8),
+              let reply = try? JSONDecoder().decode(StructuredNarrationReply.self, from: jsonData) else {
+            throw LocalWorkerError.badResponse("diagram narrator reply did not match JSON schema")
+        }
+        let text = reply.narration.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= 1200 else {
+            throw LocalWorkerError.badResponse("diagram narrator reply length out of bounds")
+        }
+        if text.contains("```") || text.contains("\n#") || text.hasPrefix("#") {
+            throw LocalWorkerError.badResponse("diagram narrator reply contained markdown formatting")
+        }
+        let sentenceCount = countSentences(in: text)
+        guard (2...4).contains(sentenceCount) else {
+            throw LocalWorkerError.badResponse("diagram narrator reply must have 2 to 4 sentences (got \(sentenceCount))")
+        }
+        return text
+    }
+
+    private static func countSentences(in text: String) -> Int {
+        var count = 0
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .bySentences) { sub, _, _, _ in
+            if let trimmed = sub?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                count += 1
+            }
+        }
+        return count
     }
 }
 
@@ -364,11 +429,14 @@ public struct GeminiDiagramNarrator: DiagramNarrator, Sendable {
 public struct LiteRTImageGateClassifier: ImageGateClassifier, Sendable {
     public static let defaultModelRepo = "litert-community/gemma-4-E2B-it-litert-lm"
     public static let defaultModelFilename = "gemma-4-E2B-it.litertlm"
+    public static let defaultTimeout: TimeInterval = 30.0
 
     private let pythonExecutable: String?
+    private let timeout: TimeInterval
 
-    public init(pythonExecutable: String? = nil) {
+    public init(pythonExecutable: String? = nil, timeout: TimeInterval = LiteRTImageGateClassifier.defaultTimeout) {
         self.pythonExecutable = pythonExecutable
+        self.timeout = timeout
     }
 
     public func classify(imageData: Data, mimeType: String) async throws -> ImageGateResult {
@@ -436,24 +504,120 @@ public struct LiteRTImageGateClassifier: ImageGateClassifier, Sendable {
         print(text)
         """
 
-        return try await Task.detached(priority: .utility) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: python)
-            proc.arguments = ["-c", script, imageFile.path]
-            let stdout = Pipe()
-            let stderr = Pipe()
-            proc.standardOutput = stdout
-            proc.standardError = stderr
-            try proc.run()
-            proc.waitUntilExit()
-            let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-            guard proc.terminationStatus == 0 else {
-                let errText = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                throw LocalWorkerError.badResponse("LiteRT gate failed: \(errText)")
+        let (stdout, stderr, status) = try await Self.runSubprocess(
+            executable: python,
+            arguments: ["-c", script, imageFile.path],
+            timeout: timeout
+        )
+        guard status == 0 else {
+            let errText = String(decoding: stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw LocalWorkerError.badResponse("LiteRT gate failed: \(errText)")
+        }
+        return try JSONDecoder().decode(ImageGateResult.self, from: stdout)
+    }
+
+    /// Runs a subprocess while draining stdout and stderr concurrently so large diagnostics never fill a pipe
+    /// buffer and deadlock, terminating the child on task cancellation or timeout.
+    static func runSubprocess(
+        executable: String,
+        arguments: [String],
+        timeout: TimeInterval
+    ) async throws -> (stdout: Data, stderr: Data, status: Int32) {
+        let state = SubprocessState()
+        return try await withTaskCancellationHandler {
+            try await Task.detached(priority: .utility) {
+                try Self.runSubprocessSync(
+                    executable: executable,
+                    arguments: arguments,
+                    timeout: timeout,
+                    state: state
+                )
+            }.value
+        } onCancel: {
+            state.terminate(cancelled: true)
+        }
+    }
+
+    private static func runSubprocessSync(
+        executable: String,
+        arguments: [String],
+        timeout: TimeInterval,
+        state: SubprocessState
+    ) throws -> (stdout: Data, stderr: Data, status: Int32) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        proc.standardOutput = stdoutPipe
+        proc.standardError = stderrPipe
+
+        guard state.register(proc) else {
+            throw CancellationError()
+        }
+        try proc.run()
+
+        let ioGroup = DispatchGroup()
+        var outData = Data()
+        var errData = Data()
+        ioGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+            ioGroup.leave()
+        }
+        ioGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            ioGroup.leave()
+        }
+
+        let timeoutItem = DispatchWorkItem {
+            state.terminate(timedOut: true)
+        }
+        if timeout > 0 {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timeoutItem)
+        }
+
+        proc.waitUntilExit()
+        timeoutItem.cancel()
+        ioGroup.wait()
+
+        if state.wasCancelled {
+            throw CancellationError()
+        }
+        if state.didTimeOut {
+            throw LocalWorkerError.badResponse("LiteRT gate timed out after \(Int(timeout)) s")
+        }
+        return (outData, errData, proc.terminationStatus)
+    }
+
+    private final class SubprocessState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var _cancelled = false
+        private var _timedOut = false
+
+        var wasCancelled: Bool { lock.withLock { _cancelled } }
+        var didTimeOut: Bool { lock.withLock { _timedOut } }
+
+        func register(_ proc: Process) -> Bool {
+            lock.withLock {
+                if _cancelled { return false }
+                process = proc
+                return true
             }
-            return try JSONDecoder().decode(ImageGateResult.self, from: outData)
-        }.value
+        }
+
+        func terminate(cancelled: Bool = false, timedOut: Bool = false) {
+            let proc: Process? = lock.withLock {
+                if cancelled { _cancelled = true }
+                if timedOut { _timedOut = true }
+                return process
+            }
+            if let proc, proc.isRunning {
+                proc.terminate()
+            }
+        }
     }
 
     private func resolvePythonExecutable() throws -> String {
