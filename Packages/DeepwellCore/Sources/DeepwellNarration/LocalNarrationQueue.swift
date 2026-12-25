@@ -231,11 +231,18 @@ public struct LocalNarrationActivityPresentation: Equatable, Sendable {
         }
 
         let lastDone = done.last
+        let imageProblems = done.compactMap(\.imageProblem)
         self.title = done.count == 1 ? (lastDone?.title ?? "Local Audio Ready") : "Local Audio Ready"
         self.stageText = done.count == 1 ? "Audio ready" : "\(done.count) items ready"
         self.progress = nil
         self.indicator = .done
-        self.footerText = nil
+        if done.count == 1 {
+            self.footerText = imageProblems.first?.summary
+        } else if !imageProblems.isEmpty {
+            self.footerText = "\(imageProblems.count) with images that couldn't be described"
+        } else {
+            self.footerText = nil
+        }
         self.compactSummary = "Local Audio: \(done.count) ready"
     }
 }
@@ -249,6 +256,8 @@ public struct LocalNarrationQueueItem: Identifiable, Equatable, Sendable {
     public var state: LocalNarrationJobState
     public var workerJobID: String?
     public var enqueuedAt: Date
+    /// Set when some images have no description. The audio is still made.
+    public var imageProblem: ImageNarrationProblem?
 }
 
 /// Strictly sequential FIFO background queue for Mac local Fish Audio generation.
@@ -260,6 +269,8 @@ public final class LocalNarrationQueue {
 
     private enum PendingSource {
         case ready(LocalNarrationJobRequest)
+        case article(item: Item, body: String, folder: URL, imageBase: URL, pronunciations: [String: String])
+        case bookChapter(itemID: String, chapterTitle: String, displayTitle: String, body: String, folder: URL, imageBase: URL, pronunciations: [String: String])
         case articleFile(itemID: String, title: String, itemURL: URL, folder: URL, pronunciations: [String: String])
         case bookChapterFile(itemID: String, chapterTitle: String, displayTitle: String, chapterURL: URL, folder: URL, pronunciations: [String: String])
         case bookFile(itemID: String, title: String, itemURL: URL, pronunciations: [String: String])
@@ -411,6 +422,39 @@ public final class LocalNarrationQueue {
             items.append(entry)
             onStateChange?(entry)
         }
+        startIfNeeded()
+    }
+
+    /// Queues an article already loaded in the reader, describing its images first.
+    public func enqueueArticle(item: Item, body: String, itemURL: URL, pronunciations: [String: String]) {
+        let folder = NarrationSession.folder(forItemFile: itemURL)
+        enqueue(
+            .article(item: item, body: body, folder: folder,
+                     imageBase: itemURL.deletingLastPathComponent(), pronunciations: pronunciations),
+            itemID: item.id, title: item.title, folder: folder
+        )
+    }
+
+    /// Queues a book chapter already loaded in the reader, describing its images first. `folder` is the chapter's
+    /// narration folder, which sits beside the chapter file. `chapterTitle` must match the title used in playback.
+    public func enqueueBookChapter(
+        itemID: String, chapterTitle: String, displayTitle: String, body: String, folder: URL, pronunciations: [String: String]
+    ) {
+        enqueue(
+            .bookChapter(itemID: itemID, chapterTitle: chapterTitle, displayTitle: displayTitle, body: body, folder: folder,
+                         imageBase: folder.deletingLastPathComponent(), pronunciations: pronunciations),
+            itemID: itemID, title: displayTitle, folder: folder
+        )
+    }
+
+    private func enqueue(_ source: PendingSource, itemID: String, title: String, folder: URL) {
+        guard !isAlreadyQueuedOrActive(folder.standardizedFileURL) else { return }
+        let entry = LocalNarrationQueueItem(
+            id: UUID(), itemID: itemID, title: title, folder: folder, state: .queued, workerJobID: nil, enqueuedAt: now()
+        )
+        pendingSources[entry.id] = source
+        items.append(entry)
+        onStateChange?(entry)
         startIfNeeded()
     }
 
@@ -586,6 +630,7 @@ public final class LocalNarrationQueue {
         pendingSources[id] = source
         items[idx].state = .queued
         items[idx].workerJobID = nil
+        items[idx].imageProblem = nil
         onStateChange?(items[idx])
         startIfNeeded()
     }
@@ -755,6 +800,13 @@ public final class LocalNarrationQueue {
             switch source {
             case .ready(let req):
                 request = req
+            case .article(let item, let body, let folder, let imageBase, let pronunciations):
+                request = try await articleRequest(
+                    id: id, item: item, body: body, folder: folder, imageBase: imageBase, pronunciations: pronunciations)
+            case .bookChapter(let itemID, let chapterTitle, let displayTitle, let body, let folder, let imageBase, let pronunciations):
+                request = try await chapterRequest(
+                    id: id, itemID: itemID, chapterTitle: chapterTitle, displayTitle: displayTitle, body: body,
+                    folder: folder, imageBase: imageBase, pronunciations: pronunciations)
             case .articleFile(_, _, let itemURL, let folder, let pronunciations):
                 let doc = try await Task.detached { () throws -> ItemDocument in
                     try await ICloudPlaceholder.ensureLocal(itemURL)
@@ -763,22 +815,9 @@ public final class LocalNarrationQueue {
                 }.value
                 try Task.checkCancellation()
                 guard !cancelledIDs.contains(id) else { return }
-                let imageNarrations = try await resolveImageNarrations(
-                    id: id,
-                    body: doc.body,
-                    title: doc.item.title,
-                    folder: folder,
-                    imageBase: itemURL.deletingLastPathComponent()
-                )
-                guard !cancelledIDs.contains(id) else { return }
-                request = .article(
-                    id: id,
-                    item: doc.item,
-                    body: doc.body,
-                    folder: folder,
-                    pronunciations: pronunciations,
-                    imageNarrations: imageNarrations
-                )
+                request = try await articleRequest(
+                    id: id, item: doc.item, body: doc.body, folder: folder,
+                    imageBase: itemURL.deletingLastPathComponent(), pronunciations: pronunciations)
             case .bookChapterFile(let itemID, let chapterTitle, let displayTitle, let chapterURL, let folder, let pronunciations):
                 let body = try await Task.detached { () throws -> String in
                     try await ICloudPlaceholder.ensureLocal(chapterURL)
@@ -786,24 +825,9 @@ public final class LocalNarrationQueue {
                 }.value
                 try Task.checkCancellation()
                 guard !cancelledIDs.contains(id) else { return }
-                let imageNarrations = try await resolveImageNarrations(
-                    id: id,
-                    body: body,
-                    title: chapterTitle,
-                    folder: folder,
-                    imageBase: chapterURL.deletingLastPathComponent()
-                )
-                guard !cancelledIDs.contains(id) else { return }
-                request = .chapter(
-                    id: id,
-                    itemID: itemID,
-                    chapterTitle: chapterTitle,
-                    displayTitle: displayTitle,
-                    chapterBody: body,
-                    folder: folder,
-                    pronunciations: pronunciations,
-                    imageNarrations: imageNarrations
-                )
+                request = try await chapterRequest(
+                    id: id, itemID: itemID, chapterTitle: chapterTitle, displayTitle: displayTitle, body: body,
+                    folder: folder, imageBase: chapterURL.deletingLastPathComponent(), pronunciations: pronunciations)
             case .bookFile(_, let title, let itemURL, let pronunciations):
                 let doc = try await Task.detached { () throws -> ItemDocument in
                     try await ICloudPlaceholder.ensureLocal(itemURL)
@@ -863,6 +887,23 @@ public final class LocalNarrationQueue {
         }
     }
 
+    private func articleRequest(
+        id: UUID, item: Item, body: String, folder: URL, imageBase: URL, pronunciations: [String: String]
+    ) async throws -> LocalNarrationJobRequest {
+        let images = try await resolveImageNarrations(id: id, body: body, title: item.title, folder: folder, imageBase: imageBase)
+        return .article(id: id, item: item, body: body, folder: folder, pronunciations: pronunciations, imageNarrations: images)
+    }
+
+    private func chapterRequest(
+        id: UUID, itemID: String, chapterTitle: String, displayTitle: String, body: String, folder: URL, imageBase: URL,
+        pronunciations: [String: String]
+    ) async throws -> LocalNarrationJobRequest {
+        let images = try await resolveImageNarrations(id: id, body: body, title: chapterTitle, folder: folder, imageBase: imageBase)
+        return .chapter(id: id, itemID: itemID, chapterTitle: chapterTitle, displayTitle: displayTitle, chapterBody: body,
+                        folder: folder, pronunciations: pronunciations, imageNarrations: images)
+    }
+
+    /// Describes the item's images and records on its queue entry how many failed. Throws when the job was cancelled.
     private func resolveImageNarrations(
         id: UUID,
         body: String,
@@ -870,21 +911,22 @@ public final class LocalNarrationQueue {
         folder: URL,
         imageBase: URL
     ) async throws -> [String: String] {
-        let result: [String: String]
-        if let pipeline = imageNarrationPipeline {
-            let blocks = ArticleBlocks.blocks(for: body, title: title)
-            result = await pipeline.prepareNarrations(
-                for: blocks,
-                folder: folder,
-                imageBase: imageBase,
-                now: now()
-            )
-        } else {
-            result = ImageNarrationSidecar.load(from: folder)?.spokenNarrations ?? [:]
+        guard let pipeline = imageNarrationPipeline else {
+            return ImageNarrationSidecar.load(from: folder)?.spokenNarrations ?? [:]
         }
+        let outcome = try await pipeline.prepareNarrations(
+            for: ArticleBlocks.blocks(for: body, title: title),
+            folder: folder,
+            imageBase: imageBase,
+            now: now()
+        )
         try Task.checkCancellation()
-        guard !cancelledIDs.contains(id) else { return [:] }
-        return result
+        guard !cancelledIDs.contains(id) else { throw CancellationError() }
+        if let idx = items.firstIndex(where: { $0.id == id }), items[idx].imageProblem != outcome.problem {
+            items[idx].imageProblem = outcome.problem
+            onStateChange?(items[idx])
+        }
+        return outcome.narrations
     }
 
     private func process(_ request: LocalNarrationJobRequest) async {

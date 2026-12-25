@@ -323,6 +323,16 @@ private struct LocalNarrationQueueRow: View {
                     .font(.caption)
                     .foregroundStyle(isFailed ? AnyShapeStyle(Ayu.red) : AnyShapeStyle(.secondary))
                     .fixedSize(horizontal: false, vertical: true)
+                if let problem = item.imageProblem {
+                    DisclosureGroup(problem.summary) {
+                        Text(problem.detail)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
                 if item.state.isActive, let progress = item.state.progress {
                     ProgressView(value: progress)
                         .progressViewStyle(.linear)

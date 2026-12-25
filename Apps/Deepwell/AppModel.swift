@@ -71,8 +71,7 @@ final class AppModel {
             },
             shouldTryCodex: { status.state != .notRunning },
             imageNarrationPipeline: ImageNarrationPipeline(
-                gate: LiteRTImageGateClassifier(),
-                narrator: GeminiDiagramNarrator(keys: GeminiAccount.shared.keys)
+                describer: LocalWorkerImageDescriber(workerURLString: { await Preferences.shared.localFishWorkerURL })
             )
         )
         tagging = TaggingController(library: folderStore, codex: codex)
@@ -193,13 +192,7 @@ extension AppModel {
     func enqueueLocalAudio(item: Item, body: String, itemURL: URL) {
         guard let libraryFolder else { return }
         let pronunciations = PronunciationStore(libraryFolder: libraryFolder).merged()
-        let request = LocalNarrationJobRequest.article(
-            item: item,
-            body: body,
-            folder: NarrationSession.folder(forItemFile: itemURL),
-            pronunciations: pronunciations
-        )
-        localNarration.enqueue([request])
+        localNarration.enqueueArticle(item: item, body: body, itemURL: itemURL, pronunciations: pronunciations)
     }
 
     /// Queues a single book chapter for local Fish Audio generation.
@@ -207,15 +200,14 @@ extension AppModel {
     func enqueueLocalAudio(itemID: String, chapterTitle: String, displayTitle: String, chapterBody: String, folder: URL) {
         guard let libraryFolder else { return }
         let pronunciations = PronunciationStore(libraryFolder: libraryFolder).merged()
-        let request = LocalNarrationJobRequest.chapter(
+        localNarration.enqueueBookChapter(
             itemID: itemID,
             chapterTitle: chapterTitle,
             displayTitle: displayTitle,
-            chapterBody: chapterBody,
+            body: chapterBody,
             folder: folder,
             pronunciations: pronunciations
         )
-        localNarration.enqueue([request])
     }
 
     /// Cancels pending/active jobs and removes narration folders (audio, manifest, and golden-set artefacts)
