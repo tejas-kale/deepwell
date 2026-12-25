@@ -94,6 +94,16 @@ final class ImageNarrationTests: XCTestCase {
         XCTAssertNil(ImageNarrationSidecar.load(from: folder))
     }
 
+    func testFailedSaveCountsOnlyLostDescriptions() async throws {
+        let worker = ImageWorkerStub(replies: ["people": Self.photo, "chart": Self.chart])
+        try Data("a file where the folder should be".utf8).write(to: folder)
+        let outcome = try await pipeline(worker).prepareNarrations(
+            for: blocks("![](https://example.test/people.jpg)\n\n![](https://example.test/chart.png)"), folder: folder)
+        XCTAssertEqual(outcome.narrations, [:])
+        XCTAssertEqual(outcome.problem?.summary, "1 of 2 images couldn't be described")
+        XCTAssertTrue(outcome.problem?.detail.contains("couldn't be saved") ?? false)
+    }
+
     func testUnusableRepliesAreRejected() async throws {
         let bad: [[String: Any]] = [
             ["narration": "No category here. At all."],

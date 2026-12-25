@@ -290,7 +290,8 @@ public struct ImageNarrationPipeline: Sendable {
                 try sidecar.save(to: folder)
             } catch {
                 // Audio must match the saved descriptions, or the reader can't line the two up.
-                let unsaved = sidecar.entries.count - saved.entries.count
+                // Skipped photos lose nothing, so only lost descriptions count as failures.
+                let unsaved = sidecar.spokenNarrations.count - saved.spokenNarrations.count
                 failures += Array(repeating: "The descriptions couldn't be saved: \(error.localizedDescription)", count: unsaved)
                 sidecar = saved
             }
