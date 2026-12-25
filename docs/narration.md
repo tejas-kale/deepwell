@@ -82,6 +82,21 @@ the audio with its own voice. Keep Settings > Listen the same on both devices.
   or wheel gesture (`willStartLiveScroll`) stops following, and "Jump to current" resumes. Keyboard scrolling doesn't
   stop it. Listening advances `progress`, and finishing marks the item Done.
 
+## Image descriptions in local audio
+
+Local audio on the Mac reads charts, diagrams and screenshots aloud at their place in the article. Before a job is
+annotated, `ImageNarrationPipeline` sends each image to the local Fish Audio worker (`POST /images/describe` in
+`tts-playground`), which classifies and describes it with Gemma 4 E2B. The worker runs outside the app's sandbox, so it
+can use Python and the model. Nothing goes to a cloud service.
+
+- Photos, decorative images and images with a prominent person or animal are skipped.
+- `LocalWorkerImageDescriber` re-encodes each image as a PNG of at most 1600 pixels, because the model can't read WebP.
+  Article text is sent in its own fields. The reply must have a known category and 2 to 4 plain sentences.
+- Results, including skipped images, are saved in `<item>.narration/image-narrations.json`. The phone reuses them.
+- A failed image isn't saved, so generating the audio again retries it. The audio is still made, and the queue shows,
+  for example, "2 of 10 images couldn't be described", with the reasons below.
+- Articles with audio made before this need generating again to include descriptions.
+
 ## Phone (ticket 17)
 
 - Reader: `MobileReaderView` has the same Listen button, `ListenOverlay` ("Jump to current" pill + `ListenBar`, from
