@@ -53,7 +53,7 @@ private func focus(pickedAt: Date = nov(16, 0), items: [Item]? = nil,
     let q = WeekQueue(weekStart: nov(16, 0), pickedAt: pickedAt, topic: "Rust", entries: entries)
     let items = items ?? [Item(id: "a", type: .article, title: "Ownership in depth"),
                           Item(id: "b", type: .article, title: "Lifetimes")]
-    return CurrentFocus(queue: q, items: items)
+    return CurrentFocus(queue: q, items: items, wordsPerMinute: 230)
 }
 
 private func item(_ id: String, _ status: ItemStatus = .unread, _ progress: Double = 0) -> Item {
@@ -106,7 +106,7 @@ final class ReadingNudgeTests: XCTestCase {
         draft = later.manualDraft(editing: true)
         draft.title = "Renamed"
         let edit = try later.saveManual(draft, sizing: sizing)
-        await run(CurrentFocus(queue: edit.queue, items: [capture]))
+        await run(CurrentFocus(queue: edit.queue, items: [capture], wordsPerMinute: 230))
         XCTAssertEqual(scheduler.delivered.map(\.title), ["Behind on Renamed this week"])
 
         kv = FakeKeyValueStore()
@@ -115,7 +115,7 @@ final class ReadingNudgeTests: XCTestCase {
         draft.title = "Replacement"
         draft.itemIDs = ["long"]
         let replacement = try later.saveManual(draft, sizing: sizing)
-        await run(CurrentFocus(queue: replacement.queue, items: [capture]))
+        await run(CurrentFocus(queue: replacement.queue, items: [capture], wordsPerMinute: 230))
         XCTAssertTrue(scheduler.delivered.isEmpty)
     }
 
@@ -154,7 +154,7 @@ final class ReadingNudgeTests: XCTestCase {
     }
 
     func testNoNudgeWithoutAQueue() async {
-        await run(CurrentFocus(queue: nil, items: [item("a")]))
+        await run(CurrentFocus(queue: nil, items: [item("a")], wordsPerMinute: 230))
         XCTAssertTrue(scheduler.delivered.isEmpty)
         XCTAssertTrue(kv.values.isEmpty)
     }

@@ -14,7 +14,7 @@ to 6.2 would also switch every target to the Swift 6 language mode.
 | `Apps/Deepwell/Theme.swift` | `Theme.swift` | `Ayu` colours, `ayuTheme()`, `ayuSurface(_:)` |
 | `Apps/Deepwell/MarkdownBody.swift` | `MarkdownBody.swift` | `MarkdownBody(blocks:overlay:onWord:)` |
 | `NarrationOverlay` (was in `NarrationPlayer.swift`) | `MarkdownBody.swift` | `NarrationOverlay(script:current:words:)`, `NarrationOverlay.words(of:)` |
-| `ScrollProgressView`, `NativeScroller`, `ArticleHeader`, `openInSafari` (were in `ReaderView.swift`) | `ReaderCore.swift` | `ScrollProgressView(...)`, `ArticleHeader(item:)` |
+| `ScrollProgressView`, `NativeScroller`, `ArticleHeader`, `openInSafari` (were in `ReaderView.swift`) | `ReaderCore.swift` | `ScrollProgressView(...)`, `ArticleHeader(item:wordsPerMinute:)` |
 | `Apps/Deepwell/YouTubeTranscriptView.swift` | `YouTubeTranscriptView.swift` | `YouTubeTranscriptView(document:)` |
 | `Apps/Deepwell/TagsView.swift` | `TagsView.swift` | `TagsView(model:)`, `TagsModel` protocol |
 | `DeepwellTranscription/TranscriptionStatusView.swift` | `TranscriptionStatusView.swift` | `TranscriptionStatusView` (not used by the app yet) |

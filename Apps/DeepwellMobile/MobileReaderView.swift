@@ -17,6 +17,8 @@ struct MobileReaderView: View {
     let url: URL
     /// Library root: where the shared pronunciations.yml and annotations live.
     let libraryFolder: URL
+    /// The "Reading speed" setting synced from the Mac.
+    let wordsPerMinute: Int
     var index: LibraryIndex? = nil
     var initialAnnotationTarget: AnnotationScrollTarget? = nil
     var annotationsRevision: Int = 0
@@ -50,6 +52,7 @@ struct MobileReaderView: View {
                 BookReaderView(
                     item: doc.item,
                     url: url,
+                    wordsPerMinute: wordsPerMinute,
                     annotationsModel: annotationsModel,
                     onEditAnnotation: { editingAnnotation = $0 },
                     onAnnotationsChanged: onChanged,
@@ -193,7 +196,7 @@ struct MobileReaderView: View {
                            onUserScroll: { if n != nil { following = false } },
                            onProgress: { p in progressChanged(p) }) {
             VStack(alignment: .leading, spacing: 20) {
-                ArticleHeader(item: doc.item)
+                ArticleHeader(item: doc.item, wordsPerMinute: wordsPerMinute)
                 MarkdownBody(
                     blocks: blocks,
                     overlay: overlay,

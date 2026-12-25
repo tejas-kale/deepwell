@@ -320,7 +320,7 @@ public struct ManualFocusPreview: Sendable {
             rows.append(Row(id: id, title: title, status: item?.status, remainingMinutes: remaining))
             if let item, remaining != nil {
                 let minutes = item.status == .done ? previous?.minutes
-                    : MenuSizing.fullMinutes(item, wordsPerMinute: sizing.wordsPerMinute)
+                    : ReadingTime.fullMinutes(item, wordsPerMinute: sizing.wordsPerMinute)
                 entries.append(MenuEntry(itemID: id, title: title, minutes: minutes ?? 0, reason: ""))
             }
         }

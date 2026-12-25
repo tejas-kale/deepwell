@@ -271,7 +271,7 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(saved.queue?.topic, "Previously picked")
         XCTAssertEqual(saved.queue?.entries.map(\.itemID), ["c00", "c01"])
         XCTAssertTrue(saved.choices.isEmpty)
-        XCTAssertEqual(try service.progress()?.next?.entry.reason, "Start here")
+        XCTAssertEqual(try service.progress(wordsPerMinute: 230)?.next?.entry.reason, "Start here")
         XCTAssertEqual(service.recentTopics(), ["Previously picked"])
 
         var draft = saved.manualDraft(editing: false)
@@ -297,7 +297,7 @@ final class ServiceTests: XCTestCase {
         let saved = try svc.saveManual(draft, sizing: sizing)
         XCTAssertEqual(saved.queue?.topic, "Long reads")
         XCTAssertEqual(saved.queue?.entries.map(\.itemID), ["long"])
-        XCTAssertEqual(try svc.progress()?.fraction, 0.5)
+        XCTAssertEqual(try svc.progress(wordsPerMinute: 230)?.fraction, 0.5)
         XCTAssertEqual(svc.recentTopics(), ["Long reads"])
 
         draft = svc.manualDraft(editing: false)
@@ -334,7 +334,7 @@ final class ServiceTests: XCTestCase {
         let edit = try second.saveManual(draft, sizing: sizing)
         XCTAssertEqual(edit.queue?.pickedAt, start)
         XCTAssertEqual(edit.queue?.entries.map(\.itemID), ["c02", "c00", "c01"])
-        XCTAssertEqual(try second.progress()?.doneCount, 1)
+        XCTAssertEqual(try second.progress(wordsPerMinute: 230)?.doneCount, 1)
         XCTAssertEqual(second.recentTopics(), ["Renamed"])
 
         var replacement = second.manualDraft(editing: false)
@@ -673,7 +673,7 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(cal.component(.weekday, from: menu.weekStart), 2)  // Monday
 
         try svc.pick(bundleIndex: 1)
-        XCTAssertEqual(try svc.progress()?.doneCount, 0)
+        XCTAssertEqual(try svc.progress(wordsPerMinute: 230)?.doneCount, 0)
 
         // Restart: fresh service and store over the same file.
         let svc2 = MenuService(index: index, builder: MenuBuilder(model: ScriptedModel([])), store: MenuStore(url: store.url), now: { when })
@@ -687,7 +687,7 @@ final class ServiceTests: XCTestCase {
             let item = Item(id: id, type: .youtube, title: "T", durationMinutes: 45, status: .done, progress: 1)
             try index.upsert(path: "\(id).md", document: ItemDocument(item: item, body: ""), modified: Date())
         }
-        let p = try XCTUnwrap(svc2.progress())
+        let p = try XCTUnwrap(svc2.progress(wordsPerMinute: 230))
         XCTAssertEqual(p.doneCount, 2)
         XCTAssertEqual(p.fraction, 0.4, accuracy: 0.001)
         XCTAssertEqual(p.next?.entry.itemID, "c07")
@@ -758,7 +758,7 @@ final class CurrentFocusTests: XCTestCase {
     }
 
     func testNoFileMeansNoPickAndCreatesNothing() {
-        let focus = CurrentFocus.load(library: library, items: [])
+        let focus = CurrentFocus.load(library: library, items: [], wordsPerMinute: 230)
         XCTAssertNil(focus.queue)
         XCTAssertNil(focus.progress)
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.appendingPathComponent(".deepwell").path),
@@ -768,7 +768,7 @@ final class CurrentFocusTests: XCTestCase {
     func testMenuWithoutPickMeansNoPick() throws {
         let menu = WeeklyMenu(builtAt: week, weekStart: week, bundles: [])
         try MenuStore(libraryFolder: library).save(MenuState(menu: menu))
-        XCTAssertNil(CurrentFocus.load(library: library, items: []).queue)
+        XCTAssertNil(CurrentFocus.load(library: library, items: [], wordsPerMinute: 230).queue)
     }
 
     func testReadsTheMacsPickInOrderWithoutTouchingTheFile() throws {
@@ -779,7 +779,7 @@ final class CurrentFocusTests: XCTestCase {
 
         let items = [Item(id: "b", type: .article, title: "B", status: .reading, progress: 0.5),
                      Item(id: "a", type: .youtube, title: "A", status: .done, progress: 0.4)]
-        let focus = CurrentFocus.load(library: library, items: items)
+        let focus = CurrentFocus.load(library: library, items: items, wordsPerMinute: 230)
 
         XCTAssertEqual(focus.queue?.topic, "Rust")
         let rows = try XCTUnwrap(focus.progress?.rows)
@@ -797,11 +797,31 @@ final class CurrentFocusTests: XCTestCase {
     }
 
     func testUpdatingItemsKeepsTheQueue() {
-        let focus = CurrentFocus(queue: queue(), items: [])
+        let focus = CurrentFocus(queue: queue(), items: [], wordsPerMinute: 230)
         XCTAssertEqual(focus.progress?.fraction, 0)
-        let later = focus.updating(items: [Item(id: "a", type: .article, title: "A", status: .done, progress: 1)])
+        let later = focus.updating(items: [Item(id: "a", type: .article, title: "A", status: .done, progress: 1)],
+                                   wordsPerMinute: 230)
         XCTAssertEqual(later.queue, focus.queue)
         XCTAssertEqual(later.progress!.fraction, 0.5, accuracy: 1e-9)
+    }
+
+    /// Issue 95: "a" was half read when an automatic bundle was built, so its entry holds only the 5 minutes left then.
+    func testRowsShowTheReadersFullTimeAtTheCurrentSpeed() throws {
+        let article = Item(id: "a", type: .article, title: "A", wordCount: 1_510, status: .reading, progress: 0.5)
+        let video = Item(id: "b", type: .youtube, title: "B", durationMinutes: 40)
+        let picked = WeekQueue(weekStart: .distantPast, pickedAt: .distantPast, topic: "T", entries: [
+            MenuEntry(itemID: "a", title: "A", minutes: 5, reason: ""),
+            MenuEntry(itemID: "b", title: "B", minutes: 20, reason: ""),
+            MenuEntry(itemID: "gone", title: "Gone", minutes: 7, reason: ""),
+        ])
+        let focus = CurrentFocus(queue: picked, items: [article, video], wordsPerMinute: 150)
+        XCTAssertEqual(focus.progress?.rows.map(\.entry.minutes), [11, 40, 7], "a missing item keeps its saved minutes")
+        XCTAssertEqual(ReadingTime.label(article, wordsPerMinute: 150), "11 min read")
+
+        let faster = focus.updating(items: [article, video], wordsPerMinute: 300)
+        XCTAssertEqual(faster.progress?.rows.map(\.entry.minutes), [6, 40, 7])
+        XCTAssertEqual(ReadingTime.label(article, wordsPerMinute: 300), "6 min read")
+        XCTAssertEqual(faster.queue, picked, "the saved queue is unchanged")
     }
 }
 

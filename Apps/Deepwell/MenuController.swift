@@ -14,8 +14,8 @@ final class MenuController {
     var state: MenuState { focusSession.state }
     private(set) var items: [Item] = []
     var progress: QueueProgress? { currentFocus.progress }
-    /// The picked queue and its progress, as of the last `refresh()`.
-    var currentFocus: CurrentFocus { CurrentFocus(queue: state.queue, items: items) }
+    /// The picked queue and its progress, as of the last `refresh()`, at the current reading speed.
+    var currentFocus: CurrentFocus { CurrentFocus(queue: state.queue, items: items, wordsPerMinute: settings.wordsPerMinute) }
     private(set) var isBuilding = false
     private(set) var errorMessage: String?
     /// Codex through codex-bridge is reachable or the Anthropic key is set.
@@ -55,7 +55,7 @@ final class MenuController {
     func focusForNudge() async -> CurrentFocus {
         let snapshot = await focusSession.readLatestFocus()
         refreshItems()
-        return CurrentFocus(queue: snapshot.queue, items: items)
+        return CurrentFocus(queue: snapshot.queue, items: items, wordsPerMinute: settings.wordsPerMinute)
     }
 
     func rebuild() {

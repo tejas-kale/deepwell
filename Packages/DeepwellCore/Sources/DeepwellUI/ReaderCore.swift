@@ -338,11 +338,13 @@ struct ScrollViewFinder: UIViewRepresentable {
 /// Title block: headline, then "Author · site · 12 min read" and an "Open original" link instead of the raw URL.
 public struct ArticleHeader: View {
     let item: Item
+    /// The "Reading speed" setting.
+    let wordsPerMinute: Int
     #if !os(macOS)
     @Environment(\.openURL) private var openURL
     #endif
 
-    public init(item: Item) { self.item = item }
+    public init(item: Item, wordsPerMinute: Int) { self.item = item; self.wordsPerMinute = wordsPerMinute }
 
     /// Seam: the Mac opens Safari specifically; iOS hands the link to the system.
     private func open(_ url: URL) {
@@ -356,19 +358,6 @@ public struct ArticleHeader: View {
     private var site: String? {
         guard let host = item.sourceURL?.host else { return nil }
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-    }
-
-    private var readTime: String? {
-        if item.type == .book {
-            let chapters = item.bookChapters
-            guard chapters.contains(where: { $0.wordCount > 0 }) else { return nil }
-            let position = item.bookPosition ?? BookPosition(chapter: 0)
-            let remaining = item.status == .done ? 0 : position.remainingWords(in: chapters)
-            let minutes = (remaining / 230).rounded(.up).formatted(.number.precision(.fractionLength(0)))
-            return "\(minutes) min left"
-        }
-        guard let w = item.wordCount, w > 0 else { return nil }
-        return "\(max(1, Int((Double(w) / 230).rounded()))) min read"
     }
 
     public var body: some View {
@@ -387,7 +376,7 @@ public struct ArticleHeader: View {
                 Text(item.title).font(.system(size: 34, weight: .bold, design: .serif)).lineSpacing(2)
             }
             HStack(spacing: 6) {
-                Text([item.author, site, readTime].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                Text([item.author, site, ReadingTime.label(item, wordsPerMinute: wordsPerMinute)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                 if let url = item.sourceURL {
                     Text("·")
                     Button("Open original") { open(url) }.linkButtonStyle()

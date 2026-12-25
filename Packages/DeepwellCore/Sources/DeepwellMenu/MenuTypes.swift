@@ -61,20 +61,13 @@ public struct MenuSettings: Codable, Equatable, Sendable {
 }
 
 public enum MenuSizing {
-    /// Minutes still needed for an item: `duration_minutes`, else `word_count / wpm` rounded up; nil if neither is
-    /// known (such items are not eligible because they cannot be sized). Partly-read items count what is left.
+    /// Minutes still needed for an item: its full length (`ReadingTime`) less the share already read; nil if the length
+    /// is not known (such items are not eligible because they cannot be sized).
     public static func remainingMinutes(_ item: Item, wordsPerMinute: Int = MenuSettings().wordsPerMinute) -> Int? {
-        guard let full = fullMinutes(item, wordsPerMinute: wordsPerMinute) else { return nil }
+        guard let full = ReadingTime.fullMinutes(item, wordsPerMinute: wordsPerMinute) else { return nil }
         let progress = item.progress.isFinite ? min(max(item.progress, 0), 1) : 0
         let left = (Double(full) * (1 - progress)).rounded(.up)
         return left >= Double(full) ? full : max(1, Int(left))
-    }
-
-    static func fullMinutes(_ item: Item, wordsPerMinute: Int) -> Int? {
-        if let duration = item.durationMinutes, duration > 0 { return duration }
-        guard let words = item.wordCount, words > 0 else { return nil }
-        let speed = max(1, wordsPerMinute)
-        return (words - 1) / speed + 1
     }
 }
 
