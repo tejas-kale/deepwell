@@ -19,6 +19,8 @@ final class FocusLibrary {
 
     /// nil until Current Focus has loaded once.
     private(set) var focus: CurrentFocus?
+    /// The bundle limits and reading speed set on the Mac, from the iCloud key-value store.
+    private(set) var sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
 
     // Library tab (ticket 19): the whole index, filtered and searched like the Mac's list.
     /// Full-text search over the per-device index (title, author, tags, body); empty lists everything.
@@ -42,6 +44,7 @@ final class FocusLibrary {
     private(set) var index: LibraryIndex?
     private(set) var annotationsModel: LibraryAnnotationsModel?
     private(set) var annotationsRevision = 0
+    @ObservationIgnored private var sizingObserver: NSObjectProtocol?
     @ObservationIgnored private var sync: LibrarySync?
     @ObservationIgnored private var watcher: LibraryWatcher?
     @ObservationIgnored private var menuPresenter: SharedFilePresenter?
@@ -59,6 +62,14 @@ final class FocusLibrary {
         self.location = location
         self.onSynced = onSynced
         self.onFocusLoaded = onFocusLoaded
+        sizingObserver = NotificationCenter.default.addObserver(
+            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+            object: NSUbiquitousKeyValueStore.default, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadSizing() }
+        }
+        NSUbiquitousKeyValueStore.default.synchronize()
+        reloadSizing()
         do {
             let index = try LibraryIndex(url: LibraryIndex.defaultIndexURL())
             self.index = index
@@ -98,6 +109,8 @@ final class FocusLibrary {
     }
 
     func stop() {
+        if let sizingObserver { NotificationCenter.default.removeObserver(sizingObserver) }
+        sizingObserver = nil
         watcher?.stop(); watcher = nil
         menuPresenter?.stop(); menuPresenter = nil
         focusSession?.stop()
@@ -109,9 +122,19 @@ final class FocusLibrary {
 
     /// Foreground, pull to refresh: re-scan the files and re-read the pick.
     func refresh() {
+        NSUbiquitousKeyValueStore.default.synchronize()
+        reloadSizing()
         scheduleSync()
         focusSession?.refresh()
         pinned = []   // ask iCloud again: it may have evicted something while the app was away
+    }
+
+    /// A new reading speed changes the minutes in the queue, so the focus is worked out again.
+    private func reloadSizing() {
+        let latest = FocusSizing(store: NSUbiquitousKeyValueStore.default)
+        guard latest != sizing else { return }
+        sizing = latest
+        focus = focus?.updating(items: allItems, wordsPerMinute: latest.wordsPerMinute)
     }
 
     /// The reader wrote status or progress: show it in the queue now, without waiting for the watcher.
@@ -158,7 +181,7 @@ final class FocusLibrary {
 
     private func updateFocus() {
         guard let snapshot = focusSession?.snapshot else { return }
-        focus = CurrentFocus(queue: snapshot.queue, items: allItems)
+        focus = CurrentFocus(queue: snapshot.queue, items: allItems, wordsPerMinute: sizing.wordsPerMinute)
         pinFocus()
         onFocusLoaded()
     }
@@ -198,7 +221,7 @@ final class FocusLibrary {
             let list = try index.list()
             allItems = list.map(\.item)
             byID = Dictionary(list.map { ($0.item.id, $0) }, uniquingKeysWith: { a, _ in a })
-            focus = focus?.updating(items: allItems)
+            focus = focus?.updating(items: allItems, wordsPerMinute: sizing.wordsPerMinute)
             pinFocus(force: true)
         } catch {
             errorMessage = "Query failed: \(error.localizedDescription)"

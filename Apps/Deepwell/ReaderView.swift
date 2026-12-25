@@ -47,6 +47,7 @@ struct ReaderView: View {
     private var openRouter: OpenRouterAccount { .shared }
     private var gemini: GeminiAccount { .shared }
 
+    private var wordsPerMinute: Int { Preferences.shared.menu.wordsPerMinute }
     private var speechProvider: SpeechProvider { Preferences.shared.narration.provider }
     private var providerAvailability: ProviderAvailability {
         ProviderAvailability(hasAnthropic: MacKeys.anthropic.load() != nil,
@@ -88,6 +89,7 @@ struct ReaderView: View {
                 BookReaderView(
                     item: doc.item,
                     url: url,
+                    wordsPerMinute: wordsPerMinute,
                     annotationsModel: annotationsModel,
                     onEditAnnotation: { editingAnnotation = $0 },
                     onAnnotationsChanged: onChanged,
@@ -235,7 +237,7 @@ struct ReaderView: View {
                            onUserScroll: { if n != nil { following = false } },
                            onProgress: { p in progressChanged(p) }) {
             VStack(alignment: .leading, spacing: 20) {
-                ArticleHeader(item: doc.item)
+                ArticleHeader(item: doc.item, wordsPerMinute: wordsPerMinute)
                 MarkdownBody(
                     blocks: blocks,
                     overlay: overlay,

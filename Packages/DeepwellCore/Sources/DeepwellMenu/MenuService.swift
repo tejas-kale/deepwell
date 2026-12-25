@@ -5,6 +5,8 @@ import DeepwellIndex
 /// Progress of the week queue, derived from current item status (nothing stored).
 public struct QueueProgress: Equatable, Sendable {
     public struct Row: Equatable, Sendable {
+        /// The picked entry, with `minutes` as the item's full length now. The saved minutes stay only when the item
+        /// is missing or has no known length.
         public var entry: MenuEntry
         public var status: ItemStatus?      // nil: item no longer in the library
         public var progress: Double
@@ -20,10 +22,12 @@ public struct QueueProgress: Equatable, Sendable {
     }
     public var next: Row? { rows.first { $0.status != nil && $0.status != .done } }
 
-    public static func compute(queue: WeekQueue, items: [Item]) -> QueueProgress {
+    public static func compute(queue: WeekQueue, items: [Item], wordsPerMinute: Int) -> QueueProgress {
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return QueueProgress(rows: queue.entries.map { e in
             guard let i = byID[e.itemID] else { return Row(entry: e, status: nil, progress: 0) }
+            var e = e
+            e.minutes = ReadingTime.fullMinutes(i, wordsPerMinute: wordsPerMinute) ?? e.minutes
             return Row(entry: e, status: i.status, progress: i.status == .done ? 1 : min(max(i.progress, 0), 1))
         })
     }
@@ -126,8 +130,8 @@ public final class MenuService: @unchecked Sendable {
         return currentFocus().snapshot
     }
 
-    public func progress() throws -> QueueProgress? {
+    public func progress(wordsPerMinute: Int) throws -> QueueProgress? {
         guard let q = currentFocus().snapshot.queue else { return nil }
-        return QueueProgress.compute(queue: q, items: try index.list().map(\.item))
+        return QueueProgress.compute(queue: q, items: try index.list().map(\.item), wordsPerMinute: wordsPerMinute)
     }
 }

@@ -48,6 +48,7 @@ struct MobileRootView: View {
             if let library = app.library {
                 NavigationStack {
                     MobileReaderView(title: "Book", url: book.url, libraryFolder: library.folder,
+                                     wordsPerMinute: library.sizing.wordsPerMinute,
                                      onChanged: { library.itemChanged() })
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
@@ -252,6 +253,7 @@ private func reader(_ library: FocusLibrary, _ entry: IndexedItem, target: Annot
         title: entry.item.title,
         url: library.fileURL(for: entry),
         libraryFolder: library.folder,
+        wordsPerMinute: library.sizing.wordsPerMinute,
         index: library.index,
         initialAnnotationTarget: target,
         annotationsRevision: library.annotationsRevision,

@@ -28,7 +28,6 @@ struct FocusQueueList: View {
     let library: FocusLibrary
     /// iPad: the selected row drives the reader column. iPhone: nil, rows push with NavigationLink.
     var selection: Binding<String?>?
-    @State private var sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
     @State private var draft: ManualFocusDraft?
     @State private var reviewing = false
 
@@ -64,14 +63,7 @@ struct FocusQueueList: View {
                 }
             }
         }
-        .modifier(FocusSheets(library: library, sizing: sizing, draft: $draft, reviewing: $reviewing))
-        .task {
-            NSUbiquitousKeyValueStore.default.synchronize()
-            sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSUbiquitousKeyValueStore.didChangeExternallyNotification)) { _ in
-            sizing = FocusSizing(store: NSUbiquitousKeyValueStore.default)
-        }
+        .modifier(FocusSheets(library: library, sizing: library.sizing, draft: $draft, reviewing: $reviewing))
         .refreshable { library.refresh() }
     }
 

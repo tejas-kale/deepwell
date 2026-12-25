@@ -49,6 +49,8 @@ final class BookChapterNarrationController {
 
 public struct BookReaderView: View {
     let url: URL
+    /// The "Reading speed" setting, for the time left in the header.
+    let wordsPerMinute: Int
     let annotationsModel: ArticleAnnotationsModel?
     let onEditAnnotation: ((Annotation) -> Void)?
     let onAnnotationsChanged: (() -> Void)?
@@ -70,7 +72,7 @@ public struct BookReaderView: View {
     @State private var narrationController = BookChapterNarrationController()
     @State private var coverFailed = false
 
-    public init(item: Item, url: URL,
+    public init(item: Item, url: URL, wordsPerMinute: Int,
                 annotationsModel: ArticleAnnotationsModel? = nil,
                 onEditAnnotation: ((Annotation) -> Void)? = nil,
                 onAnnotationsChanged: (() -> Void)? = nil,
@@ -81,6 +83,7 @@ public struct BookReaderView: View {
                 onGenerateLocalAudio: ((String, String, String, URL) -> Void)? = nil,
                 onChanged: @escaping () -> Void) {
         self.url = url
+        self.wordsPerMinute = wordsPerMinute
         self.annotationsModel = annotationsModel
         self.onEditAnnotation = onEditAnnotation
         self.onAnnotationsChanged = onAnnotationsChanged
@@ -348,10 +351,10 @@ public struct BookReaderView: View {
                     coverFailed = true
                 }
                 .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
-                ArticleHeader(item: session.item)
+                ArticleHeader(item: session.item, wordsPerMinute: wordsPerMinute)
             }
         } else {
-            ArticleHeader(item: session.item)
+            ArticleHeader(item: session.item, wordsPerMinute: wordsPerMinute)
         }
     }
 

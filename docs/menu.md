@@ -4,8 +4,8 @@ Code: `Packages/DeepwellCore/Sources/DeepwellMenu`. App glue: `Apps/Deepwell/Men
 (the Current Focus column in `LibraryView` shows the picked bundle, or the menu with Build Menu / Rebuild).
 `DeepwellTagging/AnthropicClient.swift` is a small shared Messages API client reusing `APIKeyStore`/`HTTPTransport`.
 
-- **Eligible:** status `unread` or `reading` and a known length. Length = `duration_minutes`, else `ceil(word_count / 230)`
-  (230 wpm, stated assumption); partly-read items count the remaining share. Items with neither are excluded.
+- **Eligible:** status `unread` or `reading` and a known length. Length = `duration_minutes`, else `ceil(word_count / reading speed)`
+  (`ReadingTime`; 230 words/min unless changed in Settings); partly-read items count the remaining share. Items with neither are excluded.
 - **Prompt:** id | title | type | tags | minutes | summary for up to 250 items, plus "recently picked topics" (`MenuService.recentTopics`,
   last 4 picks). Model `claude-sonnet-5-5`.
 - **Sizing: time only.** Up to 4 h per bundle (aim close to it), at least 2.5 h and 3 items, no item cap; 1-5 bundles.
@@ -18,7 +18,9 @@ Code: `Packages/DeepwellCore/Sources/DeepwellMenu`. App glue: `Apps/Deepwell/Men
   data, never the model.
 - **Persistence:** The Mac stores the generated menu in `<library>/.deepwell/menu.json`; existing picks and history
   in that file still load. The first run imports the old Application Support file (ticket 13, docs/storage.md).
-- **Queue:** Progress is derived from the index (`QueueProgress`, time-weighted). Rebuilding the menu keeps the
+- **Queue:** Progress is derived from the index (`QueueProgress`, time-weighted). Each row shows the item's full reading
+  time at the current reading speed, the same as the reader header (both use `ReadingTime`). The minutes saved with the
+  pick are used only when the item is missing or has no known length. Rebuilding the menu keeps the
   active queue. Picking a generated bundle can replace a manual list and vice versa.
 
 ## Manual Current Focus (issue 47, simplified in issues 49 and 51)
@@ -95,7 +97,7 @@ the permission request and the click or tap). Mac glue: `Apps/Deepwell/NudgeCont
 - **No nudge** without a queue, on the pick's calendar day, from the end of the pick's ISO week, when the fraction is
   1, when nudges are off, or when today is already recorded as nudged.
 - **Article:** among queue rows whose item is in the library, the first `reading` one, else the first `unread` one.
-  Minutes left = entry minutes × (1 − progress), rounded up, at least 1 (snapped to a millionth of a minute first, so
+  Minutes left = the row's full minutes × (1 − progress), rounded up, at least 1 (snapped to a millionth of a minute first, so
   floating-point noise such as 10 × (1 − 0.7) = 3.0000000000000004 gives 3, not 4). The payload is the item id.
 - **iPhone (ticket 10):** on launch (when Current Focus loads), every foreground and every index refresh (files
   synced, or the reader changed an item) before tonight's nudge time: if eligible and behind, it schedules the

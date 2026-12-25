@@ -119,6 +119,7 @@ final class LocalNarrationToolbarTests: XCTestCase {
         let bookView = BookReaderView(
             item: bookItem,
             url: bookURL,
+            wordsPerMinute: 230,
             localNarrationQueue: queue,
             onGenerateLocalAudio: { chapterTitle, displayTitle, body, folder in
                 queue.enqueue([
