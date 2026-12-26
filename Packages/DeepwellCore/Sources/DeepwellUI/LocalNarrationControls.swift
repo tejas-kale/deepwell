@@ -323,6 +323,9 @@ private struct LocalNarrationQueueRow: View {
                     .font(.caption)
                     .foregroundStyle(isFailed ? AnyShapeStyle(Ayu.red) : AnyShapeStyle(.secondary))
                     .fixedSize(horizontal: false, vertical: true)
+                if let speakers = item.speakerSummary {
+                    Text(speakers).font(.caption).textSelection(.enabled)
+                }
                 if let problem = item.imageProblem {
                     DisclosureGroup(problem.summary) {
                         Text(problem.detail)

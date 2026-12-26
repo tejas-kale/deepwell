@@ -97,6 +97,21 @@ can use Python and the model. Nothing goes to a cloud service.
   for example, "2 of 10 images couldn't be described", with the reasons below.
 - Articles with audio made before this need generating again to include descriptions.
 
+### Article quotes in local audio
+
+Deepwell sends article passages to the local worker at `POST /quotes/speakers`.
+Consecutive block quote paragraphs share an ID. A heading starts a new section.
+The queue lists the speakers and voices. If the lookup fails, the queue shows
+the error and the narrator reads the quotes. The next run retries the lookup.
+
+Deepwell saves successful replies in `<item>.narration/quote-speakers.json`.
+The Mac and iPhone readers check the article fingerprint before using the file.
+Helen Taylor (`helen_taylor`) reads quotes attributed to women and Phil Benson
+(`phil_benson`) reads quotes attributed to men. The configured narrator reads
+unidentified quotes. Each quote uses its voice in the audio cache key.
+To repeat attribution, remove the speaker file and queue the article again.
+The worker installation guide lists the required voice clips.
+
 ## Phone (ticket 17)
 
 - Reader: `MobileReaderView` has the same Listen button, `ListenOverlay` ("Jump to current" pill + `ListenBar`, from

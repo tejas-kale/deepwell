@@ -80,6 +80,7 @@ public struct ScriptChunk: Equatable, Sendable {
     /// sha256(model, voice, text), plus the style cue for providers that get one (`SpeechClient.style(for:)`):
     /// reused while it matches, regenerated when any part changes.
     public var key: String
+    public var voiceOverride: String?
     /// True when this chunk consists of blockquote text.
     public var isQuote: Bool
     /// True when this chunk opens a contiguous blockquote run.

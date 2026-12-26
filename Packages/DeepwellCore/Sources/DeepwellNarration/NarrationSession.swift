@@ -149,6 +149,7 @@ public final class NarrationSession {
 
     private var manifest: NarrationManifest
     private let preferLocalNarration: Bool
+    private var quoteFingerprint: String?
     private let rebuildScript: ([String: String]) -> NarrationScript
     private var loadedImageNarrations: [String: String]
     private let client: SpeechClient
@@ -207,6 +208,9 @@ public final class NarrationSession {
                   folder: folder, settings: settings, keys: keys, transport: transport,
                   transcriber: transcriber, durationOf: durationOf, retryDelays: retryDelays,
                   preferLocalNarration: preferLocalNarration)
+        if item.type == .article {
+            quoteFingerprint = try? QuotePassage.fingerprint(QuotePassage.article(body, title: item.title))
+        }
     }
 
     public convenience init(chapterTitle: String, chapterBody: String, folder: URL, settings: NarrationSettings,
@@ -273,7 +277,14 @@ public final class NarrationSession {
                     diskHasLocalManifest = true
                 }
                 if preferLocalNarration, LocalFishNarration.isLocalModel(m.model) {
-                    let perChunkScript = script.forLocalFish(model: m.model, voice: m.voice)
+                    let original = script.forLocalFish(model: m.model, voice: m.voice)
+                    var candidates = [original]
+                    if let quoteFingerprint {
+                        try? await ICloudPlaceholder.ensureLocal(QuoteSpeakers.url(folder), timeout: 15)
+                        if let saved = QuoteSpeakers.load(folder, fingerprint: quoteFingerprint) {
+                            candidates.insert(saved.applying(to: original, model: m.model), at: 0)
+                        }
+                    }
                     let legacyScript = script.forLegacySingleChunkLocalFish(model: m.model, voice: m.voice)
                     func isComplete(_ candidate: NarrationScript) -> Bool {
                         !candidate.chunks.isEmpty && candidate.chunks.allSatisfy { c in
@@ -281,7 +292,7 @@ public final class NarrationSession {
                             return rec.starts.count == c.words.count && exists(rec.file)
                         }
                     }
-                    if let matched = [perChunkScript, legacyScript].first(where: isComplete) {
+                    if let matched = (candidates + [legacyScript]).first(where: isComplete) {
                         script = matched
                         statuses = Array(repeating: .missing, count: matched.chunks.count)
                         manifest = m

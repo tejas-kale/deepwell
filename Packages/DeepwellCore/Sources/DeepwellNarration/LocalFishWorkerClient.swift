@@ -270,17 +270,28 @@ public struct LocalFishWorkerClient: Sendable {
         }
     }
 
-    public func submitJob(itemID: String, title: String, text: String, paragraphs: [String]) async throws -> String {
+    func speakers(_ passages: [QuotePassage]) async throws -> [String: QuoteSpeakers.Speaker] {
+        var request = URLRequest(url: endpoint("quotes/speakers"), timeoutInterval: 300)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["passages": passages])
+        let (data, response) = try await send(request)
+        try ensureOK(response, data: data)
+        return try JSONDecoder().decode([String: QuoteSpeakers.Speaker].self, from: data)
+    }
+
+    public func submitJob(itemID: String, title: String, text: String, paragraphs: [String], voice: String? = nil) async throws -> String {
         let url = endpoint("jobs")
         var req = URLRequest(url: url, timeoutInterval: 30)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "item_id": itemID,
             "title": title,
             "text": text,
             "paragraphs": paragraphs,
         ]
+        payload["voice"] = voice
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let (data, resp) = try await send(req)
         try ensureOK(resp, data: data)
