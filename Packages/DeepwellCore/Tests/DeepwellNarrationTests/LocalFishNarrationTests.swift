@@ -517,6 +517,34 @@ final class LocalFishNarrationTests: XCTestCase {
 
     // MARK: - Local Fish worker client and sequential FIFO queue
 
+    func testQuoteVoices() async throws {
+        let stub = LocalWorkerStub(audioData: Self.playableM4A)
+        let queue = LocalNarrationQueue(baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
+                                        transport: stub, pollInterval: 0.005)
+        let article = "Helen said:\n\n> First.\n\nPhil said:\n\n> Second.\n\n# Elsewhere\n\n> Third."
+        func run() async {
+            queue.enqueueArticle(item: item, body: article, itemURL: itemFile, pronunciations: [:])
+            await queue.waitUntilIdle()
+        }
+        await run()
+        XCTAssertTrue(stub.voices.allSatisfy { $0 == nil })
+        let originalCount = stub.voices.count
+        XCTAssertTrue(queue.items.last?.speakerSummary?.contains("404") == true)
+        stub.hasSpeakers = true
+        await run()
+        XCTAssertEqual(Array(stub.voices.dropFirst(originalCount)), ["helen_taylor", "phil_benson"])
+        let session = NarrationSession(
+            item: item, body: article, folder: folder,
+            settings: NarrationSettings(model: "gemini-3.8-flash-tts", voice: "Kore"),
+            pronunciations: [:], keys: InMemoryAPIKeyStore(key: nil), transcriber: nil
+        )
+        await session.open()
+        XCTAssertTrue(session.isUsingLocalNarration)
+        let request = LocalNarrationJobRequest.article(item: item, body: article, folder: folder, pronunciations: [:])
+        XCTAssertEqual(session.script.chunks.map(\.key), request.script.chunks.map(\.key))
+        XCTAssertEqual(request.script.chunks.filter(\.isQuote).map(\.voiceOverride), ["helen_taylor", "phil_benson", nil])
+    }
+
     func testQueueExecutesMultipleItemsStrictlySequentiallyAndWritesOutputs() async throws {
         let stub = LocalWorkerStub(audioData: Self.playableM4A)
         let folder1 = library.appendingPathComponent("first.narration")
@@ -1768,6 +1796,9 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
     private var jobs: [String: JobRecord] = [:]
     private var activeJobs = 0
     private var _maxConcurrentJobs = 0
+    var hasSpeakers = false
+    private var sentVoices: [String?] = []
+    var voices: [String?] { lock.withLock { sentVoices } }
     private var _submittedItemIDs: [String] = []
     private var _submittedParagraphs: [String: [String]] = [:]
     private var _annotationEndpointCalls = 0
@@ -1812,6 +1843,12 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
             return try jsonResponse(url: url, code: 200, object: body)
         }
 
+        if path == "/quotes/speakers" {
+            return try jsonResponse(url: url, code: hasSpeakers ? 200 : 404, object: [
+                "1": ["name": "Helen", "gender": "female"],
+                "2": ["name": "Phil", "gender": "male"]
+            ])
+        }
         if method == "POST", path == "/jobs" {
             let json = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
             let itemID = json["item_id"] as! String
@@ -1824,6 +1861,7 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
                 nextJobNumber += 1
                 let id = "job-\(nextJobNumber)"
                 _submittedItemIDs.append(itemID)
+                sentVoices.append(json["voice"] as? String)
                 _submittedParagraphs[itemID, default: []].append(contentsOf: paragraphs)
                 activeJobs += 1
                 _maxConcurrentJobs = max(_maxConcurrentJobs, activeJobs)

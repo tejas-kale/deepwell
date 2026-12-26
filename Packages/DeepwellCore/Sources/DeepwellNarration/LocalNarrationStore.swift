@@ -64,6 +64,7 @@ public enum LocalNarrationArtefacts {
     public static let protectedNames: Set<String> = fileNames.union([
         annotationCacheDirectory,
         imageNarrationsJSON,
+        "quote-speakers.json",
     ])
 }
 

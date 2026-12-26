@@ -81,6 +81,7 @@ public struct ScriptChunk: Equatable, Sendable {
     /// reused while it matches, regenerated when any part changes.
     public var key: String
     /// True when this chunk consists of blockquote text.
+    public var voiceOverride: String?
     public var isQuote: Bool
     /// True when this chunk opens a contiguous blockquote run.
     public var entersQuote: Bool

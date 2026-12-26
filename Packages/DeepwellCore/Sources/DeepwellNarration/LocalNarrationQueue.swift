@@ -13,6 +13,7 @@ public struct LocalNarrationJobRequest: Identifiable, Equatable, Sendable {
     public var title: String
     public var folder: URL
     public var script: NarrationScript
+    var passages: [QuotePassage] = []
 
     public init(id: UUID = UUID(), itemID: String, title: String, folder: URL, script: NarrationScript) {
         self.id = id
@@ -38,7 +39,15 @@ public struct LocalNarrationJobRequest: Identifiable, Equatable, Sendable {
             voice: LocalFishNarration.defaultVoice,
             imageNarrations: imageNarrations
         )
-        return LocalNarrationJobRequest(id: id, itemID: item.id, title: item.title, folder: folder, script: script)
+        var request = LocalNarrationJobRequest(id: id, itemID: item.id, title: item.title, folder: folder, script: script)
+        if item.type == .article {
+            request.passages = QuotePassage.article(body, title: item.title)
+            if let fingerprint = try? QuotePassage.fingerprint(request.passages),
+               let saved = QuoteSpeakers.load(folder, fingerprint: fingerprint) {
+                request.script = saved.applying(to: script, model: LocalFishNarration.defaultModel)
+            }
+        }
+        return request
     }
 
     /// Builds a book chapter request. `chapterTitle` must match `chapter.title` used during playback so the
@@ -257,6 +266,7 @@ public struct LocalNarrationQueueItem: Identifiable, Equatable, Sendable {
     public var workerJobID: String?
     public var enqueuedAt: Date
     /// Set when some images have no description. The audio is still made.
+    public var speakerSummary: String?
     public var imageProblem: ImageNarrationProblem?
 }
 
@@ -945,6 +955,33 @@ public final class LocalNarrationQueue {
             return
         }
 
+        var request = request
+        if request.passages.contains(where: { $0.quote_id != nil }) {
+            let summary: String
+            do {
+                let fingerprint = try QuotePassage.fingerprint(request.passages)
+                let saved: QuoteSpeakers
+                if let cached = QuoteSpeakers.load(request.folder, fingerprint: fingerprint) {
+                    saved = cached
+                } else {
+                    let speakers = try await client.speakers(request.passages)
+                    try Task.checkCancellation()
+                    guard !cancelledIDs.contains(request.id) else { return }
+                    saved = QuoteSpeakers(fingerprint: fingerprint, speakers: speakers)
+                    try saved.save(request.folder)
+                }
+                request.script = saved.applying(to: request.script, model: LocalFishNarration.defaultModel)
+                summary = saved.summary
+            } catch {
+                guard !Task.isCancelled, !cancelledIDs.contains(request.id) else { return }
+                summary = "Using the narrator for quotes. " + error.localizedDescription
+            }
+            if let index = items.firstIndex(where: { $0.id == request.id }) {
+                items[index].speakerSummary = summary
+                onStateChange?(items[index])
+            }
+        }
+
         let rawModel = annotatorModelProvider().trimmingCharacters(in: .whitespacesAndNewlines)
         let annotatorModel = rawModel.isEmpty ? LocalFishNarration.defaultAnnotatorModel : rawModel
         let promptVersion = LocalFishNarration.annotatorPromptVersion
@@ -1170,7 +1207,8 @@ public final class LocalNarrationQueue {
                         itemID: request.itemID,
                         title: request.title,
                         text: synthesisText,
-                        paragraphs: synthesisParagraphs.isEmpty ? [synthesisText] : synthesisParagraphs
+                        paragraphs: synthesisParagraphs.isEmpty ? [synthesisText] : synthesisParagraphs,
+                        voice: request.script.chunks[chunkIndex].voiceOverride
                     )
                     try Task.checkCancellation()
                     guard !cancelledIDs.contains(request.id) else {
