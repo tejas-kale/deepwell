@@ -51,6 +51,7 @@ final class LocalNarrationToolbarTests: XCTestCase {
         let host = NSHostingView(rootView: button)
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(button.tapAction, .enqueue)
+        XCTAssertEqual(button.systemImage, "waveform.badge.plus")
 
         button.triggerTap()
         XCTAssertEqual(enqueueCalls, 1)
@@ -77,7 +78,9 @@ final class LocalNarrationToolbarTests: XCTestCase {
         XCTAssertTrue(NarrationSession.hasLocalNarration(in: folder))
         XCTAssertEqual(card.presentation.stageText, "Audio ready")
 
-        // 4. Finished local audio: clicking opens the two-option regenerate confirmation alert.
+        // 4. Finished local audio: shows checkmark icon and clicking opens the two-option regenerate confirmation alert.
+        XCTAssertEqual(button.systemImage, "waveform.badge.checkmark")
+        XCTAssertNotNil(NSImage(systemSymbolName: button.systemImage, accessibilityDescription: nil))
         XCTAssertEqual(button.tapAction, .confirmRegenerate)
         button.triggerTap()
         XCTAssertTrue(alertOpen)
@@ -182,6 +185,7 @@ final class LocalNarrationToolbarTests: XCTestCase {
 
         XCTAssertEqual(queue.item(forFolder: chapterFolder)?.state, .done)
         XCTAssertTrue(NarrationSession.hasLocalNarration(in: chapterFolder))
+        XCTAssertEqual(chapterButton.systemImage, "waveform.badge.checkmark")
     }
 
     func testToolbarRegenerateSurfacesResetFailureWithoutEnqueuing() async throws {

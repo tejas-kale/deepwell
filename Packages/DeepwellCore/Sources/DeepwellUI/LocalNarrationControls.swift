@@ -56,6 +56,10 @@ public struct QueueAudioToolbarButton: View {
         return NarrationSession.hasLocalNarration(in: folder)
     }
 
+    var systemImage: String {
+        hasFinishedLocalAudio ? "waveform.badge.checkmark" : "waveform.badge.plus"
+    }
+
     var tapAction: QueueAudioTapAction {
         LocalNarrationQueue.queueAudioAction(
             forItem: queueItem,
@@ -106,7 +110,7 @@ public struct QueueAudioToolbarButton: View {
         Button {
             triggerTap()
         } label: {
-            Label("Queue Audio", systemImage: "waveform.badge.plus")
+            Label("Queue Audio", systemImage: systemImage)
         }
         .disabled(disabled)
         .help("Queue local Fish Audio narration for this \(subject)")
