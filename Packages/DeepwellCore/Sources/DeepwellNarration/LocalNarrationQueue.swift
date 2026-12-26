@@ -265,8 +265,8 @@ public struct LocalNarrationQueueItem: Identifiable, Equatable, Sendable {
     public var state: LocalNarrationJobState
     public var workerJobID: String?
     public var enqueuedAt: Date
-    /// Set when some images have no description. The audio is still made.
     public var speakerSummary: String?
+    /// Set when some images have no description. The audio is still made.
     public var imageProblem: ImageNarrationProblem?
 }
 

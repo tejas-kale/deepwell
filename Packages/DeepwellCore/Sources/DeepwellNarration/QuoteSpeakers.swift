@@ -67,8 +67,11 @@ struct QuoteSpeakers: Codable, Sendable {
     }
 
     var summary: String {
-        let names = Set(speakers.values.map { "\($0.name) (\($0.voice ?? "narrator"))" })
-        return names.isEmpty ? "No speakers identified." : names.sorted().joined(separator: ", ")
+        let quotes = speakers.keys.compactMap(Int.init).sorted().compactMap { number -> String? in
+            guard let speaker = speakers[String(number)] else { return nil }
+            return "Quote \(number): \(speaker.name) (\(speaker.voice ?? "narrator"))"
+        }
+        return quotes.isEmpty ? "No speakers identified." : quotes.joined(separator: ", ")
     }
 
     func applying(to script: NarrationScript, model: String) -> NarrationScript {

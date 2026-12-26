@@ -532,6 +532,7 @@ final class LocalFishNarrationTests: XCTestCase {
         XCTAssertTrue(queue.items.last?.speakerSummary?.contains("404") == true)
         stub.hasSpeakers = true
         await run()
+        XCTAssertEqual(queue.items.last?.speakerSummary, "Quote 1: Helen (helen_taylor), Quote 2: Phil (phil_benson)")
         XCTAssertEqual(Array(stub.voices.dropFirst(originalCount)), ["helen_taylor", "phil_benson"])
         let session = NarrationSession(
             item: item, body: article, folder: folder,
