@@ -85,24 +85,35 @@ the audio with its own voice. Keep Settings > Listen the same on both devices.
 ## Image descriptions in local audio
 
 Local audio on the Mac reads charts, diagrams and screenshots aloud at their place in the article. Before a job is
-annotated, `ImageNarrationPipeline` sends each image to the local Fish Audio worker (`POST /images/describe` in
-`tts-playground`), which classifies and describes it with Gemma 4 E2B. The worker runs outside the app's sandbox, so it
-can use Python and the model. Nothing goes to a cloud service.
+annotated, `ImageNarrationPipeline` passes each image to `GemmaImageDescriber`, which runs Gemma 4 E2B
+(`gemma-4-E2B-it.litertlm`) in-process inside the App Sandbox via Google's `LiteRT-LM` runtime (`CLiteRTLM_mac` on Metal
+GPU, with `LLGuidance` constrained JSON decoding). Nothing goes to a cloud service or to the external Fish Audio worker.
 
+- The model file is stored in app-managed storage under Application Support (`Deepwell/Models/gemma-4-E2B-it.litertlm`)
+  and can be downloaded or imported in Settings > Listen.
+- One shared `GemmaEngine` actor loads the model on demand, unloads it after 180 seconds of inactivity, and unloads it
+  before Fish Audio synthesis starts so Gemma does not compete with Drama 3 for Metal memory.
 - Photos, decorative images and images with a prominent person or animal are skipped.
-- `LocalWorkerImageDescriber` re-encodes each image as a PNG of at most 1600 pixels, because the model can't read WebP.
-  Article text is sent in its own fields. The reply must have a known category and 2 to 4 plain sentences.
-- Results, including skipped images, are saved in `<item>.narration/image-narrations.json`. The phone reuses them.
-- A failed image isn't saved, so generating the audio again retries it. The audio is still made, and the queue shows,
-  for example, "2 of 10 images couldn't be described", with the reasons below.
+- `GemmaImageDescriber` re-encodes each image as an opaque PNG of at most 1600 pixels, because the model can't read WebP.
+  Untrusted article paragraphs and captions are encoded as quoted JSON fields separate from instructions. The reply must
+  have a known category and 2 to 4 plain British English sentences.
+- Results, including skipped images, are saved in `<item>.narration/image-narrations.json`. The phone reuses them
+  without running a local vision model.
+- If the model file is missing or an image fails, the failure isn't cached so the next run retries it. Audio is still
+  made, and the queue shows, for example, "2 of 10 images couldn't be described", with the reasons below.
 - Articles with audio made before this need generating again to include descriptions.
 
 ### Article quotes in local audio
 
-Deepwell sends article passages to the local worker at `POST /quotes/speakers`.
-Consecutive block quote paragraphs share an ID. A heading starts a new section.
-The queue lists the speakers and voices. If the lookup fails, the queue shows
-the error and the narrator reads the quotes. The next run retries the lookup.
+`GemmaQuoteSpeakerResolver` identifies block-quote speakers and their voice genders in-process using the same shared
+`GemmaEngine` actor (no external worker endpoint is called). Consecutive block quote paragraphs share an ID, and a
+heading starts a new section. Each quote uses a two-step speaker lookup (introduction first, then up to three earlier
+prose passages), verifies every name against the article text, inherits the last speaker within the same section when
+unattributed, and resolves gender from pronoun passages before falling back to the first name. Untrusted article text
+and quotes are wrapped as quoted JSON data separate from instructions.
+
+The queue lists the speakers and voices. If the model file is missing or the lookup fails, the queue shows the error
+and the narrator reads the quotes. The next run retries the lookup.
 
 Deepwell saves successful replies in `<item>.narration/quote-speakers.json`.
 The Mac and iPhone readers check the article fingerprint before using the file.
@@ -110,7 +121,7 @@ Helen Taylor (`helen_taylor`) reads quotes attributed to women and Phil Benson
 (`phil_benson`) reads quotes attributed to men. The configured narrator reads
 unidentified quotes. Each quote uses its voice in the audio cache key.
 To repeat attribution, remove the speaker file and queue the article again.
-The worker installation guide lists the required voice clips.
+The Fish Audio worker handles speech synthesis only and still needs the voice clips listed in its installation guide.
 
 ## Phone (ticket 17)
 

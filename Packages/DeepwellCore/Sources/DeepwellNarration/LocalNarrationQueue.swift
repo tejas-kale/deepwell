@@ -308,6 +308,10 @@ public final class LocalNarrationQueue {
     /// (or clean text without a Gemini key), so the paused state makes no model request.
     private let shouldTryCodex: () -> Bool
     private let imageNarrationPipeline: ImageNarrationPipeline?
+    private let quoteSpeakerResolver: (any QuoteSpeakerResolving)?
+    /// Runs right before Fish Audio synthesis starts (used on Mac to unload in-process Gemma 4 E2B so it does not
+    /// compete with Drama 3 for Metal memory).
+    private let beforeSynthesis: (@Sendable () async -> Void)?
     private let pollInterval: TimeInterval
     private let durationOf: (URL) -> TimeInterval?
     private let now: () -> Date
@@ -324,6 +328,8 @@ public final class LocalNarrationQueue {
         bridgeReporter: @escaping CodexBridgeReporter = CodexBridgeReporting.none,
         shouldTryCodex: @escaping () -> Bool = { true },
         imageNarrationPipeline: ImageNarrationPipeline? = nil,
+        quoteSpeakerResolver: (any QuoteSpeakerResolving)? = nil,
+        beforeSynthesis: (@Sendable () async -> Void)? = nil,
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -340,6 +346,8 @@ public final class LocalNarrationQueue {
         self.bridgeReporter = bridgeReporter
         self.shouldTryCodex = shouldTryCodex
         self.imageNarrationPipeline = imageNarrationPipeline
+        self.quoteSpeakerResolver = quoteSpeakerResolver
+        self.beforeSynthesis = beforeSynthesis
         self.pollInterval = pollInterval
         self.durationOf = durationOf
         self.now = now
@@ -357,6 +365,8 @@ public final class LocalNarrationQueue {
         bridgeReporter: @escaping CodexBridgeReporter = CodexBridgeReporting.none,
         shouldTryCodex: @escaping () -> Bool = { true },
         imageNarrationPipeline: ImageNarrationPipeline? = nil,
+        quoteSpeakerResolver: (any QuoteSpeakerResolving)? = nil,
+        beforeSynthesis: (@Sendable () async -> Void)? = nil,
         pollInterval: TimeInterval = 1.0,
         durationOf: @escaping (URL) -> TimeInterval? = NarrationSession.audioDuration,
         now: @escaping () -> Date = Date.init,
@@ -373,6 +383,8 @@ public final class LocalNarrationQueue {
         self.bridgeReporter = bridgeReporter
         self.shouldTryCodex = shouldTryCodex
         self.imageNarrationPipeline = imageNarrationPipeline
+        self.quoteSpeakerResolver = quoteSpeakerResolver
+        self.beforeSynthesis = beforeSynthesis
         self.pollInterval = pollInterval
         self.durationOf = durationOf
         self.now = now
@@ -957,26 +969,33 @@ public final class LocalNarrationQueue {
 
         var request = request
         if request.passages.contains(where: { $0.quote_id != nil }) {
-            let summary: String
+            let summary: String?
             do {
                 let fingerprint = try QuotePassage.fingerprint(request.passages)
-                let saved: QuoteSpeakers
+                let saved: QuoteSpeakers?
                 if let cached = QuoteSpeakers.load(request.folder, fingerprint: fingerprint) {
                     saved = cached
-                } else {
-                    let speakers = try await client.speakers(request.passages)
+                } else if let resolver = quoteSpeakerResolver {
+                    let speakers = try await resolver.speakers(for: request.passages)
                     try Task.checkCancellation()
                     guard !cancelledIDs.contains(request.id) else { return }
-                    saved = QuoteSpeakers(fingerprint: fingerprint, speakers: speakers)
-                    try saved.save(request.folder)
+                    let fresh = QuoteSpeakers(fingerprint: fingerprint, speakers: speakers)
+                    try fresh.save(request.folder)
+                    saved = fresh
+                } else {
+                    saved = nil
                 }
-                request.script = saved.applying(to: request.script, model: LocalFishNarration.defaultModel)
-                summary = saved.summary
+                if let saved {
+                    request.script = saved.applying(to: request.script, model: LocalFishNarration.defaultModel)
+                    summary = saved.summary
+                } else {
+                    summary = nil
+                }
             } catch {
                 guard !Task.isCancelled, !cancelledIDs.contains(request.id) else { return }
                 summary = "Using the narrator for quotes. " + error.localizedDescription
             }
-            if let index = items.firstIndex(where: { $0.id == request.id }) {
+            if let summary, let index = items.firstIndex(where: { $0.id == request.id }) {
                 items[index].speakerSummary = summary
                 onStateChange?(items[index])
             }
@@ -1140,6 +1159,9 @@ public final class LocalNarrationQueue {
                     try? persistGoldenSet(fishSettings: lastFishSettings)
                 }
             }
+
+            // Release in-process Gemma 4 E2B before Fish Audio synthesis starts so they don't compete for Metal memory.
+            await beforeSynthesis?()
 
             for k in 0..<missingIndices.count {
                 try Task.checkCancellation()
