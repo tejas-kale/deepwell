@@ -157,6 +157,7 @@ public struct GemmaQuoteSpeakerResolver: QuoteSpeakerResolving {
         var seenNames: Set<String> = []
 
         for quoteID in orderedQuoteIDs {
+            try Task.checkCancellation()
             let section = sectionByQuoteID[quoteID] ?? 0
             let found = try await findSpeaker(passages: passages, quoteID: quoteID, article: article)
             let name = found.isEmpty ? (lastInSection[section] ?? "") : found
@@ -171,6 +172,7 @@ public struct GemmaQuoteSpeakerResolver: QuoteSpeakerResolving {
 
         var gendersByName: [String: QuoteSpeakers.Speaker.Gender] = [:]
         for name in uniqueNames {
+            try Task.checkCancellation()
             gendersByName[name] = try await resolveGender(name: name, prose: prose)
         }
 
@@ -238,6 +240,7 @@ public struct GemmaQuoteSpeakerResolver: QuoteSpeakerResolving {
     }
 
     private func askSpeaker(prompt: String) async throws -> String {
+        try Task.checkCancellation()
         let raw = try await engine.generateJSON(
             imagePNG: nil,
             prompt: prompt,
@@ -245,6 +248,7 @@ public struct GemmaQuoteSpeakerResolver: QuoteSpeakerResolving {
             sampler: .deterministic,
             maxOutputTokens: Self.maxOutputTokens
         )
+        try Task.checkCancellation()
         guard let data = raw.data(using: .utf8),
               let reply = try? JSONDecoder().decode(SpeakerReply.self, from: data) else {
             throw GemmaError.invalidReply("speaker reply wasn't in the expected format")
@@ -324,6 +328,7 @@ public struct GemmaQuoteSpeakerResolver: QuoteSpeakerResolving {
     }
 
     private func askGender(prompt: String) async throws -> QuoteSpeakers.Speaker.Gender {
+        try Task.checkCancellation()
         let raw = try await engine.generateJSON(
             imagePNG: nil,
             prompt: prompt,
@@ -331,6 +336,7 @@ public struct GemmaQuoteSpeakerResolver: QuoteSpeakerResolving {
             sampler: .deterministic,
             maxOutputTokens: Self.maxOutputTokens
         )
+        try Task.checkCancellation()
         guard let data = raw.data(using: .utf8),
               let reply = try? JSONDecoder().decode(GenderReply.self, from: data) else {
             throw GemmaError.invalidReply("gender reply wasn't in the expected format")

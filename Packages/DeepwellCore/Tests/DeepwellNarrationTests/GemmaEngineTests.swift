@@ -112,6 +112,84 @@ final class GemmaEngineTests: XCTestCase {
         XCTAssertThrowsError(try LiteRTLMGemmaSession.extractText(fromResponseJSON: "not json"))
     }
     #endif
+
+    @MainActor
+    func testDownloaderCancelFollowedByImmediateRetryIgnoresStaleCompletion() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DelayedDownloadURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer {
+            session.invalidateAndCancel()
+            DelayedDownloadURLProtocol.reset()
+        }
+
+        let dest = dir.appendingPathComponent("Models").appendingPathComponent(GemmaModelStorage.modelFilename)
+        let url = URL(string: "https://example.test/gemma-4-E2B-it.litertlm")!
+        let downloader = GemmaModelDownloader(modelURL: dest, downloadURL: url, session: session)
+
+        // Start first download, cancel it, and immediately start a second download before the first completes.
+        downloader.startDownload()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        downloader.cancelDownload()
+        downloader.startDownload()
+
+        if case .downloading = downloader.state {
+            // Expected: second download is active.
+        } else {
+            XCTFail("Expected second download to remain active, got \(downloader.state)")
+        }
+
+        // Wait for both the stale cancellation callback and the second download's completion to settle.
+        for _ in 0..<40 {
+            if case .installed = downloader.state { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        XCTAssertEqual(downloader.state, .installed(sizeBytes: Int64("second-download-payload".utf8.count)))
+        XCTAssertTrue(GemmaModelStorage.isModelInstalled(at: dest))
+    }
+}
+
+private final class DelayedDownloadURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private static var requestCount = 0
+    private var cancelled = false
+
+    static func reset() {
+        lock.withLock { requestCount = 0 }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let number: Int = Self.lock.withLock {
+            Self.requestCount += 1
+            return Self.requestCount
+        }
+        guard let url = request.url else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(number == 1 ? 60 : 120)) { [weak self] in
+            guard let self else { return }
+            if self.cancelled {
+                self.client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+                return
+            }
+            let payload = Data("second-download-payload".utf8)
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Length": "\(payload.count)"]
+            )!
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            self.client?.urlProtocol(self, didLoad: payload)
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {
+        cancelled = true
+    }
 }
 
 private final class SessionTracker: @unchecked Sendable {

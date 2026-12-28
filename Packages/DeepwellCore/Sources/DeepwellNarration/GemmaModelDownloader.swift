@@ -16,15 +16,19 @@ public final class GemmaModelDownloader {
     public let modelURL: URL
     public let downloadURL: URL
 
+    @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private var activeDownloadID: UUID?
     @ObservationIgnored private var downloadTask: URLSessionDownloadTask?
     @ObservationIgnored private var observation: NSKeyValueObservation?
 
     public init(
         modelURL: URL = GemmaModelStorage.defaultModelURL(),
-        downloadURL: URL = GemmaModelStorage.modelDownloadURL
+        downloadURL: URL = GemmaModelStorage.modelDownloadURL,
+        session: URLSession = .shared
     ) {
         self.modelURL = modelURL
         self.downloadURL = downloadURL
+        self.session = session
         refresh()
     }
 
@@ -41,9 +45,11 @@ public final class GemmaModelDownloader {
 
     public func startDownload() {
         guard downloadTask == nil else { return }
+        let downloadID = UUID()
+        activeDownloadID = downloadID
         state = .downloading(progress: 0)
         let targetURL = modelURL
-        let task = URLSession.shared.downloadTask(with: downloadURL) { [weak self] tempURL, response, error in
+        let task = session.downloadTask(with: downloadURL) { [weak self] tempURL, response, error in
             let result: Result<Void, Error>
             if let error {
                 result = .failure(error)
@@ -60,13 +66,13 @@ public final class GemmaModelDownloader {
                 result = .failure(GemmaError.loadFailed("download did not produce a file"))
             }
             Task { @MainActor [weak self] in
-                self?.finishDownload(result)
+                self?.finishDownload(id: downloadID, result: result)
             }
         }
         observation = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
             let fraction = min(max(progress.fractionCompleted, 0), 1)
             Task { @MainActor [weak self] in
-                guard let self, self.downloadTask != nil else { return }
+                guard let self, self.activeDownloadID == downloadID, self.downloadTask != nil else { return }
                 self.state = .downloading(progress: fraction)
             }
         }
@@ -75,6 +81,7 @@ public final class GemmaModelDownloader {
     }
 
     public func cancelDownload() {
+        activeDownloadID = nil
         downloadTask?.cancel()
         observation?.invalidate()
         observation = nil
@@ -102,7 +109,10 @@ public final class GemmaModelDownloader {
         }
     }
 
-    private func finishDownload(_ result: Result<Void, Error>) {
+    private func finishDownload(id: UUID, result: Result<Void, Error>) {
+        // Ignore stale completions from a cancelled download after a newer download started.
+        guard activeDownloadID == id else { return }
+        activeDownloadID = nil
         observation?.invalidate()
         observation = nil
         downloadTask = nil

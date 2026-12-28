@@ -198,6 +198,7 @@ public actor GemmaEngine: GemmaJSONGenerating {
         sampler: GemmaSamplerConfig,
         maxOutputTokens: Int = 256
     ) async throws -> String {
+        try Task.checkCancellation()
         await acquireTurn()
         cancelIdleTimer()
         defer {
@@ -205,6 +206,7 @@ public actor GemmaEngine: GemmaJSONGenerating {
             scheduleIdleUnload()
         }
 
+        try Task.checkCancellation()
         let activeSession: any GemmaInferenceSession
         if let existing = session {
             activeSession = existing
@@ -214,6 +216,7 @@ public actor GemmaEngine: GemmaJSONGenerating {
             activeSession = loaded
         }
 
+        try Task.checkCancellation()
         return try await activeSession.generateJSON(
             imagePNG: imagePNG,
             prompt: prompt,
@@ -324,7 +327,8 @@ final class LiteRTLMGemmaSession: GemmaInferenceSession, @unchecked Sendable {
             var settings: OpaquePointer?
             try checkStatus(
                 litert_lm_engine_settings_create(modelURL.path, "gpu", "gpu", nil, &settings),
-                context: "engine settings"
+                context: "engine settings",
+                makeError: GemmaError.loadFailed
             )
             guard let settings else {
                 throw GemmaError.loadFailed("engine settings handle was null")
@@ -333,13 +337,15 @@ final class LiteRTLMGemmaSession: GemmaInferenceSession, @unchecked Sendable {
 
             try checkStatus(
                 litert_lm_engine_settings_set_cache_dir(settings, cacheDirectory.path),
-                context: "cache directory"
+                context: "cache directory",
+                makeError: GemmaError.loadFailed
             )
 
             var engine: OpaquePointer?
             try checkStatus(
                 litert_lm_engine_create(settings, &engine),
-                context: "engine init"
+                context: "engine init",
+                makeError: GemmaError.loadFailed
             )
             guard let engine else {
                 throw GemmaError.loadFailed("engine handle was null")
@@ -379,75 +385,87 @@ final class LiteRTLMGemmaSession: GemmaInferenceSession, @unchecked Sendable {
             }
 
             var samplerParams: OpaquePointer?
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_sampler_params_create(kLiteRtLmSamplerTypeTopP, &samplerParams),
-                context: "sampler params"
+                context: "sampler params",
+                makeError: GemmaError.inferenceFailed
             )
             guard let samplerParams else {
                 throw GemmaError.inferenceFailed("sampler params handle was null")
             }
             defer { litert_lm_sampler_params_delete(samplerParams) }
 
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_sampler_params_set_top_k(samplerParams, Int32(max(1, sampler.topK))),
-                context: "top_k"
+                context: "top_k",
+                makeError: GemmaError.inferenceFailed
             )
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_sampler_params_set_top_p(samplerParams, sampler.topP),
-                context: "top_p"
+                context: "top_p",
+                makeError: GemmaError.inferenceFailed
             )
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_sampler_params_set_temperature(samplerParams, sampler.temperature),
-                context: "temperature"
+                context: "temperature",
+                makeError: GemmaError.inferenceFailed
             )
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_sampler_params_set_seed(samplerParams, Int32(sampler.seed)),
-                context: "seed"
+                context: "seed",
+                makeError: GemmaError.inferenceFailed
             )
 
             var sessionConfig: OpaquePointer?
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_session_config_create(&sessionConfig),
-                context: "session config"
+                context: "session config",
+                makeError: GemmaError.inferenceFailed
             )
             guard let sessionConfig else {
                 throw GemmaError.inferenceFailed("session config handle was null")
             }
             defer { litert_lm_session_config_delete(sessionConfig) }
 
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_session_config_set_sampler_params(sessionConfig, samplerParams),
-                context: "session sampler params"
+                context: "session sampler params",
+                makeError: GemmaError.inferenceFailed
             )
 
             var convConfig: OpaquePointer?
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_conversation_config_create(&convConfig),
-                context: "conversation config"
+                context: "conversation config",
+                makeError: GemmaError.inferenceFailed
             )
             guard let convConfig else {
                 throw GemmaError.inferenceFailed("conversation config handle was null")
             }
             defer { litert_lm_conversation_config_delete(convConfig) }
 
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_conversation_config_set_session_config(convConfig, sessionConfig),
-                context: "conversation session config"
+                context: "conversation session config",
+                makeError: GemmaError.inferenceFailed
             )
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_conversation_config_set_constraint_provider(
                     convConfig, kLiteRtLmConstraintProviderTypeLlGuidance),
-                context: "constraint provider"
+                context: "constraint provider",
+                makeError: GemmaError.inferenceFailed
             )
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_conversation_config_set_enable_constrained_decoding(convConfig, true),
-                context: "enable constrained decoding"
+                context: "enable constrained decoding",
+                makeError: GemmaError.inferenceFailed
             )
 
             var conversation: OpaquePointer?
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_conversation_create(engine, convConfig, &conversation),
-                context: "conversation create"
+                context: "conversation create",
+                makeError: GemmaError.inferenceFailed
             )
             guard let conversation else {
                 throw GemmaError.inferenceFailed("conversation handle was null")
@@ -455,32 +473,36 @@ final class LiteRTLMGemmaSession: GemmaInferenceSession, @unchecked Sendable {
             defer { litert_lm_conversation_delete(conversation) }
 
             var optionalArgs: OpaquePointer?
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_conversation_optional_args_create(&optionalArgs),
-                context: "optional args"
+                context: "optional args",
+                makeError: GemmaError.inferenceFailed
             )
             guard let optionalArgs else {
                 throw GemmaError.inferenceFailed("optional args handle was null")
             }
             defer { litert_lm_conversation_optional_args_delete(optionalArgs) }
 
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_conversation_optional_args_set_max_output_tokens(
                     optionalArgs, Int32(max(1, maxOutputTokens))),
-                context: "max output tokens"
+                context: "max output tokens",
+                makeError: GemmaError.inferenceFailed
             )
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_conversation_optional_args_set_constraint(
                     optionalArgs, kLiteRtLmConstraintTypeJsonSchema, schemaJSON),
-                context: "json schema constraint"
+                context: "json schema constraint",
+                makeError: GemmaError.inferenceFailed
             )
 
             let messageJSON = try Self.encodeMessageJSON(imagePNG: imagePNG, prompt: prompt)
 
             var response: OpaquePointer?
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_conversation_send_message(conversation, messageJSON, nil, optionalArgs, &response),
-                context: "send message"
+                context: "send message",
+                makeError: GemmaError.inferenceFailed
             )
             guard let response else {
                 throw GemmaError.inferenceFailed("response handle was null")
@@ -488,9 +510,10 @@ final class LiteRTLMGemmaSession: GemmaInferenceSession, @unchecked Sendable {
             defer { litert_lm_json_response_delete(response) }
 
             var responseCStr: UnsafePointer<CChar>?
-            try Self.checkInferenceStatus(
+            try Self.checkStatus(
                 litert_lm_json_response_get_string(response, &responseCStr),
-                context: "response string"
+                context: "response string",
+                makeError: GemmaError.inferenceFailed
             )
             guard let responseCStr else {
                 throw GemmaError.inferenceFailed("response string was null")
@@ -544,17 +567,14 @@ final class LiteRTLMGemmaSession: GemmaInferenceSession, @unchecked Sendable {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func checkStatus(_ status: LiteRtLmStatusCode, context: String) throws {
+    private static func checkStatus(
+        _ status: LiteRtLmStatusCode,
+        context: String,
+        makeError: (String) -> GemmaError
+    ) throws {
         guard status == kLiteRtLmStatusOk else {
             let detail = lastErrorMessage()
-            throw GemmaError.loadFailed(detail.isEmpty ? "\(context) failed (status \(status.rawValue))" : detail)
-        }
-    }
-
-    private static func checkInferenceStatus(_ status: LiteRtLmStatusCode, context: String) throws {
-        guard status == kLiteRtLmStatusOk else {
-            let detail = lastErrorMessage()
-            throw GemmaError.inferenceFailed(detail.isEmpty ? "\(context) failed (status \(status.rawValue))" : detail)
+            throw makeError(detail.isEmpty ? "\(context) failed (status \(status.rawValue))" : detail)
         }
     }
 
