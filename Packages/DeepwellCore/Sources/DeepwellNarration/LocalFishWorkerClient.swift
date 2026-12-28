@@ -145,21 +145,6 @@ public struct LocalWorkerJobStatus: Codable, Equatable, Sendable {
     }
 }
 
-/// Reply from `POST /images/describe`.
-struct LocalWorkerImageReply: Decodable {
-    var category: ImageCategory
-    var hasProminentHumanOrAnimal: Bool
-    var reason: String
-    var narration: String?
-
-    enum CodingKeys: String, CodingKey {
-        case category
-        case hasProminentHumanOrAnimal = "has_prominent_human_or_animal"
-        case reason
-        case narration
-    }
-}
-
 /// Errors returned when talking to the local Fish Audio HTTP worker.
 public enum LocalWorkerError: Error, Equatable, LocalizedError {
     case invalidURL(String)
@@ -270,16 +255,6 @@ public struct LocalFishWorkerClient: Sendable {
         }
     }
 
-    func speakers(_ passages: [QuotePassage]) async throws -> [String: QuoteSpeakers.Speaker] {
-        var request = URLRequest(url: endpoint("quotes/speakers"), timeoutInterval: 300)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["passages": passages])
-        let (data, response) = try await send(request)
-        try ensureOK(response, data: data)
-        return try JSONDecoder().decode([String: QuoteSpeakers.Speaker].self, from: data)
-    }
-
     public func submitJob(itemID: String, title: String, text: String, paragraphs: [String], voice: String? = nil) async throws -> String {
         let url = endpoint("jobs")
         var req = URLRequest(url: url, timeoutInterval: 30)
@@ -330,26 +305,6 @@ public struct LocalFishWorkerClient: Sendable {
             fallbackFormat: fallbackFormat
         )
         return (data, ext)
-    }
-
-    /// Classifies one image and describes it if it is a chart, diagram or screenshot. The first call loads the model.
-    func describeImage(png: Data, precedingParagraph: String, caption: String) async throws -> LocalWorkerImageReply {
-        var req = URLRequest(url: endpoint("images/describe"), timeoutInterval: 120)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
-            "image_base64": png.base64EncodedString(),
-            "preceding_paragraph": precedingParagraph,
-            "caption": caption,
-        ])
-        let (data, resp) = try await send(req)
-        if resp.statusCode == 404 { throw ImageNarrationError.endpointMissing }
-        try ensureOK(resp, data: data)
-        do {
-            return try JSONDecoder().decode(LocalWorkerImageReply.self, from: data)
-        } catch {
-            throw ImageNarrationError.invalidReply("it wasn't in the expected format")
-        }
     }
 
     public func cancelJob(jobID: String) async {

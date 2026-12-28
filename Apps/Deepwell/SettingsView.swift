@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 import DeepwellUI
 import AVFoundation
 import DeepwellKindle
@@ -550,6 +552,7 @@ private struct ListenSettingsView: View {
     @State private var editingCustomVoice = false
     @State private var checkingWorker = false
     @State private var workerStatus: Result<LocalWorkerHealth, LocalWorkerError>?
+    @State private var gemmaModel = GemmaModelDownloader()
 
     private var voices: [String] {
         NarrationSettings.voicesByModel.first { $0.model == preferences.narration.model }?.voices ?? []
@@ -612,6 +615,17 @@ private struct ListenSettingsView: View {
             }
 
             Section {
+                LabeledContent("Model") {
+                    gemmaStatusView
+                }
+            } header: {
+                Text("On-Device Gemma 4 E2B")
+            } footer: {
+                Text("Runs inside Deepwell on Metal GPU to describe charts and diagrams and identify block-quote speakers. Stored in Application Support and unloaded automatically when idle or before Fish Audio synthesis.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
                 if let libraryFolder {
                     PronunciationEditor(store: PronunciationStore(libraryFolder: libraryFolder), settings: n)
                 } else {
@@ -625,8 +639,68 @@ private struct ListenSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: settingsTabWidth, height: 700)
-        .task { checkWorker() }
+        .frame(width: settingsTabWidth, height: 740)
+        .task {
+            checkWorker()
+            gemmaModel.refresh()
+        }
+    }
+
+    @ViewBuilder
+    private var gemmaStatusView: some View {
+        switch gemmaModel.state {
+        case .installed(let bytes):
+            HStack(spacing: 8) {
+                Circle().fill(Color.green).frame(width: 8, height: 8)
+                Text("Installed (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Remove", role: .destructive) { gemmaModel.removeModel() }
+            }
+        case .downloading(let progress):
+            HStack(spacing: 8) {
+                ProgressView(value: progress)
+                    .frame(width: 110)
+                Text("\(Int(progress * 100))%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Button("Cancel") { gemmaModel.cancelDownload() }
+            }
+        case .notInstalled:
+            HStack(spacing: 8) {
+                Circle().fill(Color.orange).frame(width: 8, height: 8)
+                Text("Not installed")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Download") { gemmaModel.startDownload() }
+                Button("Import…") { pickGemmaModelFile() }
+            }
+        case .failed(let message):
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(Ayu.red)
+                    .lineLimit(2)
+                HStack(spacing: 8) {
+                    Button("Retry Download") { gemmaModel.startDownload() }
+                    Button("Import…") { pickGemmaModelFile() }
+                }
+            }
+        }
+    }
+
+    private func pickGemmaModelFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Import Model"
+        panel.message = "Choose \(GemmaModelStorage.modelFilename) to copy into Deepwell's Application Support folder."
+        if let litertType = UTType(filenameExtension: "litertlm") {
+            panel.allowedContentTypes = [litertType]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        gemmaModel.importFile(from: url)
     }
 
     @ViewBuilder

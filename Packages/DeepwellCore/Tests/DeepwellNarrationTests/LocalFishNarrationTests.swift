@@ -519,8 +519,13 @@ final class LocalFishNarrationTests: XCTestCase {
 
     func testQuoteVoices() async throws {
         let stub = LocalWorkerStub(audioData: Self.playableM4A)
-        let queue = LocalNarrationQueue(baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
-                                        transport: stub, pollInterval: 0.005)
+        let resolver = TestQuoteSpeakerResolver()
+        let queue = LocalNarrationQueue(
+            baseURLProvider: { URL(string: "http://127.0.0.1:8765")! },
+            transport: stub,
+            quoteSpeakerResolver: resolver,
+            pollInterval: 0.005
+        )
         let article = "Helen said:\n\n> First.\n\nPhil said:\n\n> Second.\n\n# Elsewhere\n\n> Third."
         func run() async {
             queue.enqueueArticle(item: item, body: article, itemURL: itemFile, pronunciations: [:])
@@ -529,8 +534,11 @@ final class LocalFishNarrationTests: XCTestCase {
         await run()
         XCTAssertTrue(stub.voices.allSatisfy { $0 == nil })
         let originalCount = stub.voices.count
-        XCTAssertTrue(queue.items.last?.speakerSummary?.contains("404") == true)
-        stub.hasSpeakers = true
+        XCTAssertTrue(queue.items.last?.speakerSummary?.contains(GemmaModelStorage.modelFilename) == true)
+        resolver.speakers = [
+            "1": QuoteSpeakers.Speaker(name: "Helen", gender: .female),
+            "2": QuoteSpeakers.Speaker(name: "Phil", gender: .male),
+        ]
         await run()
         XCTAssertEqual(queue.items.last?.speakerSummary, "Quote 1: Helen (helen_taylor), Quote 2: Phil (phil_benson)")
         XCTAssertEqual(Array(stub.voices.dropFirst(originalCount)), ["helen_taylor", "phil_benson"])
@@ -1797,7 +1805,6 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
     private var jobs: [String: JobRecord] = [:]
     private var activeJobs = 0
     private var _maxConcurrentJobs = 0
-    var hasSpeakers = false
     private var sentVoices: [String?] = []
     var voices: [String?] { lock.withLock { sentVoices } }
     private var _submittedItemIDs: [String] = []
@@ -1844,12 +1851,6 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
             return try jsonResponse(url: url, code: 200, object: body)
         }
 
-        if path == "/quotes/speakers" {
-            return try jsonResponse(url: url, code: hasSpeakers ? 200 : 404, object: [
-                "1": ["name": "Helen", "gender": "female"],
-                "2": ["name": "Phil", "gender": "male"]
-            ])
-        }
         if method == "POST", path == "/jobs" {
             let json = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
             let itemID = json["item_id"] as! String
@@ -1942,6 +1943,22 @@ private final class LocalWorkerStub: HTTPTransport, @unchecked Sendable {
 }
 
 // MARK: - Codex first (codex-bridge), Gemini fallback
+
+private final class TestQuoteSpeakerResolver: QuoteSpeakerResolving, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _speakers: [String: QuoteSpeakers.Speaker]?
+    var speakers: [String: QuoteSpeakers.Speaker]? {
+        get { lock.withLock { _speakers } }
+        set { lock.withLock { _speakers = newValue } }
+    }
+
+    func speakers(for passages: [QuotePassage]) async throws -> [String: QuoteSpeakers.Speaker] {
+        guard let result = speakers else {
+            throw GemmaError.modelMissing(GemmaModelStorage.defaultModelURL())
+        }
+        return result
+    }
+}
 
 private final class BridgeEvents: @unchecked Sendable {
     private let lock = NSLock()

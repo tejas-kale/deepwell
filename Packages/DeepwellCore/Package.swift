@@ -31,6 +31,13 @@ let package = Package(
         .library(name: "DeepwellUI", targets: ["DeepwellUI"]),
     ],
     targets: [
+        // Official Google LiteRT-LM macOS C runtime (v0.21.0). Referenced directly as a binary target
+        // rather than a git package dependency because the upstream monorepo requires Git LFS.
+        .binaryTarget(
+            name: "CLiteRTLM_mac",
+            url: "https://github.com/google-ai-edge/LiteRT-LM/releases/download/v0.21.0/CLiteRTLM_mac.xcframework.zip",
+            checksum: "66eaa42dd57674203788a013d002fc6ac16da82a2608b84ebe25f98ac5da224e"
+        ),
         .target(name: "DeepwellModel"),
         // SwiftUI shared by the Mac app and the iOS companion. Platform differences sit in small `#if os(macOS)` seams.
         .target(name: "DeepwellUI",
@@ -39,8 +46,11 @@ let package = Package(
         .testTarget(name: "DeepwellUITests",
                     dependencies: ["DeepwellUI", "DeepwellLibrary", "DeepwellIndex", "DeepwellCuration"]),
         .target(name: "DeepwellNarration",
-                dependencies: ["DeepwellModel", "DeepwellLibrary", "DeepwellTagging", "DeepwellTranscription", "DeepwellIndex",
-                               "DeepwellMenu"],
+                dependencies: [
+                    "DeepwellModel", "DeepwellLibrary", "DeepwellTagging", "DeepwellTranscription", "DeepwellIndex",
+                    "DeepwellMenu",
+                    .target(name: "CLiteRTLM_mac", condition: .when(platforms: [.macOS])),
+                ],
                 resources: [.copy("Resources/pronunciations.yml")]),
         .testTarget(name: "DeepwellNarrationTests",
                     dependencies: ["DeepwellNarration", "DeepwellTagging", "DeepwellTranscription", "DeepwellModel",

@@ -50,6 +50,8 @@ final class AppModel {
     let kindle = KindleController()
     /// codex-bridge reachability and call counts, shown at the foot of the sidebar and in Settings > Accounts.
     let codex = MacCodex.status
+    /// Shared on-device Gemma 4 E2B engine for article image descriptions and block-quote speaker attribution.
+    let gemmaEngine = GemmaEngine()
     let localNarration: LocalNarrationQueue
 
     init() {
@@ -58,6 +60,7 @@ final class AppModel {
         // Audio cues: Codex first; a Gemini fallback gets its own status-bar notice. While the bridge is known to be
         // down the job skips Codex (Gemini, or clean text without a Gemini key).
         let narrationLedger = MacCodex.ledger()
+        let gemma = gemmaEngine
         localNarration = LocalNarrationQueue(
             workerURLString: { Preferences.shared.localFishWorkerURL },
             geminiKeys: GeminiAccount.shared.keys,
@@ -71,8 +74,10 @@ final class AppModel {
             },
             shouldTryCodex: { status.state != .notRunning },
             imageNarrationPipeline: ImageNarrationPipeline(
-                describer: LocalWorkerImageDescriber(workerURLString: { await Preferences.shared.localFishWorkerURL })
-            )
+                describer: GemmaImageDescriber(engine: gemma)
+            ),
+            quoteSpeakerResolver: GemmaQuoteSpeakerResolver(engine: gemma),
+            beforeSynthesis: { await gemma.unload() }
         )
         tagging = TaggingController(library: folderStore, codex: codex)
         let taggingKeys = tagging
