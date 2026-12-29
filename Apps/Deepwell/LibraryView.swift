@@ -459,11 +459,11 @@ private struct ItemList: View {
             }
             if paths.count == 1, let only = paths.first, let entry = model.entry(path: only) {
                 if entry.item.type == .article || entry.item.type == .magazineArticle {
-                    Button("Re-import…") { reimporting = entry }
+                    Button("Re-import") { reimporting = entry }
                         .disabled(model.importing.contains(entry.item.id))
                 }
                 Button(role: .destructive) { deleting = entry } label: {
-                    Label("Trash…", systemImage: "trash")
+                    Label("Trash", systemImage: "trash")
                 }
             }
         }
