@@ -227,4 +227,97 @@ final class ArticleReimportTests: XCTestCase {
             XCTAssertEqual(error as? ArticleReimport.Failure, .ambiguousSection)
         }
     }
+
+    func testShiftedMultiUnitArticleExpandsWhenTOCSplittingIncreasesUnitCount() throws {
+        let lib = try Fixtures.tempDir()
+        defer { try? FileManager.default.removeItem(at: lib) }
+        let source = lib.appendingPathComponent("expanded.epub")
+        let front = """
+        <h1 id="a">Editorial</h1><p>Front editorial notes.</p>
+        <h1 id="b">Letters</h1><p>Reader letters from last month.</p>
+        """
+        let other = "<h1>Other</h1><p>Unrelated cricket report from Melbourne.</p>"
+        let featurePart1 = """
+        <h1 id="part1">Tactical Shift</h1><p>Opening section on pressing traps and midfield rotations across Europe.</p>
+        <h2 id="part2">Second Phase</h2><p>Middle section analysing how full-backs invert to overload central channels.</p>
+        """
+        let featurePart3 = "<p>Closing section on set-piece coaches and marginal gains in knockout ties.</p>"
+        let nav = """
+        <nav epub:type="toc">
+        <a href="text/ch0.xhtml#a">Editorial</a>
+        <a href="text/ch0.xhtml#b">Letters</a>
+        <a href="text/ch1.xhtml">Other</a>
+        <a href="text/ch2.xhtml#part1">Tactical Shift</a>
+        <a href="text/ch2.xhtml#part2">Second Phase</a>
+        <a href="text/ch3.xhtml">Closing</a>
+        </nav>
+        """
+        try Fixtures.makeEPUB(
+            at: source,
+            chapters: [front, other, featurePart1, featurePart3],
+            extraManifest: #"<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#,
+            extraFiles: ["nav.xhtml": nav]
+        )
+        let ref = try IssueStore.stage(source, intoLibrary: lib)
+
+        // Saved before TOC splitting: ch2 and ch3 were units 2...3 (span 2).
+        // After TOC splitting: ch0 -> units 0...1, ch1 -> unit 2, ch2 -> units 3...4, ch3 -> unit 5 (span 3: 3...5).
+        var item = Item(type: .magazineArticle, title: "Tactical Shift", issueID: ref.id)
+        IssuePosition.write(start: 2, end: 3, to: &item)
+        let oldBody = """
+        Tactical Shift
+        Opening section on pressing traps and midfield rotations across Europe.
+        Second Phase
+        Middle section analysing how full-backs invert to overload central channels.
+        Closing section on set-piece coaches and marginal gains in knockout ties.
+        """
+        let file = lib.appendingPathComponent("tactical-shift.md")
+        try CoordinatedFile.write(FrontmatterCodec.encode(ItemDocument(item: item, body: oldBody)), to: file)
+        let saved = try FrontmatterCodec.decode(CoordinatedFile.readString(file))
+
+        let chapter = try ArticleReimport.chapter(saved, in: lib)
+        XCTAssertTrue(chapter.body.contains("Opening section on pressing traps"))
+        XCTAssertTrue(chapter.body.contains("Middle section analysing how full-backs invert"))
+        XCTAssertTrue(chapter.body.contains("Closing section on set-piece coaches"))
+
+        try ArticleReimport.replace(saved, at: file, with: chapter)
+        let updated = try FrontmatterCodec.decode(CoordinatedFile.readString(file))
+        XCTAssertEqual(IssuePosition.read(updated.item)?.start, 3)
+        XCTAssertEqual(IssuePosition.read(updated.item)?.end, 5)
+    }
+
+    func testMatchingSavedRangeSucceedsWhenDuplicateContentExistsElsewhere() throws {
+        let lib = try Fixtures.tempDir()
+        defer { try? FileManager.default.removeItem(at: lib) }
+        let source = lib.appendingPathComponent("duplicate-content.epub")
+        let duplicate = """
+        <h1>Identical Column</h1>
+        <p>Every word of this syndicated column appears identically in two places in the issue.</p>
+        """
+        try Fixtures.makeEPUB(at: source, chapters: [
+            "<h1>Cover</h1><p>Issue cover.</p>",
+            duplicate,
+            duplicate
+        ])
+        let ref = try IssueStore.stage(source, intoLibrary: lib)
+
+        // Item title does not equal the heading, but issue_start...issue_end (1...1) is already an exact match.
+        var item = Item(type: .magazineArticle, title: "Custom Saved Title", issueID: ref.id)
+        IssuePosition.write(start: 1, end: 1, to: &item)
+        let oldBody = """
+        Identical Column
+        Every word of this syndicated column appears identically in two places in the issue.
+        """
+        let file = lib.appendingPathComponent("column.md")
+        try CoordinatedFile.write(FrontmatterCodec.encode(ItemDocument(item: item, body: oldBody)), to: file)
+        let saved = try FrontmatterCodec.decode(CoordinatedFile.readString(file))
+
+        let chapter = try ArticleReimport.chapter(saved, in: lib)
+        XCTAssertTrue(chapter.body.contains("Identical Column"))
+        try ArticleReimport.replace(saved, at: file, with: chapter)
+
+        let updated = try FrontmatterCodec.decode(CoordinatedFile.readString(file))
+        XCTAssertEqual(IssuePosition.read(updated.item)?.start, 1)
+        XCTAssertEqual(IssuePosition.read(updated.item)?.end, 1)
+    }
 }
