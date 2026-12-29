@@ -41,6 +41,35 @@ public enum ArticleReimport {
                        hasUnlistedSections: issue.hasUnlistedSections)
     }
 
+    /// Only the caller writes the result. A stuck script can ignore cancellation
+    /// without delaying the caller or committing a late result.
+    public static func importWeb(_ original: ItemDocument, at url: URL, timeout: Duration = .seconds(45),
+                                 extract: @escaping @MainActor @Sendable () async throws -> String) async throws {
+        let results = AsyncThrowingStream<String, Error>.makeStream()
+        let worker = Task { @MainActor in
+            do {
+                results.continuation.yield(try await extract())
+            } catch {
+                results.continuation.finish(throwing: error)
+            }
+        }
+        let timer = Task {
+            try await Task.sleep(for: timeout)
+            results.continuation.finish(throwing: URLError(.timedOut))
+        }
+        defer {
+            worker.cancel()
+            timer.cancel()
+            results.continuation.finish()
+        }
+        var iterator = results.stream.makeAsyncIterator()
+        guard let body = try await iterator.next() else { throw CancellationError() }
+        try Task.checkCancellation()
+        try await Task.detached {
+            try replace(original, at: url, with: body)
+        }.value
+    }
+
     public static func replace(_ original: ItemDocument, at url: URL, with chapter: Chapter) throws {
         try replace(original, at: url, with: chapter.body,
                     position: chapter.position, hasUnlistedSections: chapter.hasUnlistedSections)
