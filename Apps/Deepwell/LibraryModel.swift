@@ -161,17 +161,20 @@ final class LibraryModel {
         Task {
             defer { importing.remove(id) }
             do {
-                let doc = try FrontmatterCodec.decode(CoordinatedFile.readString(url))
+                let doc = try await Task.detached {
+                    try FrontmatterCodec.decode(CoordinatedFile.readString(url))
+                }.value
                 guard doc.item.id == id else { throw ArticleReimport.Failure.changed }
                 switch doc.item.type {
                 case .magazineArticle:
-                    let chapter = try await Task.detached {
-                        try ArticleReimport.chapter(doc, in: library)
+                    try await Task.detached {
+                        let chapter = try ArticleReimport.chapter(doc, in: library)
+                        try ArticleReimport.replace(doc, at: url, with: chapter)
                     }.value
-                    try ArticleReimport.replace(doc, at: url, with: chapter)
                 case .article:
-                    let body = try await WebArticleImporter().extract(doc.item.sourceURL)
-                    try ArticleReimport.replace(doc, at: url, with: body)
+                    try await ArticleReimport.importWeb(doc, at: url) {
+                        try await WebArticleImporter().extract(doc.item.sourceURL)
+                    }
                 default: return
                 }
                 importVersions[id] = UUID()

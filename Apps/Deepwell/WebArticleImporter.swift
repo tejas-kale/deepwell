@@ -24,15 +24,9 @@ final class WebArticleImporter: NSObject, WKNavigationDelegate {
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.load(URLRequest(url: url, timeoutInterval: 30))
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(45))
-            completion.continuation.finish(throwing: URLError(.timedOut))
-        }
-        defer {
-            timeout.cancel()
-            web.stopLoading()
-        }
+        defer { web.stopLoading() }
         for try await _ in completion.stream {}
+        try Task.checkCancellation()
         let script = """
         DeepwellExtract.extract(document, location.href, {
             Readability, TurndownService, gfm: turndownPluginGfm.gfm

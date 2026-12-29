@@ -4,6 +4,33 @@ import DeepwellLibrary
 @testable import DeepwellMagazines
 
 final class ArticleReimportTests: XCTestCase {
+    @MainActor
+    func testTimeoutDiscardsLateExtractionAndAllowsRetry() async throws {
+        let lib = try Fixtures.tempDir()
+        defer { try? FileManager.default.removeItem(at: lib) }
+        let file = lib.appendingPathComponent("article.md")
+        let doc = ItemDocument(item: Item(type: .article, title: "Test"), body: "Original")
+        let original = FrontmatterCodec.encode(doc)
+        try CoordinatedFile.write(original, to: file)
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        do {
+            try await ArticleReimport.importWeb(doc, at: file, timeout: .milliseconds(50)) {
+                await Task.detached {
+                    for await _ in gate.stream {}
+                }.value
+                return "Late"
+            }
+            XCTFail("Expected timeout")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+        }
+        XCTAssertEqual(try CoordinatedFile.readString(file), original)
+        try await ArticleReimport.importWeb(doc, at: file) { "Retry" }
+        XCTAssertEqual(try FrontmatterCodec.decode(CoordinatedFile.readString(file)).body
+            .trimmingCharacters(in: .whitespacesAndNewlines), "Retry")
+    }
+
     private func makeTOCShiftedIssue(at url: URL) throws {
         // Spine document 0 splits into 3 units at TOC anchors (shifting later chapters by +2),
         // with no unlisted StartOfArticle sections.
