@@ -100,8 +100,34 @@ public enum IssuePosition {
         return (s, val("issue_end") ?? s)
     }
 
-    public static func write(start: Int, end: Int, to item: inout Item) {
-        item.extraFrontmatter.removeAll { $0.hasPrefix("issue_start:") || $0.hasPrefix("issue_end:") }
+    static let sectionMarker = "issue_sections: article-headings"
+
+    static func resolve(_ saved: ItemDocument, units: [String], legacyStarts: [Int]) throws -> ClosedRange<Int> {
+        guard let range = read(saved.item), range.start >= 0, range.start <= range.end,
+              range.end < units.count else { throw ArticleReimport.Failure.invalidRange }
+        guard !legacyStarts.isEmpty, !saved.item.extraFrontmatter.contains(sectionMarker) else {
+            return range.start...range.end
+        }
+
+        // Older versions also saved whole spine document numbers. Verify the first line before
+        // using a translated position, since even an in-bounds number can select another article.
+        func heading(_ text: String) -> String? {
+            text.split(separator: "\n").first?.trimmingCharacters(in: .whitespaces)
+        }
+        guard let original = heading(saved.body), !original.isEmpty else { throw ArticleReimport.Failure.ambiguousSection }
+        if legacyStarts.indices.contains(range.end), heading(units[legacyStarts[range.start]]) == original {
+            return legacyStarts[range.start]...legacyStarts[range.end]
+        }
+        let matches = units.indices.filter { heading(units[$0]) == original }
+        guard range.start == range.end, matches.count == 1, let match = matches.first else {
+            throw ArticleReimport.Failure.ambiguousSection
+        }
+        return match...match
+    }
+
+    public static func write(start: Int, end: Int, to item: inout Item, hasUnlistedSections: Bool = false) {
+        item.extraFrontmatter.removeAll { $0.hasPrefix("issue_start:") || $0.hasPrefix("issue_end:") || $0 == sectionMarker }
+        if hasUnlistedSections { item.extraFrontmatter.append(sectionMarker) }
         item.extraFrontmatter.append("issue_start: \(start)")
         item.extraFrontmatter.append("issue_end: \(end)")
     }

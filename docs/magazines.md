@@ -28,8 +28,9 @@ Code: `Packages/DeepwellCore/Sources/DeepwellMagazines`. App glue: `Apps/Deepwel
 
 - PDF: PDFKit, one unit per page. Title from the PDF title attribute, else the file name.
 - EPUB: own minimal ZIP reader (stored + deflate via `Compression`), `container.xml` -> OPF manifest/spine. Units are `EPUBPackage.units`:
-  one per spine document, except that a document the table of contents points into is cut at those anchors (`EPUBSections.split`), so an
-  issue exported as a single XHTML file (InDesign; The Nightwatchman) still has one unit per article. The table of contents is the EPUB 3
+  Deepwell splits each spine document at contents anchors and at headings inside `StartOfArticle` blocks with an
+  anchor. Publishers sometimes omit sections such as crossword answers from the contents. Books use only the contents
+  anchors. Deepwell reads the table of contents from the EPUB 3
   nav document's `toc` list, else the NCX `navMap`; page lists are ignored. A part starts at the block element holding its anchor; text
   before the first anchor (masthead, contents) is a unit of its own. HTML is stripped with regexes (crude: no tables/ruby/footnote
   handling); block elements become paragraphs separated by a blank line, numeric entities are decoded. Title from `dc:title`.
@@ -93,7 +94,8 @@ is not split again. The index row is dropped at once; other devices follow throu
 issue again (e.g. after a splitter fix), delete its articles and import the file again. Not offered on the phone or in the Current Focus
 list. `ItemDeletionTests` (3) cover the file, a missing file, and the last-article case with no re-split.
 
-EPUB units changed on 2026-11-14 (cut at table-of-contents anchors): `issue_start` of articles imported before that from an EPUB whose
-table of contents points inside spine documents may open "In issue" at the wrong place. `ExtractionTests` has two tests for the cut (nav,
-NCX). Not run on a Mac yet: this change was written in a container without a Swift toolchain; the cut was checked against the real
-Nightwatchman 55 file with a Python port of the same regexes (18 units: front matter, 16 articles, contributors).
+When an EPUB has extra article headings, Deepwell saves `issue_sections: article-headings` with the new unit numbers.
+For older articles without that marker, "In issue" and re-import translate both ends of the saved range and check
+the first line against the saved text. A single section can also match by a unique first line if the old number
+came from a whole spine document. If Deepwell cannot identify the article, it stops. A successful re-import saves
+the new range and marker with the text.

@@ -120,6 +120,95 @@ final class ExtractionTests: XCTestCase {
         XCTAssertTrue(issue.units[3].contains("Kelp"))
     }
 
+    private func makeCrosswordIssue(at url: URL) throws {
+        let chapter = """
+        <div class="StartOfArticle"><h1><a id="story"></a>Story</h1></div>
+        <div><p>First paragraph.</p><p>Last paragraph.</p><p>Publication credit.</p></div>
+        <div class="StartOfArticle"><p><a id="answers"></a>Crossword Answers</p></div>
+        <div><p>Solutions</p></div>
+        <div class="StartOfArticle"><p><a id="bios"></a>Contributors</p></div>
+        <div><p>Biography</p></div>
+        """
+        let nav = """
+        <nav epub:type="toc"><a href="text/ch0.xhtml#story">Story</a>
+        <a href="text/ch0.xhtml#bios">Contributors</a></nav>
+        """
+        try Fixtures.makeEPUB(at: url, chapters: [chapter],
+                              extraManifest: #"<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#,
+                              extraFiles: ["nav.xhtml": nav])
+    }
+
+    func testLegacyRangeTracksBothChaptersBeforeAndAfterCrossword() throws {
+        let lib = try Fixtures.tempDir()
+        defer { try? FileManager.default.removeItem(at: lib) }
+        let url = lib.appendingPathComponent("issue.epub")
+        try Fixtures.makeEPUB(at: url, chapters: [
+            "<p>Opening</p>", "<p>End</p>",
+            """
+            <p>Story</p>
+            <div class="StartOfArticle"><p><a id="answers"></a>Crossword Answers</p></div>
+            """,
+            "<p>Contributors</p>", "<p>Biography</p>"
+        ])
+        let ref = try IssueStore.stage(url, intoLibrary: lib)
+        var item = Item(type: .magazineArticle, title: "Article", issueID: ref.id)
+        IssuePosition.write(start: 0, end: 1, to: &item)
+        let first = ItemDocument(item: item, body: "Opening\n\nOld ending")
+        XCTAssertEqual(try ArticleReimport.chapter(first, in: lib).body, "Opening\n\nEnd")
+
+        IssuePosition.write(start: 3, end: 4, to: &item)
+        let saved = ItemDocument(item: item, body: "Contributors\n\nOld biography")
+        let zip = try ZipArchive(url: url)
+        XCTAssertEqual(try EPUBPackage.openingUnit(for: saved, in: zip).path, "OEBPS/text/ch3.xhtml")
+        let file = lib.appendingPathComponent("saved.md")
+        try CoordinatedFile.write(FrontmatterCodec.encode(saved), to: file)
+        let chapter = try ArticleReimport.chapter(saved, in: lib)
+        let body = chapter.body
+        XCTAssertEqual(body, "Contributors\n\nBiography")
+        try ArticleReimport.replace(saved, at: file, with: chapter)
+        let updated = try FrontmatterCodec.decode(CoordinatedFile.readString(file))
+        XCTAssertEqual(IssuePosition.read(updated.item)?.start, 4)
+        XCTAssertEqual(IssuePosition.read(updated.item)?.end, 5)
+        XCTAssertTrue(updated.item.extraFrontmatter.contains(IssuePosition.sectionMarker))
+        XCTAssertEqual(try EPUBPackage.openingUnit(for: updated, in: zip).path, "OEBPS/text/ch3.xhtml")
+        XCTAssertEqual(try ArticleReimport.chapter(updated, in: lib).body, body)
+    }
+
+    func testReimportFindsContributorsAfterUnlistedCrossword() throws {
+        let lib = try Fixtures.tempDir()
+        defer { try? FileManager.default.removeItem(at: lib) }
+        let url = lib.appendingPathComponent("issue.epub")
+        try makeCrosswordIssue(at: url)
+        let ref = try IssueStore.stage(url, intoLibrary: lib)
+        var item = Item(type: .magazineArticle, title: "Contributors", issueID: ref.id)
+        item.extraFrontmatter = ["issue_start: 1", "issue_end: 1"]
+        let saved = ItemDocument(item: item, body: "Contributors\n\nOld biography")
+        XCTAssertEqual(try EPUBPackage.openingUnit(for: saved, in: ZipArchive(url: url)).fragment, "bios")
+        func reimport(_ body: String) throws -> String {
+            try ArticleReimport.chapter(ItemDocument(item: item, body: body), in: lib).body
+        }
+        XCTAssertEqual(try reimport("Contributors\n\nOld biography"), "Contributors\n\nBiography")
+        // The saved title has been edited to another valid heading.
+        XCTAssertEqual(try reimport("Story\n\nOld text"),
+                       "Story\n\nFirst paragraph.\n\nLast paragraph.\n\nPublication credit.")
+        XCTAssertThrowsError(try reimport("Unknown"))
+
+        // A newly saved article can have an edited title. Its section number uses the new layout.
+        IssuePosition.write(start: 2, end: 2, to: &item, hasUnlistedSections: true)
+        XCTAssertEqual(try reimport("Old text"), "Contributors\n\nBiography")
+    }
+
+    func testMagazineSeparatesUnlistedCrosswordFromLastArticle() throws {
+        let dir = try Fixtures.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("issue.epub")
+        try makeCrosswordIssue(at: url)
+        XCTAssertEqual(try IssueExtractor.extract(url).units, [
+            "Story\n\nFirst paragraph.\n\nLast paragraph.\n\nPublication credit.",
+            "Crossword Answers\n\nSolutions", "Contributors\n\nBiography"
+        ])
+    }
+
     func testEPUBExtractsSpineAndTitle() throws {
         let dir = try Fixtures.tempDir()
         let url = dir.appendingPathComponent("a.epub")
@@ -259,10 +348,11 @@ final class ImportTests: XCTestCase {
         let url = lib.appendingPathComponent("story.md")
         try CoordinatedFile.write(FrontmatterCodec.encode(ItemDocument(item: item, body: "Old")), to: url)
         let saved = try FrontmatterCodec.decode(CoordinatedFile.readString(url))
-        let body = try ArticleReimport.chapter(saved.item, in: lib)
+        let chapter = try ArticleReimport.chapter(saved, in: lib)
+        let body = chapter.body
         XCTAssertEqual(body, "First.\n\nSecond.")
         XCTAssertThrowsError(try ArticleReimport.replace(saved, at: url, with: " "))
-        try ArticleReimport.replace(saved, at: url, with: body)
+        try ArticleReimport.replace(saved, at: url, with: chapter)
         XCTAssertThrowsError(try ArticleReimport.replace(saved, at: url, with: "Stale"))
         let updated = try FrontmatterCodec.decode(CoordinatedFile.readString(url))
         XCTAssertEqual(updated.body, body)
@@ -270,7 +360,7 @@ final class ImportTests: XCTestCase {
         XCTAssertEqual(updated.item.tags, item.tags)
         XCTAssertEqual(updated.item.wordCount, 2)
         IssuePosition.write(start: 1, end: 99, to: &item)
-        XCTAssertThrowsError(try ArticleReimport.chapter(item, in: lib))
+        XCTAssertThrowsError(try ArticleReimport.chapter(ItemDocument(item: item, body: "Old"), in: lib))
     }
 
     func testStageStoresOriginalOnce() throws {

@@ -163,17 +163,17 @@ final class LibraryModel {
             do {
                 let doc = try FrontmatterCodec.decode(CoordinatedFile.readString(url))
                 guard doc.item.id == id else { throw ArticleReimport.Failure.changed }
-                let body: String
                 switch doc.item.type {
                 case .magazineArticle:
-                    body = try await Task.detached {
-                        try ArticleReimport.chapter(doc.item, in: library)
+                    let chapter = try await Task.detached {
+                        try ArticleReimport.chapter(doc, in: library)
                     }.value
+                    try ArticleReimport.replace(doc, at: url, with: chapter)
                 case .article:
-                    body = try await WebArticleImporter().extract(doc.item.sourceURL)
+                    let body = try await WebArticleImporter().extract(doc.item.sourceURL)
+                    try ArticleReimport.replace(doc, at: url, with: body)
                 default: return
                 }
-                try ArticleReimport.replace(doc, at: url, with: body)
                 importVersions[id] = UUID()
                 errorMessage = nil
                 scheduleSync()
