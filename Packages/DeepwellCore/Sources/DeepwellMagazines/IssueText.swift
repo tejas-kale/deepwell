@@ -19,6 +19,7 @@ public struct ExtractedIssue: Equatable, Sendable {
     public var format: IssueFormat
     public var title: String
     public var units: [String]
+    var hasUnlistedSections = false
     /// EPUB images the units link to, as paths inside the zip, in first-use order. The units write each as a
     /// Markdown image line pointing at `<imageFolder>/<zip path>`; whoever stores the units copies these there.
     public var images: [String] = []
@@ -46,7 +47,7 @@ public enum IssueExtractor {
     static func extractEPUB(_ url: URL, imageFolder: String?) throws -> ExtractedIssue {
         let zip = try ZipArchive(url: url)
         let (pkg, texts, images) = try EPUBPackage.load(zip, imageFolder: imageFolder)
-        return ExtractedIssue(format: .epub, title: pkg.title ?? fallbackTitle(url), units: texts, images: images)
+        return ExtractedIssue(format: .epub, title: pkg.title ?? fallbackTitle(url), units: texts, hasUnlistedSections: pkg.hasUnlistedSections, images: images)
     }
 
     /// File name minus extension and the `<issue id>-` prefix that `IssueStore` adds.
@@ -75,6 +76,7 @@ public struct EPUBPackage: Equatable, Sendable {
     public var title: String?
     public var spinePaths: [String]
     public var units: [EPUBUnit]
+    var hasUnlistedSections = false
 
     var metadata: EPUBMetadata = EPUBMetadata()
     var chapterTitles: [String?] = []
@@ -107,6 +109,7 @@ public struct EPUBPackage: Equatable, Sendable {
             if anchors[target.path]?.contains(f) != true { anchors[target.path, default: []].append(f) }
         }
 
+        var hasUnlistedSections = false
         var units: [EPUBUnit] = [], texts: [String] = [], images: [String] = []
         var chapterTitles: [String?] = [], frontMatter: [Bool] = []
         let coverSpinePath = parsed.firstSpineID
@@ -147,7 +150,11 @@ public struct EPUBPackage: Equatable, Sendable {
             }
             var fragments = anchors[path] ?? []
             if !forBook {
-                fragments += EPUBSections.articleAnchors(html)
+                var seen = Set(fragments)
+                for anchor in EPUBSections.articleAnchors(html) where seen.insert(anchor).inserted {
+                    fragments.append(anchor)
+                    hasUnlistedSections = true
+                }
             }
             for part in EPUBSections.split(html, at: fragments) {
                 let unit = EPUBUnit(path: path, fragment: part.fragment)
@@ -162,6 +169,7 @@ public struct EPUBPackage: Equatable, Sendable {
         }
         let coverImagePath = Self.resolveCoverPath(parsed: parsed, base: base, firstSpineImage: firstSpineImage, zip: zip)
         let package = EPUBPackage(title: parsed.title, spinePaths: paths, units: units,
+                                  hasUnlistedSections: hasUnlistedSections,
                                   metadata: parsed.metadata, chapterTitles: chapterTitles, frontMatter: frontMatter,
                                   coverImagePath: coverImagePath)
         return (package, texts, images)

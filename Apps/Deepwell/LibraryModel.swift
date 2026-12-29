@@ -167,7 +167,7 @@ final class LibraryModel {
                 switch doc.item.type {
                 case .magazineArticle:
                     body = try await Task.detached {
-                        try ArticleReimport.chapter(doc.item, in: library)
+                        try ArticleReimport.chapter(doc, in: library)
                     }.value
                 case .article:
                     body = try await WebArticleImporter().extract(doc.item.sourceURL)
