@@ -145,7 +145,11 @@ public struct EPUBPackage: Equatable, Sendable {
                     return folder + "/" + IssueStore.encodePath(zipPath)
                 }
             }
-            for part in EPUBSections.split(html, at: anchors[path] ?? []) {
+            var fragments = anchors[path] ?? []
+            if !forBook {
+                fragments += EPUBSections.articleAnchors(html)
+            }
+            for part in EPUBSections.split(html, at: fragments) {
                 let unit = EPUBUnit(path: path, fragment: part.fragment)
                 units.append(unit)
                 if forBook {
@@ -237,6 +241,19 @@ struct EPUBTOCLink {
 enum EPUBSections {
     private static let blockOpen = try! NSRegularExpression(
         pattern: "<(?:h[1-6]|p|div|section|article|header|aside|figure|blockquote|ul|ol|li|table)\\b", options: [.caseInsensitive])
+
+    // The Blizzard marks sections such as crossword answers even when the contents omit them.
+    // Use the heading anchor so a listed section and its publisher marker share one cut.
+    private static let articleHeading = try! NSRegularExpression(
+        pattern: #"<div\b[^>]*\sclass\s*=\s*["']StartOfArticle["'][^>]*>\s*<(?:h[1-6]|p)\b[^>]*>\s*<a\b[^>]*\sid\s*=\s*["']([^"']+)["']"#,
+        options: [.caseInsensitive])
+
+    static func articleAnchors(_ html: String) -> [String] {
+        let ns = html as NSString
+        return articleHeading.matches(in: html, range: NSRange(location: 0, length: ns.length)).map {
+            ns.substring(with: $0.range(at: 1))
+        }
+    }
 
     /// The document as parts: the text before the first anchor (fragment nil; left out when it has no text), then
     /// one part per anchor found, in document order. A part starts at the block element holding its anchor, so a
