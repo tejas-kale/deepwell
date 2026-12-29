@@ -43,9 +43,12 @@ public enum ArticleBlocks {
                 item.extraFrontmatter.first { $0.hasPrefix(key + ":") }
                     .flatMap { Int($0.dropFirst(key.count + 1).trimmingCharacters(in: .whitespaces)) }
             }
+            // A wrapped line in just one section can produce the same blank line count.
+            let sections = text.components(separatedBy: "\n\n")
             guard let start = index("issue_start"), start >= 0,
                   let end = index("issue_end"), end > start,
-                  text.components(separatedBy: "\n\n").count - 1 == end - start else { return text }
+                  sections.count - 1 == end - start,
+                  sections.allSatisfy({ $0.contains("\n") }) else { return text }
         }
         return text.split(separator: "\n").joined(separator: "\n\n")
     }

@@ -2,6 +2,13 @@ import XCTest
 @testable import DeepwellModel
 
 final class ArticleTitleTests: XCTestCase {
+    func testWrappedMagazineParagraphAcrossSections() {
+        let item = Item(type: .magazineArticle, title: "Title",
+                        extraFrontmatter: ["issue_start: 3", "issue_end: 4"])
+        let body = "First.\nWrapped.\n\nSecond."
+        XCTAssertEqual(ArticleBlocks.readerBody(body, item: item), body)
+    }
+
     func testOlderMagazineParagraphsAcrossSections() {
         let item = Item(type: .magazineArticle, title: "Title",
                         extraFrontmatter: ["issue_start: 3", "issue_end: 4"])
