@@ -105,24 +105,210 @@ public enum IssuePosition {
     static func resolve(_ saved: ItemDocument, units: [String], legacyStarts: [Int]) throws -> ClosedRange<Int> {
         guard let range = read(saved.item), range.start >= 0, range.start <= range.end,
               range.end < units.count else { throw ArticleReimport.Failure.invalidRange }
-        guard !legacyStarts.isEmpty, !saved.item.extraFrontmatter.contains(sectionMarker) else {
-            return range.start...range.end
+
+        let savedText = stripImageLines(saved.body)
+        let savedHeading = firstLine(of: savedText)
+        let savedTitle = normalizeLine(saved.item.title)
+        let savedWords = tokens(of: savedText)
+        let savedWordSet = Set(savedWords)
+        let savedShingles = shingles(of: savedWords)
+
+        let unitHeadings = units.map { firstLine(of: stripImageLines($0)) }
+        let unitWords = units.map { tokens(of: stripImageLines($0)) }
+        let unitWordSets = unitWords.map(Set.init)
+        let unitShingles = unitWords.map(shingles(of:))
+
+        let hasLegacyTranslation = !legacyStarts.isEmpty && !saved.item.extraFrontmatter.contains(sectionMarker)
+        let legacyStartSet = Set(legacyStarts)
+        let preferredRange: ClosedRange<Int>?
+        if hasLegacyTranslation {
+            preferredRange = legacyStarts.indices.contains(range.end)
+                ? legacyStarts[range.start]...legacyStarts[range.end]
+                : nil
+        } else {
+            preferredRange = range.start...range.end
         }
 
-        // Older versions also saved whole spine document numbers. Verify the first line before
-        // using a translated position, since even an in-bounds number can select another article.
-        func heading(_ text: String) -> String? {
-            text.split(separator: "\n").first?.trimmingCharacters(in: .whitespaces)
+        struct ScoredCandidate {
+            let range: ClosedRange<Int>
+            let headingMatches: Bool
+            let bodyScore: Double
+            let combined: Double
         }
-        guard let original = heading(saved.body), !original.isEmpty else { throw ArticleReimport.Failure.ambiguousSection }
-        if legacyStarts.indices.contains(range.end), heading(units[legacyStarts[range.start]]) == original {
-            return legacyStarts[range.start]...legacyStarts[range.end]
+
+        var scored: [ScoredCandidate] = []
+        var seen = Set<ClosedRange<Int>>()
+
+        func record(_ candidate: ClosedRange<Int>, words: [String], wordSet: Set<String>, candidateShingles: Set<String>) {
+            guard seen.insert(candidate).inserted else { return }
+            let headingMatches = !savedHeading.isEmpty && unitHeadings[candidate.lowerBound] == savedHeading
+            let bodyScore = computeBodyScore(
+                savedWords: savedWordSet, savedShingles: savedShingles,
+                candidateWords: wordSet, candidateShingles: candidateShingles
+            )
+            let combined = bodyScore > 0 ? bodyScore + (headingMatches ? 0.25 : 0.0) : 0.0
+            scored.append(ScoredCandidate(range: candidate, headingMatches: headingMatches,
+                                          bodyScore: bodyScore, combined: combined))
         }
-        let matches = units.indices.filter { heading(units[$0]) == original }
-        guard range.start == range.end, matches.count == 1, let match = matches.first else {
+
+        func evaluateRange(_ candidate: ClosedRange<Int>) {
+            guard !seen.contains(candidate) else { return }
+            var words: [String] = []
+            for idx in candidate { words.append(contentsOf: unitWords[idx]) }
+            record(candidate, words: words, wordSet: Set(words), candidateShingles: shingles(of: words))
+        }
+
+        if let preferredRange { evaluateRange(preferredRange) }
+
+        let span = range.end - range.start + 1
+        let maxShingles = max(savedShingles.count * 3, 60)
+
+        for start in 0..<units.count {
+            let headingHit = !savedHeading.isEmpty && unitHeadings[start] == savedHeading
+            let contentHit: Bool
+            if !savedShingles.isEmpty {
+                contentHit = !unitShingles[start].isDisjoint(with: savedShingles)
+            } else {
+                contentHit = !savedWordSet.isEmpty && !unitWordSets[start].isDisjoint(with: savedWordSet)
+            }
+            guard headingHit || contentHit || start == preferredRange?.lowerBound else { continue }
+
+            var runningWords: [String] = []
+            var runningWordSet = Set<String>()
+            var runningShingles = Set<String>()
+            var consecutiveMisses = 0
+
+            for end in start..<units.count {
+                // Never expand a legacy article into an unlisted StartOfArticle section (such as crossword answers).
+                if end > start && hasLegacyTranslation && !legacyStartSet.contains(end) { break }
+
+                let unitHit: Bool
+                if end == start {
+                    unitHit = true
+                } else if !savedShingles.isEmpty {
+                    unitHit = !unitShingles[end].isDisjoint(with: savedShingles)
+                } else {
+                    unitHit = !savedWordSet.isEmpty && !unitWordSets[end].isDisjoint(with: savedWordSet)
+                }
+                if unitHit {
+                    consecutiveMisses = 0
+                } else {
+                    consecutiveMisses += 1
+                    if consecutiveMisses >= 2 && (end - start + 1) > span { break }
+                }
+
+                let prevCount = runningWords.count
+                let nextWords = unitWords[end]
+                runningWords.append(contentsOf: nextWords)
+                runningWordSet.formUnion(unitWordSets[end])
+                runningShingles.formUnion(unitShingles[end])
+                // Add the up to two 3-word shingles that cross the boundary into this unit.
+                if prevCount > 0 && !nextWords.isEmpty && runningWords.count >= 3 {
+                    let firstStart = max(0, prevCount - 2)
+                    let lastStart = min(prevCount - 1, runningWords.count - 3)
+                    if firstStart <= lastStart {
+                        for i in firstStart...lastStart {
+                            runningShingles.insert("\(runningWords[i]) \(runningWords[i + 1]) \(runningWords[i + 2])")
+                        }
+                    }
+                }
+
+                record(start...end, words: runningWords, wordSet: runningWordSet, candidateShingles: runningShingles)
+                if runningShingles.count > maxShingles && (end - start + 1) >= span { break }
+            }
+        }
+
+        let bodyMatches = scored.filter { $0.bodyScore > 0 }
+        let best = bodyMatches.max { a, b in
+            if a.combined != b.combined { return a.combined < b.combined }
+            if (a.range == preferredRange) != (b.range == preferredRange) { return b.range == preferredRange }
+            return a.range.count > b.range.count
+        }
+        if let best, best.combined >= 0.35 {
+            if best.range == preferredRange {
+                return best.range
+            }
+            let bestDisjoint = bodyMatches
+                .filter { !$0.range.overlaps(best.range) }
+                .map(\.combined)
+                .max() ?? 0.0
+            if best.combined >= bestDisjoint + 0.10 {
+                return best.range
+            }
             throw ArticleReimport.Failure.ambiguousSection
         }
-        return match...match
+
+        let headingOnlyMatches = scored
+            .filter { $0.headingMatches && ($0.range.count == span || $0.range == preferredRange) }
+            .map(\.range)
+        if let preferredRange, headingOnlyMatches.contains(preferredRange) {
+            return preferredRange
+        }
+        if headingOnlyMatches.count == 1, let only = headingOnlyMatches.first {
+            return only
+        }
+        if !hasLegacyTranslation, let preferredRange, !savedTitle.isEmpty,
+           unitHeadings[preferredRange.lowerBound] == savedTitle {
+            return preferredRange
+        }
+        throw ArticleReimport.Failure.ambiguousSection
+    }
+
+    private static func computeBodyScore(
+        savedWords: Set<String>, savedShingles: Set<String>,
+        candidateWords: Set<String>, candidateShingles: Set<String>
+    ) -> Double {
+        if savedShingles.count >= 3 && candidateShingles.count >= 3 {
+            let overlap = savedShingles.intersection(candidateShingles).count
+            let dice = 2.0 * Double(overlap) / Double(savedShingles.count + candidateShingles.count)
+            return dice >= 0.35 ? dice : 0.0
+        } else if !savedWords.isEmpty && !candidateWords.isEmpty {
+            let overlap = savedWords.intersection(candidateWords).count
+            let dice = 2.0 * Double(overlap) / Double(savedWords.count + candidateWords.count)
+            return dice >= 0.60 ? dice : 0.0
+        }
+        return 0.0
+    }
+
+    private static func stripImageLines(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                return !(trimmed.hasPrefix("![") && trimmed.contains("](") && trimmed.hasSuffix(")"))
+            }
+            .joined(separator: "\n")
+    }
+
+    private static func firstLine(of text: String) -> String {
+        for raw in text.split(separator: "\n") {
+            let line = normalizeLine(String(raw))
+            if !line.isEmpty { return line }
+        }
+        return ""
+    }
+
+    private static func normalizeLine(_ line: String) -> String {
+        HTMLText.decodeNumericEntities(line)
+            .lowercased()
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+    }
+
+    private static func tokens(of text: String) -> [String] {
+        HTMLText.decodeNumericEntities(text)
+            .lowercased()
+            .split { !($0.isLetter || $0.isNumber) }
+            .map(String.init)
+    }
+
+    private static func shingles(of words: [String]) -> Set<String> {
+        guard words.count >= 3 else { return [] }
+        var out = Set<String>()
+        out.reserveCapacity(words.count - 2)
+        for i in 0...(words.count - 3) {
+            out.insert("\(words[i]) \(words[i + 1]) \(words[i + 2])")
+        }
+        return out
     }
 
     public static func write(start: Int, end: Int, to item: inout Item, hasUnlistedSections: Bool = false) {

@@ -3,7 +3,7 @@ import DeepwellLibrary
 import DeepwellModel
 
 public enum ArticleReimport {
-    public enum Failure: LocalizedError {
+    public enum Failure: LocalizedError, Equatable {
         case missingIssue, invalidRange, ambiguousSection, empty, changed
 
         public var errorDescription: String? {
@@ -20,6 +20,7 @@ public enum ArticleReimport {
     public struct Chapter: Sendable {
         public let body: String
         let position: ClosedRange<Int>?
+        let hasUnlistedSections: Bool
     }
 
     public static func chapter(_ saved: ItemDocument, in library: URL) throws -> Chapter {
@@ -32,18 +33,25 @@ public enum ArticleReimport {
         let body = issue.units[range].joined(separator: "\n\n")
         guard MagazineService.wordCount(body) > 0 else { throw Failure.empty }
         try IssueStore.copyImages(of: issue, from: url, issueID: id, intoLibrary: library)
-        return Chapter(body: body, position: issue.hasUnlistedSections ? range : nil)
+        let savedRange = IssuePosition.read(item).map { $0.start...$0.end }
+        let needsPositionUpdate = (savedRange != range)
+            || (issue.hasUnlistedSections && !item.extraFrontmatter.contains(IssuePosition.sectionMarker))
+        return Chapter(body: body,
+                       position: needsPositionUpdate ? range : nil,
+                       hasUnlistedSections: issue.hasUnlistedSections)
     }
 
     public static func replace(_ original: ItemDocument, at url: URL, with chapter: Chapter) throws {
-        try replace(original, at: url, with: chapter.body, position: chapter.position)
+        try replace(original, at: url, with: chapter.body,
+                    position: chapter.position, hasUnlistedSections: chapter.hasUnlistedSections)
     }
 
     public static func replace(_ original: ItemDocument, at url: URL, with body: String) throws {
-        try replace(original, at: url, with: body, position: nil)
+        try replace(original, at: url, with: body, position: nil, hasUnlistedSections: false)
     }
 
-    private static func replace(_ original: ItemDocument, at url: URL, with body: String, position: ClosedRange<Int>?) throws {
+    private static func replace(_ original: ItemDocument, at url: URL, with body: String,
+                                position: ClosedRange<Int>?, hasUnlistedSections: Bool) throws {
         let count = MagazineService.wordCount(body)
         guard count > 0 else { throw Failure.empty }
         try CoordinatedFile.update(url) { text in
@@ -51,7 +59,7 @@ public enum ArticleReimport {
             guard current.item.id == original.item.id, current.body == original.body else { throw Failure.changed }
             if let position {
                 IssuePosition.write(start: position.lowerBound, end: position.upperBound,
-                                    to: &current.item, hasUnlistedSections: true)
+                                    to: &current.item, hasUnlistedSections: hasUnlistedSections)
             }
             current.body = body
             current.item.wordCount = count

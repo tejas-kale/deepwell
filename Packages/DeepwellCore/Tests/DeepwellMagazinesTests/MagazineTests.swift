@@ -346,7 +346,7 @@ final class ImportTests: XCTestCase {
         var item = Item(type: .magazineArticle, title: "Story", tags: ["football"], issueID: ref.id)
         IssuePosition.write(start: 1, end: 1, to: &item)
         let url = lib.appendingPathComponent("story.md")
-        try CoordinatedFile.write(FrontmatterCodec.encode(ItemDocument(item: item, body: "Old")), to: url)
+        try CoordinatedFile.write(FrontmatterCodec.encode(ItemDocument(item: item, body: "First.\nOld second.")), to: url)
         let saved = try FrontmatterCodec.decode(CoordinatedFile.readString(url))
         let chapter = try ArticleReimport.chapter(saved, in: lib)
         let body = chapter.body
