@@ -28,6 +28,9 @@ targets:
     platform: macOS
     sources:
       - Apps/Deepwell
+      - path: Extensions/SafariExtension/Resources
+        includes: [readability.js, turndown.js, turndown-plugin-gfm.js, extract.js]
+        buildPhase: resources
       - Apps/Shared
       # Reading nudge glue shared with the iPhone app (docs/menu.md, Nudges); not in the extensions, which lack DeepwellMenu.
       - Apps/Nudge

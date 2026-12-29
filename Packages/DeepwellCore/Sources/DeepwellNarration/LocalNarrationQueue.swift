@@ -41,7 +41,7 @@ public struct LocalNarrationJobRequest: Identifiable, Equatable, Sendable {
         )
         var request = LocalNarrationJobRequest(id: id, itemID: item.id, title: item.title, folder: folder, script: script)
         if item.type == .article {
-            request.passages = QuotePassage.article(body, title: item.title)
+            request.passages = QuotePassage.article(ArticleBlocks.readerBody(body, item: item), title: item.title)
             if let fingerprint = try? QuotePassage.fingerprint(request.passages),
                let saved = QuoteSpeakers.load(folder, fingerprint: fingerprint) {
                 request.script = saved.applying(to: script, model: LocalFishNarration.defaultModel)
@@ -912,7 +912,7 @@ public final class LocalNarrationQueue {
     private func articleRequest(
         id: UUID, item: Item, body: String, folder: URL, imageBase: URL, pronunciations: [String: String]
     ) async throws -> LocalNarrationJobRequest {
-        let images = try await resolveImageNarrations(id: id, body: body, title: item.title, folder: folder, imageBase: imageBase)
+        let images = try await resolveImageNarrations(id: id, body: ArticleBlocks.readerBody(body, item: item), title: item.title, folder: folder, imageBase: imageBase)
         return .article(id: id, item: item, body: body, folder: folder, pronunciations: pronunciations, imageNarrations: images)
     }
 

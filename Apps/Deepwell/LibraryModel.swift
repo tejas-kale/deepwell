@@ -150,6 +150,39 @@ final class LibraryModel {
 
     func reportCurationError(_ message: String) { errorMessage = message; reload() }
 
+    private(set) var importing = Set<String>()
+    private(set) var importVersions: [String: UUID] = [:]
+
+    func reimportArticle(_ entry: IndexedItem) {
+        let id = entry.item.id
+        guard importing.insert(id).inserted else { return }
+        let url = fileURL(for: entry)
+        let library = folder
+        Task {
+            defer { importing.remove(id) }
+            do {
+                let doc = try FrontmatterCodec.decode(CoordinatedFile.readString(url))
+                guard doc.item.id == id else { throw ArticleReimport.Failure.changed }
+                let body: String
+                switch doc.item.type {
+                case .magazineArticle:
+                    body = try await Task.detached {
+                        try ArticleReimport.chapter(doc.item, in: library)
+                    }.value
+                case .article:
+                    body = try await WebArticleImporter().extract(doc.item.sourceURL)
+                default: return
+                }
+                try ArticleReimport.replace(doc, at: url, with: body)
+                importVersions[id] = UUID()
+                errorMessage = nil
+                scheduleSync()
+            } catch {
+                errorMessage = "Could not re-import “\(entry.item.title)”. \(error.localizedDescription)"
+            }
+        }
+    }
+
     func rebuildIndex() { scheduleSync(rebuild: true) }
 
     /// Moves the item's file to the Trash and drops it from the list. The last article of a magazine issue takes the

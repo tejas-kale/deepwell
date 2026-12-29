@@ -298,7 +298,7 @@ struct ReaderView: View {
             let doc = try FrontmatterCodec.decode(text)
             status = doc.item.status
             lastProgress = doc.item.progress
-            if doc.item.type != .book { blocks = ArticleBlocks.blocks(for: doc.body, title: doc.item.title) }
+            if doc.item.type != .book { blocks = ArticleBlocks.blocks(for: ArticleBlocks.readerBody(doc.body, item: doc.item), title: doc.item.title) }
             if doc.item.type.supportsAnnotations {
                 let model = ArticleAnnotationsModel(itemID: doc.item.id, library: libraryFolder, index: index)
                 if let initialAnnotationTarget {
