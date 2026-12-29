@@ -266,7 +266,7 @@ struct MobileReaderView: View {
             if doc.item.type != .book {
                 status = doc.item.status
                 lastProgress = doc.item.progress
-                blocks = ArticleBlocks.blocks(for: doc.body, title: doc.item.title)
+                blocks = ArticleBlocks.blocks(for: ArticleBlocks.readerBody(doc.body, item: doc.item), title: doc.item.title)
             }
             if doc.item.type.supportsAnnotations {
                 let annModel = ArticleAnnotationsModel(itemID: doc.item.id, library: libraryFolder, index: index)

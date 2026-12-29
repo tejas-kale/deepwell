@@ -33,6 +33,14 @@ public enum ArticleBlocks {
         "Use", "What", "When", "Where", "While", "Who", "Why", "With",
     ]
 
+    /// Older magazine imports stored each paragraph on one line without blank separators.
+    public static func readerBody(_ body: String, item: Item) -> String {
+        guard item.type == .magazineArticle else { return body }
+        let text = body.replacingOccurrences(of: "\r\n", with: "\n")
+        guard !text.contains("\n\n") else { return text }
+        return text.replacingOccurrences(of: "\n", with: "\n\n")
+    }
+
     /// Repair, parse and tidy an item body into the blocks the reader renders.
     public static func blocks(for markdown: String, title: String? = nil) -> [ArticleBlock] {
         var blocks = ArticleCleaner.clean(parse(MarkdownRepair.repair(markdown)))

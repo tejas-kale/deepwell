@@ -248,6 +248,31 @@ final class SplitParsingTests: XCTestCase {
 }
 
 final class ImportTests: XCTestCase {
+    func testReimportOnlySelectedChapter() throws {
+        let lib = try Fixtures.tempDir()
+        defer { try? FileManager.default.removeItem(at: lib) }
+        let source = lib.appendingPathComponent("issue.epub")
+        try Fixtures.makeEPUB(at: source, chapters: ["<p>Other</p>", "<p>First.</p><p>Second.</p>", "<p>Next</p>"])
+        let ref = try IssueStore.stage(source, intoLibrary: lib)
+        var item = Item(type: .magazineArticle, title: "Story", tags: ["football"], issueID: ref.id)
+        IssuePosition.write(start: 1, end: 1, to: &item)
+        let url = lib.appendingPathComponent("story.md")
+        try CoordinatedFile.write(FrontmatterCodec.encode(ItemDocument(item: item, body: "Old")), to: url)
+        let saved = try FrontmatterCodec.decode(CoordinatedFile.readString(url))
+        let body = try ArticleReimport.chapter(saved.item, in: lib)
+        XCTAssertEqual(body, "First.\n\nSecond.")
+        XCTAssertThrowsError(try ArticleReimport.replace(saved, at: url, with: " "))
+        try ArticleReimport.replace(saved, at: url, with: body)
+        XCTAssertThrowsError(try ArticleReimport.replace(saved, at: url, with: "Stale"))
+        let updated = try FrontmatterCodec.decode(CoordinatedFile.readString(url))
+        XCTAssertEqual(updated.body, body)
+        XCTAssertEqual(updated.item.id, item.id)
+        XCTAssertEqual(updated.item.tags, item.tags)
+        XCTAssertEqual(updated.item.wordCount, 2)
+        IssuePosition.write(start: 1, end: 99, to: &item)
+        XCTAssertThrowsError(try ArticleReimport.chapter(item, in: lib))
+    }
+
     func testStageStoresOriginalOnce() throws {
         let lib = try Fixtures.tempDir(), src = try Fixtures.tempDir()
         let pdf = src.appendingPathComponent("My Issue.pdf")

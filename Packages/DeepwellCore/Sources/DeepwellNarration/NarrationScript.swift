@@ -157,7 +157,7 @@ public struct NarrationScript: Equatable, Sendable {
     ) -> NarrationScript {
         var b = Builder(pronunciations: Pronouncer(pronunciations), imageNarrations: imageNarrations)
         b.intro(item)
-        for (i, block) in ArticleBlocks.blocks(for: body, title: item.title).enumerated() { b.block(block, index: i) }
+        for (i, block) in ArticleBlocks.blocks(for: ArticleBlocks.readerBody(body, item: item), title: item.title).enumerated() { b.block(block, index: i) }
         return finish(builder: &b, model: model, voice: voice)
     }
 

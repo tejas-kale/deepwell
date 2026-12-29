@@ -192,7 +192,7 @@ struct LibraryView: View {
                             onGenerateLocalAudioForChapter("\(entry.item.id):\(folder.lastPathComponent)", chapterTitle, displayTitle, body, folder)
                         }
                     ) { model.scheduleSync() }
-                        .id(entry.relativePath)
+                        .id(entry.relativePath + (model.importVersions[entry.item.id]?.uuidString ?? ""))
                 } else {
                     Text("Select an item").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -426,6 +426,7 @@ private struct ItemList: View {
 
     @State private var selectedPaths: Set<String> = []
     /// The item a Delete was asked for (right click, or the Delete key on the selected row), until confirmed.
+    @State private var reimporting: IndexedItem?
     @State private var deleting: IndexedItem?
 
     private var searching: Bool { !model.searchText.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -457,7 +458,13 @@ private struct ItemList: View {
                 Divider()
             }
             if paths.count == 1, let only = paths.first, let entry = model.entry(path: only) {
-                Button("Delete…", role: .destructive) { deleting = entry }
+                if entry.item.type == .article || entry.item.type == .magazineArticle {
+                    Button("Re-import") { reimporting = entry }
+                        .disabled(model.importing.contains(entry.item.id))
+                }
+                Button(role: .destructive) { deleting = entry } label: {
+                    Label("Trash", systemImage: "trash")
+                }
             }
         }
         .onChange(of: selectedPaths) { _, newValue in
@@ -475,10 +482,20 @@ private struct ItemList: View {
             if selectedPaths != target { selectedPaths = target }
         }
         .onDeleteCommand { deleting = selection.flatMap { model.entry(path: $0) } }
-        .confirmationDialog("Delete \"\(deleting?.item.title ?? "")\"?",
+        .confirmationDialog("Re-import \"\(reimporting?.item.title ?? "")\"?",
+                            isPresented: Binding(get: { reimporting != nil }, set: { if !$0 { reimporting = nil } }),
+                            presenting: reimporting) { entry in
+            Button("Re-import") { model.reimportArticle(entry) }
+            Button("Cancel", role: .cancel) {}
+        } message: { entry in
+            Text(entry.item.type == .magazineArticle
+                 ? "Replace the saved text with the selected chapter from the original issue?"
+                 : "Replace the saved text with the current article from its website?")
+        }
+        .confirmationDialog("Trash \"\(deleting?.item.title ?? "")\"?",
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             presenting: deleting) { entry in
-            Button("Delete", role: .destructive) {
+            Button("Trash", role: .destructive) {
                 let folders = LocalNarrationQueue.narrationFolders(for: [entry], libraryFolder: model.folder)
                 localNarration.cancel(folders: folders)
                 if selection == entry.relativePath { selection = nil }
