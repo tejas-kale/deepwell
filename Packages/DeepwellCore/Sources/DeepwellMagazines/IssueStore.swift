@@ -100,8 +100,11 @@ public enum IssuePosition {
         return (s, val("issue_end") ?? s)
     }
 
-    public static func write(start: Int, end: Int, to item: inout Item) {
-        item.extraFrontmatter.removeAll { $0.hasPrefix("issue_start:") || $0.hasPrefix("issue_end:") }
+    static let sectionMarker = "issue_sections: article-headings"
+
+    public static func write(start: Int, end: Int, to item: inout Item, hasUnlistedSections: Bool = false) {
+        item.extraFrontmatter.removeAll { $0.hasPrefix("issue_start:") || $0.hasPrefix("issue_end:") || $0 == sectionMarker }
+        if hasUnlistedSections { item.extraFrontmatter.append(sectionMarker) }
         item.extraFrontmatter.append("issue_start: \(start)")
         item.extraFrontmatter.append("issue_end: \(end)")
     }

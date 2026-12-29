@@ -179,7 +179,7 @@ public actor MagazineService {
                     : issue.units[s.start...s.end].joined(separator: "\n\n")
                 var item = Item(type: .magazineArticle, title: s.title, author: s.author, capturedAt: capturedAt,
                                 wordCount: Self.wordCount(body), issueID: ref.id)
-                IssuePosition.write(start: s.start, end: s.end, to: &item)
+                IssuePosition.write(start: s.start, end: s.end, to: &item, hasUnlistedSections: issue.hasUnlistedSections)
                 try ItemFileWriter.write(ItemDocument(item: item, body: body), into: folder)
             }
         }
