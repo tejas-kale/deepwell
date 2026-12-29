@@ -37,8 +37,17 @@ public enum ArticleBlocks {
     public static func readerBody(_ body: String, item: Item) -> String {
         guard item.type == .magazineArticle else { return body }
         let text = body.replacingOccurrences(of: "\r\n", with: "\n")
-        guard !text.contains("\n\n") else { return text }
-        return text.replacingOccurrences(of: "\n", with: "\n\n")
+        if text.contains("\n\n") {
+            // Old imports had one blank line per section join and none within sections.
+            func index(_ key: String) -> Int? {
+                item.extraFrontmatter.first { $0.hasPrefix(key + ":") }
+                    .flatMap { Int($0.dropFirst(key.count + 1).trimmingCharacters(in: .whitespaces)) }
+            }
+            guard let start = index("issue_start"), start >= 0,
+                  let end = index("issue_end"), end > start,
+                  text.components(separatedBy: "\n\n").count - 1 == end - start else { return text }
+        }
+        return text.split(separator: "\n").joined(separator: "\n\n")
     }
 
     /// Repair, parse and tidy an item body into the blocks the reader renders.
