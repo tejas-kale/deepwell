@@ -120,6 +120,29 @@ final class ExtractionTests: XCTestCase {
         XCTAssertTrue(issue.units[3].contains("Kelp"))
     }
 
+    func testMagazineSeparatesUnlistedCrosswordFromLastArticle() throws {
+        let url = try Fixtures.tempDir().appendingPathComponent("issue.epub")
+        let chapter = """
+        <div class="StartOfArticle"><h1><a id="story"></a>Story</h1></div>
+        <div><p>First paragraph.</p><p>Last paragraph.</p><p>Publication credit.</p></div>
+        <div class="StartOfArticle"><p><a id="answers"></a>Crossword Answers</p></div>
+        <div><p>Solutions</p></div>
+        <div class="StartOfArticle"><p><a id="bios"></a>Contributors</p></div>
+        <div><p>Biography</p></div>
+        """
+        let nav = """
+        <nav epub:type="toc"><a href="text/ch0.xhtml#story">Story</a>
+        <a href="text/ch0.xhtml#bios">Contributors</a></nav>
+        """
+        try Fixtures.makeEPUB(at: url, chapters: [chapter],
+                              extraManifest: #"<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#,
+                              extraFiles: ["nav.xhtml": nav])
+        XCTAssertEqual(try IssueExtractor.extract(url).units, [
+            "Story\n\nFirst paragraph.\n\nLast paragraph.\n\nPublication credit.",
+            "Crossword Answers\n\nSolutions", "Contributors\n\nBiography"
+        ])
+    }
+
     func testEPUBExtractsSpineAndTitle() throws {
         let dir = try Fixtures.tempDir()
         let url = dir.appendingPathComponent("a.epub")
