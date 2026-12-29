@@ -63,7 +63,7 @@ the PR, so a PR cannot loosen its own gate. (GitHub blocks `pull_request_target`
 | `agent/…` without `review-addressed` | pending |
 | `agent/…` with `review-addressed` | lands the PR (squash) when every check below holds; otherwise failure, `needs-human` and an @-mention |
 
-Checks for an agent PR: the paired reviewer's `<!-- agent-queue:review … -->` comment exists; the writer's
+Checks for an agent PR: Pi's `<!-- agent-queue:review reviewer=pi -->` comment exists; the writer's
 `<!-- agent-queue:fixed … -->` reply came after it; a commit came after it unless the review's Blocking list is "None";
 no file is under a protected path (`.github/`, agent instructions, `scripts/` (release and build-phase scripts), signing files, `project.yml`, `Config/`,
 entitlements, Swift and npm dependency manifests); and CI passed on the head commit, or the PR is docs only.
