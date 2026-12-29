@@ -138,6 +138,42 @@ final class ExtractionTests: XCTestCase {
                               extraFiles: ["nav.xhtml": nav])
     }
 
+    func testLegacyRangeTracksBothChaptersBeforeAndAfterCrossword() throws {
+        let lib = try Fixtures.tempDir()
+        defer { try? FileManager.default.removeItem(at: lib) }
+        let url = lib.appendingPathComponent("issue.epub")
+        try Fixtures.makeEPUB(at: url, chapters: [
+            "<p>Opening</p>", "<p>End</p>",
+            """
+            <p>Story</p>
+            <div class="StartOfArticle"><p><a id="answers"></a>Crossword Answers</p></div>
+            """,
+            "<p>Contributors</p>", "<p>Biography</p>"
+        ])
+        let ref = try IssueStore.stage(url, intoLibrary: lib)
+        var item = Item(type: .magazineArticle, title: "Article", issueID: ref.id)
+        IssuePosition.write(start: 0, end: 1, to: &item)
+        let first = ItemDocument(item: item, body: "Opening\n\nOld ending")
+        XCTAssertEqual(try ArticleReimport.chapter(first, in: lib).body, "Opening\n\nEnd")
+
+        IssuePosition.write(start: 3, end: 4, to: &item)
+        let saved = ItemDocument(item: item, body: "Contributors\n\nOld biography")
+        let zip = try ZipArchive(url: url)
+        XCTAssertEqual(try EPUBPackage.openingUnit(for: saved, in: zip).path, "OEBPS/text/ch3.xhtml")
+        let file = lib.appendingPathComponent("saved.md")
+        try CoordinatedFile.write(FrontmatterCodec.encode(saved), to: file)
+        let chapter = try ArticleReimport.chapter(saved, in: lib)
+        let body = chapter.body
+        XCTAssertEqual(body, "Contributors\n\nBiography")
+        try ArticleReimport.replace(saved, at: file, with: chapter)
+        let updated = try FrontmatterCodec.decode(CoordinatedFile.readString(file))
+        XCTAssertEqual(IssuePosition.read(updated.item)?.start, 4)
+        XCTAssertEqual(IssuePosition.read(updated.item)?.end, 5)
+        XCTAssertTrue(updated.item.extraFrontmatter.contains(IssuePosition.sectionMarker))
+        XCTAssertEqual(try EPUBPackage.openingUnit(for: updated, in: zip).path, "OEBPS/text/ch3.xhtml")
+        XCTAssertEqual(try ArticleReimport.chapter(updated, in: lib).body, body)
+    }
+
     func testReimportFindsContributorsAfterUnlistedCrossword() throws {
         let lib = try Fixtures.tempDir()
         defer { try? FileManager.default.removeItem(at: lib) }
@@ -146,8 +182,10 @@ final class ExtractionTests: XCTestCase {
         let ref = try IssueStore.stage(url, intoLibrary: lib)
         var item = Item(type: .magazineArticle, title: "Contributors", issueID: ref.id)
         item.extraFrontmatter = ["issue_start: 1", "issue_end: 1"]
+        let saved = ItemDocument(item: item, body: "Contributors\n\nOld biography")
+        XCTAssertEqual(try EPUBPackage.openingUnit(for: saved, in: ZipArchive(url: url)).fragment, "bios")
         func reimport(_ body: String) throws -> String {
-            try ArticleReimport.chapter(ItemDocument(item: item, body: body), in: lib)
+            try ArticleReimport.chapter(ItemDocument(item: item, body: body), in: lib).body
         }
         XCTAssertEqual(try reimport("Contributors\n\nOld biography"), "Contributors\n\nBiography")
         // The saved title has been edited to another valid heading.
@@ -310,10 +348,11 @@ final class ImportTests: XCTestCase {
         let url = lib.appendingPathComponent("story.md")
         try CoordinatedFile.write(FrontmatterCodec.encode(ItemDocument(item: item, body: "Old")), to: url)
         let saved = try FrontmatterCodec.decode(CoordinatedFile.readString(url))
-        let body = try ArticleReimport.chapter(saved, in: lib)
+        let chapter = try ArticleReimport.chapter(saved, in: lib)
+        let body = chapter.body
         XCTAssertEqual(body, "First.\n\nSecond.")
         XCTAssertThrowsError(try ArticleReimport.replace(saved, at: url, with: " "))
-        try ArticleReimport.replace(saved, at: url, with: body)
+        try ArticleReimport.replace(saved, at: url, with: chapter)
         XCTAssertThrowsError(try ArticleReimport.replace(saved, at: url, with: "Stale"))
         let updated = try FrontmatterCodec.decode(CoordinatedFile.readString(url))
         XCTAssertEqual(updated.body, body)

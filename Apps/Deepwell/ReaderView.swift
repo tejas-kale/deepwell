@@ -116,7 +116,7 @@ struct ReaderView: View {
                 PodcastPlayerView(document: doc)
             case .ready(let doc) where showIssue && doc.item.type == .magazineArticle && doc.item.issueID != nil:
                 IssueReaderView(issueID: doc.item.issueID!, libraryFolder: url.deletingLastPathComponent(),
-                                startUnit: IssuePosition.read(doc.item)?.start ?? 0)
+                                article: doc)
             case .ready(let doc):
                 article(doc)
             }

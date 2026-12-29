@@ -17,40 +17,42 @@ public enum ArticleReimport {
         }
     }
 
-    public static func chapter(_ saved: ItemDocument, in library: URL) throws -> String {
+    public struct Chapter: Sendable {
+        public let body: String
+        let position: ClosedRange<Int>?
+    }
+
+    public static func chapter(_ saved: ItemDocument, in library: URL) throws -> Chapter {
         let item = saved.item
         guard let id = item.issueID, let url = IssueStore.url(for: id, in: library) else {
             throw Failure.missingIssue
         }
         let issue = try IssueExtractor.extract(url, imageFolder: IssueStore.imageLink(for: id))
-        guard let range = IssuePosition.read(item), range.start >= 0, range.start <= range.end,
-              range.end < issue.units.count else { throw Failure.invalidRange }
-        let body: String
-        if issue.hasUnlistedSections && !item.extraFrontmatter.contains(IssuePosition.sectionMarker) {
-            // Older imports numbered only contents entries. An in-bounds index can now point at another article.
-            func heading(_ text: String) -> String? {
-                text.split(separator: "\n").first?.trimmingCharacters(in: .whitespaces)
-            }
-            guard let original = heading(saved.body), !original.isEmpty else { throw Failure.ambiguousSection }
-            let matches = issue.units.filter { heading($0) == original }
-            guard range.start == range.end, matches.count == 1, let match = matches.first else {
-                throw Failure.ambiguousSection
-            }
-            body = match
-        } else {
-            body = issue.units[range.start...range.end].joined(separator: "\n\n")
-        }
+        let range = try IssuePosition.resolve(saved, units: issue.units, legacyStarts: issue.legacyStarts)
+        let body = issue.units[range].joined(separator: "\n\n")
         guard MagazineService.wordCount(body) > 0 else { throw Failure.empty }
         try IssueStore.copyImages(of: issue, from: url, issueID: id, intoLibrary: library)
-        return body
+        return Chapter(body: body, position: issue.hasUnlistedSections ? range : nil)
+    }
+
+    public static func replace(_ original: ItemDocument, at url: URL, with chapter: Chapter) throws {
+        try replace(original, at: url, with: chapter.body, position: chapter.position)
     }
 
     public static func replace(_ original: ItemDocument, at url: URL, with body: String) throws {
+        try replace(original, at: url, with: body, position: nil)
+    }
+
+    private static func replace(_ original: ItemDocument, at url: URL, with body: String, position: ClosedRange<Int>?) throws {
         let count = MagazineService.wordCount(body)
         guard count > 0 else { throw Failure.empty }
         try CoordinatedFile.update(url) { text in
             var current = try FrontmatterCodec.decode(text)
             guard current.item.id == original.item.id, current.body == original.body else { throw Failure.changed }
+            if let position {
+                IssuePosition.write(start: position.lowerBound, end: position.upperBound,
+                                    to: &current.item, hasUnlistedSections: true)
+            }
             current.body = body
             current.item.wordCount = count
             return FrontmatterCodec.encode(current)

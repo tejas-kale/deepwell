@@ -10,7 +10,7 @@ import DeepwellIndex
 struct IssueReaderView: View {
     let issueID: String
     let libraryFolder: URL
-    let startUnit: Int
+    let article: ItemDocument
 
     @State private var failure: String?
     @State private var source: Source?
@@ -22,7 +22,7 @@ struct IssueReaderView: View {
             if let failure { Text(failure).foregroundStyle(Ayu.red).padding() }
             else if let source {
                 switch source {
-                case .pdf(let url): PDFIssueView(url: url, page: startUnit)
+                case .pdf(let url): PDFIssueView(url: url, page: IssuePosition.read(article.item)?.start ?? 0)
                 case .epub(let chapter, let root): EPUBIssueView(chapter: chapter, root: root)
                 }
             } else { ProgressView() }
@@ -40,14 +40,10 @@ struct IssueReaderView: View {
             case .pdf?: source = .pdf(file)
             case .epub?:
                 let zip = try ZipArchive(url: file)
-                let pkg = try EPUBPackage.parse(zip)
+                let unit = try EPUBPackage.openingUnit(for: article, in: zip)
                 let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("Deepwell/epub/\(issueID)", isDirectory: true)
                 if !FileManager.default.fileExists(atPath: root.path) { try zip.extractAll(to: root) }
-                // `issue_start` indexes the package's units: a spine document, or a part of one from a TOC anchor on.
-                guard let unit = pkg.units.indices.contains(startUnit) ? pkg.units[startUnit] : pkg.units.first else {
-                    throw ZipError.missing("spine")
-                }
                 var chapter = root.appendingPathComponent(unit.path)
                 if let fragment = unit.fragment, var parts = URLComponents(url: chapter, resolvingAgainstBaseURL: false) {
                     parts.fragment = fragment

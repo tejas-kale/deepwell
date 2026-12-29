@@ -1,6 +1,7 @@
 import Foundation
 import PDFKit
 import DeepwellLibrary
+import DeepwellModel
 
 public enum IssueFormat: String, Sendable {
     case pdf, epub
@@ -19,7 +20,8 @@ public struct ExtractedIssue: Equatable, Sendable {
     public var format: IssueFormat
     public var title: String
     public var units: [String]
-    var hasUnlistedSections = false
+    var legacyStarts: [Int] = []
+    var hasUnlistedSections: Bool { !legacyStarts.isEmpty }
     /// EPUB images the units link to, as paths inside the zip, in first-use order. The units write each as a
     /// Markdown image line pointing at `<imageFolder>/<zip path>`; whoever stores the units copies these there.
     public var images: [String] = []
@@ -47,7 +49,7 @@ public enum IssueExtractor {
     static func extractEPUB(_ url: URL, imageFolder: String?) throws -> ExtractedIssue {
         let zip = try ZipArchive(url: url)
         let (pkg, texts, images) = try EPUBPackage.load(zip, imageFolder: imageFolder)
-        return ExtractedIssue(format: .epub, title: pkg.title ?? fallbackTitle(url), units: texts, hasUnlistedSections: pkg.hasUnlistedSections, images: images)
+        return ExtractedIssue(format: .epub, title: pkg.title ?? fallbackTitle(url), units: texts, legacyStarts: pkg.legacyStarts, images: images)
     }
 
     /// File name minus extension and the `<issue id>-` prefix that `IssueStore` adds.
@@ -58,25 +60,24 @@ public enum IssueExtractor {
     }
 }
 
-/// One positional unit of an EPUB: a spine document, or the part of one that starts at a table-of-contents anchor.
+/// One positional unit of an EPUB: a spine document, or the part of one that starts at a contents or article heading anchor.
 public struct EPUBUnit: Hashable, Sendable {
     /// The spine document, as a path inside the zip.
     public var path: String
-    /// The table-of-contents anchor (element id) this unit starts at; nil: the start of the document.
+    /// The anchor (element id) this unit starts at; nil: the start of the document.
     public var fragment: String?
     public init(path: String, fragment: String? = nil) { self.path = path; self.fragment = fragment }
 }
 
 /// EPUB container -> OPF -> manifest/spine, as paths inside the zip.
 ///
-/// `units` is what `issue_start` / `issue_end` index. A spine document is one unit, unless the table of contents
-/// (the EPUB 3 nav document, else the NCX) points at anchors inside it: then it is cut at those anchors, so an issue
-/// exported as a single XHTML file (InDesign does this) still has one unit per article.
+/// Magazine positions count spine documents split at contents anchors and StartOfArticle headings.
+/// Books use only the table of contents. See IssuePosition for positions saved before the extra cuts.
 public struct EPUBPackage: Equatable, Sendable {
     public var title: String?
     public var spinePaths: [String]
     public var units: [EPUBUnit]
-    var hasUnlistedSections = false
+    var legacyStarts: [Int] = []
 
     var metadata: EPUBMetadata = EPUBMetadata()
     var chapterTitles: [String?] = []
@@ -85,6 +86,13 @@ public struct EPUBPackage: Equatable, Sendable {
     var coverImagePath: String?
 
     public static func parse(_ zip: ZipArchive) throws -> EPUBPackage { try load(zip).package }
+
+    /// The original issue reader uses the same article boundaries as re-import.
+    public static func openingUnit(for saved: ItemDocument, in zip: ZipArchive) throws -> EPUBUnit {
+        let (package, texts, _) = try load(zip)
+        let range = try IssuePosition.resolve(saved, units: texts, legacyStarts: package.legacyStarts)
+        return package.units[range.lowerBound]
+    }
 
     /// The package and the plain text of each unit (`texts[i]` belongs to `units[i]`). With an `imageFolder`, each
     /// `<img>` found in the zip becomes `![alt](<imageFolder>/<zip path>)` and its zip path is listed in `images`.
@@ -109,7 +117,7 @@ public struct EPUBPackage: Equatable, Sendable {
             if anchors[target.path]?.contains(f) != true { anchors[target.path, default: []].append(f) }
         }
 
-        var hasUnlistedSections = false
+        var legacyStarts: [Int] = []
         var units: [EPUBUnit] = [], texts: [String] = [], images: [String] = []
         var chapterTitles: [String?] = [], frontMatter: [Bool] = []
         let coverSpinePath = parsed.firstSpineID
@@ -148,15 +156,22 @@ public struct EPUBPackage: Equatable, Sendable {
                     return folder + "/" + IssueStore.encodePath(zipPath)
                 }
             }
-            var fragments = anchors[path] ?? []
+            let listed = anchors[path] ?? []
+            var fragments = listed
+            let listedAnchors = Set(listed)
             if !forBook {
-                var seen = Set(fragments)
+                var seen = listedAnchors
                 for anchor in EPUBSections.articleAnchors(html) where seen.insert(anchor).inserted {
                     fragments.append(anchor)
-                    hasUnlistedSections = true
                 }
             }
-            for part in EPUBSections.split(html, at: fragments) {
+            let parts = EPUBSections.split(html, at: fragments)
+            // A legacy unit begins at the document start or a contents anchor. Extra headings
+            // inside that unit must not advance the old position counter.
+            for (offset, part) in parts.enumerated() {
+                if !forBook && (offset == 0 || part.fragment.map(listedAnchors.contains) == true) {
+                    legacyStarts.append(units.count)
+                }
                 let unit = EPUBUnit(path: path, fragment: part.fragment)
                 units.append(unit)
                 if forBook {
@@ -169,7 +184,7 @@ public struct EPUBPackage: Equatable, Sendable {
         }
         let coverImagePath = Self.resolveCoverPath(parsed: parsed, base: base, firstSpineImage: firstSpineImage, zip: zip)
         let package = EPUBPackage(title: parsed.title, spinePaths: paths, units: units,
-                                  hasUnlistedSections: hasUnlistedSections,
+                                  legacyStarts: legacyStarts.count == units.count ? [] : legacyStarts,
                                   metadata: parsed.metadata, chapterTitles: chapterTitles, frontMatter: frontMatter,
                                   coverImagePath: coverImagePath)
         return (package, texts, images)
